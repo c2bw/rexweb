@@ -1,0 +1,537 @@
+import { test, expect, chromium } from "../assets/node_modules/@playwright/test/index.mjs";
+import { connected, host, login, observeWire, pane, paste, screen, tabs, upgradeStatus } from "./browser.mjs";
+
+test("hydrates alternate screen, focuses xterm, sends key and paste, searches and reloads", async ({ page }) => {
+  const marker = "M6_PASTE_Ω";
+  const wire = observeWire(page, marker);
+  await login(page);
+  await connected(page);
+  await expect.poll(() => screen(page)).toMatchObject({
+    text: expect.stringContaining("    M6_SNAPSHOT 日本語"),
+    alternate: true, cursor: { x: 7, y: 5 },
+  });
+  await expect(host(page)).toBeFocused();
+  await page.keyboard.press("Q");
+  await paste(page, marker);
+  await expect.poll(() => screen(page)).toMatchObject({
+    text: expect.stringContaining("QM6_PASTE_Ω"),
+  });
+  expect(wire.terminalBinary).toBeGreaterThanOrEqual(3);
+  expect(wire.liveFrames).toBeGreaterThan(0);
+  expect(wire.leaked).toBe(false);
+
+  await page.getByTitle("Search scrollback").click();
+  const search = page.getByPlaceholder("Find in terminal…");
+  await search.fill("M6_SNAPSHOT");
+  await search.press("Enter");
+  await expect.poll(() => page.evaluate(() => window.__rexwebTerminal.getSelection())).toBe("M6_SNAPSHOT");
+
+  await page.reload();
+  await connected(page);
+  await expect.poll(() => screen(page)).toMatchObject({
+    text: expect.stringContaining("M6_SNAPSHOT 日本語"), alternate: true,
+  });
+});
+
+test("switches and renames a session, creates a tab and mutates a nested layout", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "Fixture 2", exact: true }).click();
+  await expect(host(page)).toHaveAttribute("data-session-id", "session:fake-2");
+
+  const rename = page.locator('[phx-value-session_id="session:fake-2"][phx-click="start_rename_session"]');
+  const label = page.locator('[phx-submit="submit_rename_session"] input[name="label"]');
+  await rename.click();
+  await label.fill("");
+  await label.press("Enter");
+  await expect(page.getByText(/Rename session failed/)).toBeVisible();
+  await label.fill("Renamed fixture");
+  await label.press("Enter");
+  await expect(page.getByRole("button", { name: "Renamed fixture", exact: true })).toBeVisible();
+
+  await page.getByTestId("new-window-btn").click();
+  await expect(tabs(page)).toHaveCount(2);
+  await connected(page);
+  await page.getByTitle("Split Right").click();
+  await expect(pane(page)).toHaveCount(2);
+  await pane(page).last().getByTitle("Split Down").click();
+  await expect(pane(page)).toHaveCount(3);
+
+  const divider = page.locator('[phx-hook="SplitPaneHook"][data-direction="horizontal"]');
+  const box = await divider.boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 115, y, { steps: 4 });
+  await page.mouse.up();
+  await expect(divider.locator("xpath=preceding-sibling::*[1]")).toHaveCSS("flex-grow", /^0\.[6-9]/);
+
+  await pane(page).first().getByTitle("Toggle zoom").click();
+  await expect(pane(page)).toHaveCount(1);
+  await pane(page).first().getByTitle("Toggle zoom").click();
+  await expect(pane(page)).toHaveCount(3);
+
+  await pane(page).last().getByTitle("Close pane").click();
+  await expect(page.getByTestId("action-confirm-dialog")).toBeVisible();
+  await page.getByTestId("confirm-accept-btn").click();
+  await expect(pane(page)).toHaveCount(2);
+  await page.getByTitle("Close tab").last().click();
+  await expect(page.getByTestId("action-confirm-dialog")).toBeVisible();
+  await page.getByTestId("confirm-accept-btn").click();
+  await expect(tabs(page)).toHaveCount(1);
+
+  await rename.click();
+  await label.fill("Fixture 2");
+  await label.press("Enter");
+  await expect(page.getByRole("button", { name: "Fixture 2", exact: true })).toBeVisible();
+});
+
+test("enforces socket upgrade and grants, writer takeover and immediate logout revocation", async ({ page, context }) => {
+  const origin = process.env.REXWEB_E2E_URL;
+  expect(await upgradeStatus({ origin })).toBe(401);
+  const writer = observeWire(page, "M6_TAKEOVER");
+  await page.goto("/login");
+  await page.locator("#username").fill("operator");
+  await page.locator("#password").fill("wrong-fixture-password");
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByText("Invalid credentials.", { exact: true })).toBeVisible();
+  await login(page);
+  await connected(page);
+  const cookie = (await context.cookies()).map(({ name, value }) => `${name}=${value}`).join("; ");
+  expect(await upgradeStatus({ origin: "http://127.0.0.1:1", cookie })).toBe(403);
+  expect(await upgradeStatus({ cookie })).toBe(403);
+
+  expect(Boolean(writer.grant)).toBe(true);
+  for (const grant of [writer.grant, "fixture-absent-grant"]) {
+    const result = await page.evaluate((grant) => new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://${location.host}/ws/terminal`, "rexweb.terminal.v1");
+      let received = false;
+      ws.onopen = () => ws.send(JSON.stringify({ type: "auth", grant }));
+      ws.onmessage = () => { received = true; };
+      ws.onclose = ({ code }) => resolve({ code, received });
+      ws.onerror = () => reject(new Error("Grant probe transport failed"));
+    }), grant);
+    expect(result).toEqual({ code: 4001, received: false });
+  }
+
+  const viewer = await context.newPage();
+  const viewerWire = observeWire(viewer, "M6_TAKEOVER");
+  await viewer.goto("/");
+  await connected(viewer);
+  await expect.poll(() => viewerWire.writable).toBe(false);
+  await expect(viewer.locator("[data-pane-ro]")).toHaveJSProperty("hidden", false);
+  await expect(viewer.getByRole("button", { name: "Take over" })).toBeVisible();
+  await viewer.keyboard.type("M6_TAKEOVER");
+  await expect.poll(() => screen(viewer)).not.toMatchObject({ text: expect.stringContaining("M6_TAKEOVER") });
+
+  await viewer.getByRole("button", { name: "Take over" }).click();
+  await expect.poll(() => viewerWire.writable).toBe(true);
+  await expect(viewer.getByRole("button", { name: "Take over" })).toBeHidden();
+  await connected(viewer);
+  await expect(page.getByRole("button", { name: "Take over" })).toBeVisible();
+  await viewer.keyboard.type("M6_TAKEOVER");
+  await expect.poll(() => screen(viewer)).toMatchObject({ text: expect.stringContaining("M6_TAKEOVER") });
+
+  await viewer.getByTestId("logout-btn").click();
+  await expect(viewer).toHaveURL(/\/login$/);
+  await expect(page).toHaveURL(/\/login$/);
+  expect(await upgradeStatus({ origin, cookie })).toBe(401);
+});
+
+test("closes on an incompatible snapshot and can explicitly reattach", async ({ page }) => {
+  let first = true;
+  let closed = false;
+  await page.routeWebSocket("**/ws/terminal", (socket) => {
+    const server = socket.connectToServer();
+    if (!first) return;
+    first = false;
+    socket.onClose(() => { closed = true; server.close(); });
+    server.onMessage((data) => {
+      if (Buffer.isBuffer(data) && data[0] === 1 && data.readBigUInt64BE(1) === 1n) {
+        const altered = Buffer.from(data);
+        altered.writeUInt16LE(2, 17);
+        socket.send(altered);
+      } else {
+        socket.send(data);
+      }
+    });
+  });
+  await login(page);
+  await expect.poll(() => closed).toBe(true);
+  await expect(page.getByTestId(/^pane-status-/)).toHaveText(/Snapshot decode failed/);
+  await expect.poll(async () => (await screen(page)).text.trim()).toBe("");
+  await page.getByTitle("Resnapshot terminal").click();
+  await connected(page);
+  await expect.poll(() => screen(page)).toMatchObject({ alternate: true });
+});
+
+test("refuses modified WASM before instantiating the decoder", async ({ page }) => {
+  await page.route("**/wasm/ghostty-vt-small.wasm", async (route) => {
+    const response = await route.fetch();
+    const body = Buffer.concat([await response.body(), Buffer.from([0])]);
+    await route.fulfill({ contentType: "application/wasm", body });
+  });
+  await login(page);
+  await expect(page.getByTestId(/^pane-status-/)).toHaveText(/Ghostty WASM fetch or integrity check failed/);
+  await expect.poll(async () => (await screen(page)).text.trim()).toBe("");
+});
+
+test("refuses modified ghostty-web renderer WASM before instantiating the terminal", async ({ page }) => {
+  await page.route("**/wasm/ghostty-web-vt.wasm", async (route) => {
+    const response = await route.fetch();
+    const body = Buffer.concat([await response.body(), Buffer.from([0])]);
+    await route.fulfill({ contentType: "application/wasm", body });
+  });
+  await login(page);
+  await expect(page.getByTestId(/^pane-status-/)).toHaveText(
+    /Renderer failed: ghostty-web WASM (fetch or integrity check failed|SHA-256 mismatch)/
+  );
+});
+
+test("uses a fresh grant after socket loss and never replays input with an unknown outcome", async ({ page }) => {
+  let attachments = 0;
+  let inputMessages = 0;
+  await page.routeWebSocket("**/ws/terminal", (socket) => {
+    const server = socket.connectToServer();
+    const first = ++attachments === 1;
+    socket.onMessage((data) => {
+      if (typeof data === "string" && JSON.parse(data).type === "input") inputMessages++;
+      server.send(data);
+    });
+    if (first) {
+      server.onMessage((data) => {
+        if (typeof data === "string" && JSON.parse(data).type === "input_result") {
+          socket.close({ code: 1012, reason: "fixture_restart" });
+        } else {
+          socket.send(data);
+        }
+      });
+    }
+  });
+
+  await login(page);
+  await connected(page);
+  await expect(host(page)).toBeFocused();
+  await page.keyboard.press("Q");
+  await expect.poll(() => attachments).toBe(2);
+  await connected(page);
+  await expect(page.locator("[data-pane-notice]")).toHaveText("Input outcome unknown after disconnect");
+  expect(inputMessages).toBe(1);
+
+  await page.keyboard.press("Z");
+  await expect.poll(async () => (await screen(page)).text.split("\n")[5]).toMatch(/Z$/);
+  expect(inputMessages).toBe(2);
+});
+
+test("supports a new writer after logout releases the old session lease", async ({ page }) => {
+  await login(page);
+  await connected(page);
+  await page.getByTestId("logout-btn").click();
+  await expect(page).toHaveURL(/\/login$/);
+  const wire = observeWire(page, "writer");
+  await login(page);
+  await connected(page);
+  expect(wire.writable).toBe(true);
+});
+
+test("rejects a snapshot boundary with a mismatched byte total", async ({ page }) => {
+  await page.routeWebSocket("**/ws/terminal", (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((data) => {
+      const msg = typeof data === "string" && JSON.parse(data);
+      socket.send(msg?.type === "snapshot_end"
+        ? JSON.stringify({ ...msg, total_bytes: msg.total_bytes + 1 })
+        : data);
+    });
+  });
+  await login(page);
+  await expect(page.getByTestId(/^pane-status-/)).toHaveText("Protocol error: invalid snapshot boundary");
+  await expect.poll(async () => (await screen(page)).text.trim()).toBe("");
+});
+
+test("recovers a silent proxy connection after the heartbeat deadline", async ({ page }) => {
+  await page.clock.install();
+  let attachments = 0;
+  let pings = 0;
+  await page.routeWebSocket("**/ws/terminal", (socket) => {
+    const server = socket.connectToServer();
+    if (++attachments > 1) return;
+    socket.onMessage((data) => {
+      if (typeof data === "string" && JSON.parse(data).type === "ping") {
+        pings++;
+      } else {
+        server.send(data);
+      }
+    });
+  });
+  await login(page);
+  await connected(page);
+  await page.clock.fastForward(20_001);
+  await expect.poll(() => pings).toBe(1);
+  await page.clock.fastForward(10_001);
+  await expect(page.getByTestId(/^pane-status-/)).toHaveText(/heartbeat timed out.*Reconnecting/);
+  await page.clock.fastForward(500);
+  await connected(page);
+  expect(attachments).toBe(2);
+});
+
+test("releases the old terminal when switching workspace tabs", async ({ page }) => {
+  const sockets = [];
+  page.on("websocket", (socket) => {
+    if (new URL(socket.url()).pathname === "/ws/terminal") sockets.push(socket);
+  });
+  await login(page);
+  await connected(page);
+  const original = sockets[0];
+  const originalTabCount = await tabs(page).count();
+  const originalBlock = await host(page).getAttribute("data-block-id");
+  await page.getByTestId("new-window-btn").click();
+  await expect(tabs(page)).toHaveCount(originalTabCount + 1);
+  await expect(host(page)).not.toHaveAttribute("data-block-id", originalBlock);
+  await connected(page);
+  await expect.poll(() => original.isClosed()).toBe(true);
+  await expect.poll(() => sockets.filter((socket) => !socket.isClosed()).length).toBe(1);
+
+  await tabs(page).first().click();
+  await expect(host(page)).toHaveAttribute("data-block-id", originalBlock);
+  await connected(page);
+  await expect.poll(() => sockets.filter((socket) => !socket.isClosed()).length).toBe(1);
+
+  await page.getByTitle("Close tab").last().click();
+  await expect(page.getByTestId("action-confirm-dialog")).toBeVisible();
+  await page.getByTestId("confirm-accept-btn").click();
+  await expect(tabs(page)).toHaveCount(originalTabCount);
+});
+
+test("resnapshots after the browser is suspended during a terminal disconnect", async ({ page, context, browserName }) => {
+  test.skip(browserName !== "chromium", "CDP lifecycle freeze is Chromium-specific");
+  let firstSocket;
+  let attachments = 0;
+  await page.routeWebSocket("**/ws/terminal", (socket) => {
+    if (++attachments === 1) firstSocket = socket;
+    socket.connectToServer();
+  });
+  await login(page);
+  await connected(page);
+  const debuggerSession = await context.newCDPSession(page);
+  await debuggerSession.send("Page.setWebLifecycleState", { state: "frozen" });
+  try {
+    firstSocket.close({ code: 1012, reason: "fixture_sleep" });
+  } finally {
+    await debuggerSession.send("Page.setWebLifecycleState", { state: "active" });
+    await debuggerSession.detach();
+  }
+  await expect.poll(() => attachments).toBe(2);
+  await connected(page);
+  await expect.poll(() => screen(page)).toMatchObject({
+    text: expect.stringContaining("M6_SNAPSHOT 日本語"),
+    alternate: true,
+  });
+});
+
+test("command palette drives workspace, splits, tabs, search, zoom, and destructive confirm via keyboard only", async ({ page }) => {
+  await login(page);
+  await connected(page);
+
+  const runPalette = async (query) => {
+    await page.keyboard.press("Control+Shift+P");
+    const input = page.getByTestId("command-palette-input");
+    await expect(input).toBeVisible();
+    await input.fill(query);
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("command-palette")).toHaveCount(0);
+  };
+
+  // Create a new tab via palette
+  const initialTabs = await tabs(page).count();
+  await runPalette("New Tab");
+  await expect(tabs(page)).toHaveCount(initialTabs + 1);
+  await connected(page);
+
+  // Split right via palette
+  await runPalette("Split Pane Right");
+  await expect(page.getByTestId(/^terminal-host-/)).toHaveCount(2);
+
+  // Focus next pane via palette
+  await runPalette("Focus Next Pane");
+
+  // Zoom focused pane via palette
+  await runPalette("Toggle Pane Zoom");
+  await expect(page.getByTestId(/^terminal-host-/)).toHaveCount(1);
+
+  // Unzoom back to 2 panes
+  await runPalette("Toggle Pane Zoom");
+  await expect(page.getByTestId(/^terminal-host-/)).toHaveCount(2);
+
+  // Open search via palette
+  await runPalette("Find in Terminal");
+  await expect(page.getByPlaceholder("Find in terminal…")).toBeVisible();
+  await runPalette("Find in Terminal");
+  await expect(page.getByPlaceholder("Find in terminal…")).toHaveCount(0);
+
+  // Destructive action requires confirmation dialog even from palette
+  await runPalette("Close Current Pane");
+  await expect(page.getByTestId("action-confirm-dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("action-confirm-dialog")).toHaveCount(0);
+  await expect(page.getByTestId(/^terminal-host-/)).toHaveCount(2);
+
+  // Open palette and Escape restores focus to terminal
+  await page.keyboard.press("Control+Shift+P");
+  await expect(page.getByTestId("command-palette")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("command-palette")).toHaveCount(0);
+  await expect.poll(() =>
+    page.evaluate(() => Boolean(document.activeElement?.closest(".rex-terminal-host")))
+  ).toBe(true);
+
+  // Clean up created tab via palette confirm flow
+  await runPalette("Close Current Tab");
+  await expect(page.getByTestId("action-confirm-dialog")).toBeVisible();
+  await page.getByTestId("confirm-accept-btn").click();
+  await expect(tabs(page)).toHaveCount(initialTabs);
+});
+
+test("interactive UI panels: appearance & Ghostty theme import, hosts/activity drawer, forwards/downloads, and mobile toolbar", async ({ page }) => {
+  await login(page);
+  await connected(page);
+
+  // 1. Appearance modal & Ghostty theme import
+  await page.getByTestId("open-appearance-btn").click();
+  await expect(page.getByTestId("appearance-modal")).toBeVisible();
+  await page.getByTestId("pref-theme-select").selectOption("nordic");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("rexweb:theme"))).toBe("nordic");
+  await page.getByTestId("ghostty-theme-textarea").fill("background = #1e1e2e\nforeground = #cdd6f4\ncursor-color = #f5e0dc");
+  await page.getByTestId("ghostty-theme-submit").click();
+  await expect(page.getByTestId("ghostty-import-notice")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("rexweb:theme"))).toBe("custom");
+  await page.getByTestId("pref-reset-btn").click();
+  await page.getByTestId("close-appearance-btn").click();
+  await expect(page.getByTestId("appearance-modal")).toHaveCount(0);
+
+  // 2. Hosts & Activity drawer
+  await page.getByTestId("open-activity-btn").click();
+  await expect(page.getByTestId("activity-drawer")).toBeVisible();
+  await expect(page.getByTestId("host-item-local")).toBeVisible();
+  await page.getByTestId("close-activity-btn").click();
+  await expect(page.getByTestId("activity-drawer")).toHaveCount(0);
+
+  // 3. Loopback Forwards & Download path validation modal
+  await page.getByTestId("open-forwards-btn").click();
+  await expect(page.getByTestId("forwards-modal")).toBeVisible();
+  await page.getByTestId("forward-target-port").fill("3000");
+  await page.getByTestId("forward-listen-port").fill("14000");
+  await page.getByTestId("create-forward-btn").click();
+  const fwdRow = page.getByTestId(/^forward-row-/).first();
+  await expect(fwdRow).toBeVisible();
+  await expect(fwdRow).toContainText("127.0.0.1:14000 → 127.0.0.1:3000");
+  await page.getByTestId(/^close-forward-/).first().click();
+  await expect(page.getByTestId(/^forward-row-/)).toHaveCount(0);
+
+  await page.getByTestId("download-path-input").fill("/tmp/../etc/passwd");
+  await page.getByTestId("start-download-btn").click();
+  await expect(page.getByRole("alert")).toContainText("path_traversal_rejected");
+  await page.getByTestId("download-path-input").fill("/var/log/app.log");
+  await page.getByTestId("start-download-btn").click();
+  await expect(page.getByTestId(/^download-link-/).first()).toBeVisible();
+  await page.getByTestId("close-forwards-btn").click();
+  await expect(page.getByTestId("forwards-modal")).toHaveCount(0);
+
+  if (process.env.REXWEB_CAPTURE_SCREENSHOTS === "1") {
+    await page.screenshot({ path: "docs/screenshots/desktop-workspace.png" });
+  }
+
+  // 4. Responsive mobile UX on narrow viewport (390x844)
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByTestId("sessions-sidebar")).toBeHidden();
+  await expect(page.getByTestId("mobile-nav-btn")).toBeVisible();
+
+  // Zero horizontal overflow on mobile
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth
+  );
+  expect(overflow).toBeLessThanOrEqual(1);
+
+  // Open slide-over sessions drawer and select a session (closes drawer automatically)
+  await page.getByTestId("mobile-nav-btn").click();
+  await expect(page.getByTestId("sessions-sidebar")).toBeVisible();
+  await page.getByTestId("session-item-session:fake-1").click();
+  await expect(page.getByTestId("sessions-sidebar")).toBeHidden();
+
+  // Terminal occupies full width on mobile
+  const termBox = await host(page).boundingBox();
+  expect(termBox.width).toBeGreaterThanOrEqual(350);
+
+  // Mobile modifier toolbar has >= 38px touch targets and working Ctrl latch
+  const toolbar = page.getByTestId("mobile-toolbar");
+  await expect(toolbar).toBeVisible();
+  const ctrlBtn = toolbar.locator('[data-mobile-mod="Ctrl"]');
+  const ctrlBox = await ctrlBtn.boundingBox();
+  expect(ctrlBox.height).toBeGreaterThanOrEqual(38);
+  await ctrlBtn.click();
+  await expect(ctrlBtn).toHaveAttribute("aria-pressed", "true");
+  await ctrlBtn.click();
+  await expect(ctrlBtn).toHaveAttribute("aria-pressed", "false");
+
+  if (process.env.REXWEB_CAPTURE_SCREENSHOTS === "1") {
+    await page.screenshot({ path: "docs/screenshots/mobile-workspace.png" });
+  }
+});
+
+test("initializes ghostty-web via SRI on a non-localhost HTTP origin (no crypto.subtle) and blocks tampered WASM", async ({ browserName }) => {
+  test.skip(browserName !== "chromium", "Non-localhost host resolver rule is Chromium-specific");
+  const lanUrl = process.env.REXWEB_E2E_LAN_URL;
+  expect(lanUrl).toMatch(/^http:\/\/rexweb\.lan\.test:\d+$/);
+
+  const lanBrowser = await chromium.launch({
+    args: ["--host-resolver-rules=MAP rexweb.lan.test 127.0.0.1"],
+  });
+
+  try {
+    const context = await lanBrowser.newContext({ baseURL: lanUrl });
+    const page = await context.newPage();
+
+    await page.goto(`${lanUrl}/login`);
+    await page.locator("#username").fill("operator");
+    await page.locator("#password").fill(process.env.REXWEB_E2E_PASSWORD);
+    await page.locator('button[type="submit"]').click();
+    await expect(page).toHaveURL(new RegExp(`^${lanUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/$`));
+
+    // Confirm genuine non-secure HTTP context where crypto.subtle is unavailable
+    const envCheck = await page.evaluate(() => ({
+      origin: window.location.origin,
+      isSecureContext: window.isSecureContext,
+      hasSubtle: Boolean(window.crypto && window.crypto.subtle),
+    }));
+    expect(envCheck).toEqual({
+      origin: lanUrl,
+      isSecureContext: false,
+      hasSubtle: false,
+    });
+
+    // ghostty-web must still initialize via native SRI and hydrate the snapshot
+    await connected(page);
+    await expect.poll(() => screen(page)).toMatchObject({
+      text: expect.stringContaining("M6_SNAPSHOT 日本語"),
+      alternate: true,
+    });
+
+    // Tampered ghostty-web-vt.wasm must STILL be refused by SRI on plain HTTP LAN
+    const tamperPage = await context.newPage();
+    await tamperPage.route("**/wasm/ghostty-web-vt.wasm", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/wasm",
+        body: Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0xff]),
+      });
+    });
+    await tamperPage.goto(`${lanUrl}/`);
+    await expect(tamperPage.getByTestId(/^pane-status-/)).toContainText(/Renderer failed/i, {
+      timeout: 10_000,
+    });
+
+    await context.close();
+  } finally {
+    await lanBrowser.close();
+  }
+});

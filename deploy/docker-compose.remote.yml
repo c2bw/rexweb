@@ -1,0 +1,43 @@
+# RexWeb remote-only deployment (M26/M27) — no local Rex server required.
+# Uses declarative hosts configuration + persistent SQLite volume.
+services:
+  rexweb:
+    image: ghcr.io/c2bw/rexweb:0.1.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4000:4000"
+    environment:
+      PHX_HOST: "127.0.0.1"
+      PORT: "4000"
+      REXWEB_BIND_IP: "0.0.0.0"
+      REXWEB_ALLOWED_ORIGINS: "http://127.0.0.1:4000"
+      REXWEB_ALLOWED_HOSTS: "127.0.0.1,localhost"
+      REXWEB_OPERATOR_USERNAME: "operator"
+      SECRET_KEY_BASE_FILE: "/run/secrets/secret_key_base"
+      REXWEB_OPERATOR_PASSWORD_HASH_FILE: "/run/secrets/operator_password_hash"
+      REXWEB_DATA_DIR: "/var/lib/rexweb"
+      REXWEB_NO_LOCAL_HOST: "1"
+      REXWEB_HOSTS_CONFIG: "/etc/rexweb/hosts.json"
+    volumes:
+      - rexweb_data:/var/lib/rexweb
+      - ./hosts.json:/etc/rexweb/hosts.json:ro
+    secrets:
+      - secret_key_base
+      - operator_password_hash
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+      - /run/rexweb:mode=0700,uid=10001,gid=10001,size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  rexweb_data:
+
+secrets:
+  secret_key_base:
+    file: ./secrets/secret_key_base
+  operator_password_hash:
+    file: ./secrets/operator_password_hash

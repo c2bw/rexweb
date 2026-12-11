@@ -1,0 +1,45 @@
+# RexWeb local Unix-socket deployment (M26)
+# Publishes strictly on host loopback (127.0.0.1:4000); put behind private HTTPS
+# (Caddy / Nginx / Tailscale Serve) if accessing from another device.
+services:
+  rexweb:
+    image: ghcr.io/c2bw/rexweb:0.1.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4000:4000"
+    environment:
+      PHX_HOST: "127.0.0.1"
+      PORT: "4000"
+      REXWEB_BIND_IP: "0.0.0.0"
+      REXWEB_ALLOWED_ORIGINS: "http://127.0.0.1:4000"
+      REXWEB_ALLOWED_HOSTS: "127.0.0.1,localhost"
+      REXWEB_OPERATOR_USERNAME: "operator"
+      SECRET_KEY_BASE_FILE: "/run/secrets/secret_key_base"
+      REXWEB_OPERATOR_PASSWORD_HASH_FILE: "/run/secrets/operator_password_hash"
+      REXWEB_REX_SOCKET: "/run/rex/rex.sock"
+      REXWEB_DATA_DIR: "/var/lib/rexweb"
+    # Match the host UID/GID that owns the mounted Rex Unix socket if needed:
+    # user: "1000:1000"
+    volumes:
+      - rexweb_data:/var/lib/rexweb
+      - ${XDG_RUNTIME_DIR:-/run/user/1000}/rex/rex.sock:/run/rex/rex.sock
+    secrets:
+      - secret_key_base
+      - operator_password_hash
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+      - /run/rexweb:mode=0700,uid=10001,gid=10001,size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  rexweb_data:
+
+secrets:
+  secret_key_base:
+    file: ./secrets/secret_key_base
+  operator_password_hash:
+    file: ./secrets/operator_password_hash

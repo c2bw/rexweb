@@ -1,0 +1,304 @@
+/**
+ * Browser-safe keyboard routing engine and LiveView hook for RexWeb (M9).
+ *
+ * Single-route contract:
+ * - Workspace shortcuts and prefix sequences are intercepted here in capture
+ *   phase ONLY when matched; unmatched keys flow directly to xterm.js without
+ *   ever duplicating input or firing during IME composition or password entry.
+ */
+
+export const RESERVED_SHORTCUTS = new Set([
+  "Ctrl+W",
+  "Ctrl+T",
+  "Ctrl+N",
+  "Ctrl+R",
+  "Ctrl+L",
+  "Ctrl+Shift+I",
+  "Ctrl+Shift+J",
+  "F12",
+  "Meta+W",
+  "Meta+T",
+  "Meta+N",
+  "Meta+R",
+  "Meta+L",
+  "Meta+Q",
+]);
+
+export const DEFAULT_PREFIX = "Ctrl+Shift+X";
+export const PREFIX_TIMEOUT_MS = 2000;
+
+export const REPEATABLE_ACTIONS = new Set([
+  "pane.resize_grow",
+  "pane.resize_shrink",
+  "pane.focus_next",
+  "pane.focus_prev",
+  "pane.focus_left",
+  "pane.focus_right",
+  "pane.focus_up",
+  "pane.focus_down",
+  "window.next",
+  "window.prev",
+]);
+
+export const DEFAULT_BINDINGS = [
+  { combo: "Ctrl+Shift+P", actionId: "palette.toggle", context: "global", prefix: null },
+  { combo: "Meta+Shift+P", actionId: "palette.toggle", context: "global", prefix: null },
+  { combo: "Alt+Shift+N", actionId: "session.create", context: "workspace", prefix: null },
+  { combo: "Alt+Shift+T", actionId: "window.create", context: "workspace", prefix: null },
+  { combo: "Alt+]", actionId: "window.next", context: "workspace", prefix: null },
+  { combo: "Alt+[", actionId: "window.prev", context: "workspace", prefix: null },
+  { combo: "Alt+Shift+D", actionId: "pane.split_right", context: "terminal", prefix: null },
+  { combo: "Alt+Shift+E", actionId: "pane.split_down", context: "terminal", prefix: null },
+  { combo: "Alt+.", actionId: "pane.focus_next", context: "workspace", prefix: null },
+  { combo: "Alt+,", actionId: "pane.focus_prev", context: "workspace", prefix: null },
+  { combo: "Alt+Shift+H", actionId: "pane.focus_left", context: "workspace", prefix: null },
+  { combo: "Alt+Shift+L", actionId: "pane.focus_right", context: "workspace", prefix: null },
+  { combo: "Alt+Shift+K", actionId: "pane.focus_up", context: "workspace", prefix: null },
+  { combo: "Alt+Shift+J", actionId: "pane.focus_down", context: "workspace", prefix: null },
+  { combo: "Alt+Shift+Z", actionId: "pane.zoom", context: "terminal", prefix: null },
+  { combo: "Alt+Shift+F", actionId: "pane.search", context: "terminal", prefix: null },
+  { combo: "Alt+Shift+C", actionId: "pane.copy_mode", context: "terminal", prefix: null },
+  { combo: "Ctrl+Shift+U", actionId: "workspace.undo_close", context: "workspace", prefix: null },
+  { combo: "Alt+=", actionId: "pane.resize_grow", context: "terminal", prefix: null },
+  { combo: "Alt+-", actionId: "pane.resize_shrink", context: "terminal", prefix: null },
+  // Prefix sequence bindings (Ctrl+Shift+X -> key)
+  { combo: "d", actionId: "pane.split_right", context: "workspace", prefix: DEFAULT_PREFIX },
+  { combo: "e", actionId: "pane.split_down", context: "workspace", prefix: DEFAULT_PREFIX },
+  { combo: "z", actionId: "pane.zoom", context: "workspace", prefix: DEFAULT_PREFIX },
+  { combo: "t", actionId: "window.create", context: "workspace", prefix: DEFAULT_PREFIX },
+  { combo: "n", actionId: "window.next", context: "workspace", prefix: DEFAULT_PREFIX },
+  { combo: "p", actionId: "window.prev", context: "workspace", prefix: DEFAULT_PREFIX },
+  { combo: "f", actionId: "pane.search", context: "workspace", prefix: DEFAULT_PREFIX },
+  { combo: "c", actionId: "pane.copy_mode", context: "workspace", prefix: DEFAULT_PREFIX },
+  { combo: "h", actionId: "pane.focus_left", context: "workspace", prefix: DEFAULT_PREFIX },
+  { combo: "j", actionId: "pane.focus_down", context: "workspace", prefix: DEFAULT_PREFIX },
+  { combo: "k", actionId: "pane.focus_up", context: "workspace", prefix: DEFAULT_PREFIX },
+  { combo: "l", actionId: "pane.focus_right", context: "workspace", prefix: DEFAULT_PREFIX },
+];
+
+export function normalizeKeyEvent(e) {
+  if (!e || typeof e.key !== "string") return "";
+  if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return "";
+
+  const parts = [];
+  if (e.ctrlKey) parts.push("Ctrl");
+  if (e.metaKey) parts.push("Meta");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey && (e.key.length > 1 || e.ctrlKey || e.altKey || e.metaKey)) {
+    parts.push("Shift");
+  }
+
+  let key = e.key;
+  if (key.length === 1) {
+    key = parts.length > 0 ? key.toUpperCase() : key;
+  }
+  parts.push(key);
+  return parts.join("+");
+}
+
+export function detectConflicts(bindings) {
+  const seen = new Map();
+  const conflicts = [];
+  for (const b of bindings) {
+    const k = `${b.prefix || ""}::${b.combo}`;
+    if (seen.has(k)) {
+      conflicts.push({ key: k, actions: [seen.get(k), b.actionId] });
+    } else {
+      seen.set(k, b.actionId);
+    }
+  }
+  return conflicts;
+}
+
+export function detectContext(target, { paletteOpen = false, copyMode = false } = {}) {
+  if (paletteOpen) return "palette";
+  if (target) {
+    const tag = (target.tagName || "").toUpperCase();
+    if (tag === "INPUT" && target.type === "password") return "password";
+    if (target.closest && (target.closest(".rex-terminal-host") || target.closest(".xterm"))) {
+      return copyMode ? "copy" : "terminal";
+    }
+    if (tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable) {
+      return "text_input";
+    }
+  }
+  return copyMode ? "copy" : "workspace";
+}
+
+export function createKeymapEngine(bindings = DEFAULT_BINDINGS, opts = {}) {
+  const prefix = opts.prefix || DEFAULT_PREFIX;
+  const prefixTimeoutMs = opts.prefixTimeoutMs ?? PREFIX_TIMEOUT_MS;
+  let prefixActive = false;
+  let prefixStartedAt = 0;
+
+  const findBinding = (combo, activePrefix) =>
+    bindings.find(
+      (b) =>
+        b.prefix === activePrefix &&
+        (activePrefix ? b.combo.toLowerCase() === combo.toLowerCase() : b.combo === combo)
+    );
+
+  return {
+    isPrefixActive(nowMs = Date.now()) {
+      if (prefixActive && nowMs - prefixStartedAt > prefixTimeoutMs) {
+        prefixActive = false;
+      }
+      return prefixActive;
+    },
+
+    cancelPrefix() {
+      prefixActive = false;
+    },
+
+    handleKeyDown(e, context, nowMs = Date.now()) {
+      // Never intercept IME composition or password fields
+      if (!e || e.isComposing || e.keyCode === 229) return { handled: false };
+      if (context === "password" || context === "palette" || context === "copy") {
+        return { handled: false };
+      }
+
+      const combo = normalizeKeyEvent(e);
+      if (!combo) return { handled: false };
+
+      if (prefixActive && nowMs - prefixStartedAt > prefixTimeoutMs) {
+        prefixActive = false;
+      }
+
+      // Inside normal text inputs, only allow global palette toggle
+      if (context === "text_input") {
+        const globalMatch = findBinding(combo, null);
+        if (globalMatch && globalMatch.context === "global") {
+          return { handled: true, actionId: globalMatch.actionId };
+        }
+        return { handled: false };
+      }
+
+      if (prefixActive) {
+        prefixActive = false;
+        if (combo === "Escape") {
+          return { handled: true, mode: "normal" };
+        }
+        const seqMatch = findBinding(combo, prefix);
+        if (seqMatch) {
+          return { handled: true, actionId: seqMatch.actionId, mode: "normal" };
+        }
+        return { handled: true, mode: "normal", unmatchedPrefix: true };
+      }
+
+      if (combo === prefix) {
+        if (e.repeat) return { handled: true, mode: "prefix" };
+        prefixActive = true;
+        prefixStartedAt = nowMs;
+        return { handled: true, mode: "prefix" };
+      }
+
+      if (RESERVED_SHORTCUTS.has(combo)) {
+        return { handled: false };
+      }
+
+      const match = findBinding(combo, null);
+      if (!match) return { handled: false };
+
+      if (e.repeat && !REPEATABLE_ACTIONS.has(match.actionId)) {
+        return { handled: true, suppressedRepeat: true };
+      }
+
+      return { handled: true, actionId: match.actionId };
+    },
+  };
+}
+
+const OVERRIDES_KEY = "rexweb:keymap_overrides";
+
+export function mergeBindingsWithOverrides(defaults, overrides = {}) {
+  if (!overrides || typeof overrides !== "object") return defaults;
+  const result = defaults.map((b) => ({ ...b }));
+  for (const [actionId, combo] of Object.entries(overrides)) {
+    if (typeof actionId !== "string" || typeof combo !== "string") continue;
+    const trimmed = combo.trim();
+    if (!trimmed || RESERVED_SHORTCUTS.has(trimmed)) continue;
+    const existing = result.find((b) => b.actionId === actionId && b.prefix === null);
+    if (existing) {
+      existing.combo = trimmed;
+    } else {
+      result.push({ combo: trimmed, actionId, context: "workspace", prefix: null });
+    }
+  }
+  return result;
+}
+
+function readStoredOverrides() {
+  try {
+    const raw = localStorage.getItem(OVERRIDES_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export const KeymapHook = {
+  mounted() {
+    this.engine = createKeymapEngine(
+      mergeBindingsWithOverrides(DEFAULT_BINDINGS, readStoredOverrides())
+    );
+    this.prefixTimer = null;
+
+    if (typeof this.handleEvent === "function") {
+      this.handleEvent("keymap:overrides", ({ overrides }) => {
+        const next = overrides && typeof overrides === "object" ? overrides : {};
+        try {
+          if (Object.keys(next).length === 0) localStorage.removeItem(OVERRIDES_KEY);
+          else localStorage.setItem(OVERRIDES_KEY, JSON.stringify(next));
+        } catch {
+          // Storage disabled; overrides still apply for this session.
+        }
+        this.engine = createKeymapEngine(mergeBindingsWithOverrides(DEFAULT_BINDINGS, next));
+      });
+    }
+
+    this.setPrefixIndicator = (active) => {
+      const badge = document.querySelector("[data-keymap-prefix-badge]");
+      if (badge) badge.hidden = !active;
+    };
+
+    this.onKeyDown = (e) => {
+      const paletteOpen = Boolean(document.getElementById("command-palette-backdrop"));
+      const copyMode = Boolean(document.querySelector('[data-copy-mode="true"]'));
+      const context = detectContext(e.target, { paletteOpen, copyMode });
+      const result = this.engine.handleKeyDown(e, context, Date.now());
+      if (!result.handled) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (result.mode === "prefix") {
+        this.setPrefixIndicator(true);
+        clearTimeout(this.prefixTimer);
+        this.prefixTimer = setTimeout(() => {
+          this.engine.cancelPrefix();
+          this.setPrefixIndicator(false);
+        }, PREFIX_TIMEOUT_MS);
+        return;
+      }
+
+      if (result.mode === "normal") {
+        clearTimeout(this.prefixTimer);
+        this.setPrefixIndicator(false);
+      }
+
+      if (result.actionId === "palette.toggle") {
+        this.pushEvent("palette_toggle", {});
+      } else if (result.actionId) {
+        this.pushEvent("dispatch_action", { action_id: result.actionId });
+      }
+    };
+
+    window.addEventListener("keydown", this.onKeyDown, true);
+  },
+
+  destroyed() {
+    clearTimeout(this.prefixTimer);
+    if (this.onKeyDown) window.removeEventListener("keydown", this.onKeyDown, true);
+  },
+};

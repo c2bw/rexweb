@@ -1,0 +1,26 @@
+# ADR 0005: Remote Transport Hard Gate and Host Trust Model (M14)
+
+- **Status:** Accepted (2026-12-11)
+- **Milestone:** M13–M14 (`v0.1.0`)
+
+## Context
+
+RexWeb `v0.1.0` introduces multi-host profiles (`RexWeb.HostProfile`, `RexWeb.HostRegistry`) backed by `RexEx.Fleet` semantics for multiple independent local Unix-socket Rex instances.
+
+M14 requires evaluating native remote Rex transport (SSH, Tailscale, device pairing) before enabling remote host profiles. Inspection of the pinned published SDK (`rex_ex 0.1.0`, `deps/rex_ex/docs/api-boundaries.md`, `fleet.md`, `files.md`, `forwarding.md`) establishes:
+
+1. `RexEx.Endpoint.unix/1` is stable for local Unix sockets with verified control + data channel affinity.
+2. `RexEx.Endpoint.bridge/2` is **experimental and control-only**; data-channel affinity for `rex.data.bytes.v1` terminal streams, file downloads, and port forwards over caller-managed bridges is unverified and deferred in `rex_ex 0.1.0`.
+3. Native remote Rex authentication (SSH/Tailscale/pairing) is not exposed in `rex_ex 0.1.0`.
+
+## Decision
+
+1. **Multi-host local Unix fleets (M13) are enabled** via operator-configured `RexWeb.HostProfile` entries (server-side configuration only; socket paths are never exposed to the browser, and browser requests cannot specify arbitrary socket paths or URLs).
+2. **Unified remote Rex host profiles (M14) remain explicitly gated/disabled** (`{:error, :remote_transport_blocked}`) until a published `rex_ex` release provides verified authenticated remote transport with control+data channel affinity and cryptographic host-identity verification.
+3. **Supported remote access alternative:** Operators needing remote browser access to Rex on another machine should run RexWeb alongside Rex on that host (bound to `127.0.0.1`) and access RexWeb over a private authenticated HTTPS reverse proxy or SSH port forward (`ssh -L 4000:127.0.0.1:4000 ...`), as documented in `docs/deployment.md`.
+
+## Update for `rex_ex 0.1.1` (2026-12-11)
+
+- `rex_ex 0.1.1` adds opt-in `RexEx.Endpoint.bridge(path, expected_host_id, data: true)`, enabling caller-managed authenticated Unix bridge sockets (such as `ssh -L /private/bridge.sock:/path/to/rex.sock ...`) to carry both control and data channels (terminal streams, downloads, and loopback forwards) after verifying `expected_host_id` on the control channel.
+- RexWeb now supports `:bridge` host profiles (`kind: :bridge`, requiring both `socket_path` and `expected_host_id`) via `RexWeb.HostProfile` and `RexWeb.HostRegistry.client_opts/1`, verified live against isolated Rex `1.0.1` (including fail-closed rejection on host-ID mismatch).
+- Unmanaged network schemes (`ssh://`, `https://`, native Tailscale/pairing) remain rejected until natively supported by `rex_ex`.

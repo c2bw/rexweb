@@ -1,0 +1,16 @@
+# Security Policy
+
+## Scope
+
+RexWeb is a single-operator, self-hosted browser client for a local Rex server. An authenticated terminal grants shell capabilities equivalent to the OS user account running RexWeb and Rex.
+
+## Supported Deployment
+
+- Loopback (`127.0.0.1`) or an operator-controlled private HTTPS tunnel / SSH port forward.
+- Public internet exposure and multi-tenant usage are **not supported** in v0.1.0.
+
+## Reporting a Vulnerability
+
+Please do not open public issues for security vulnerabilities. Report suspected vulnerabilities privately to the repository maintainer with reproduction steps and affected versions.
+
+See [docs/security.md](docs/security.md) for the full threat model and implemented controls.

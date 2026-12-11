@@ -1,0 +1,51 @@
+name: Isolated Rex integration
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, rexweb-isolated]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for an authorized Rex installation
+        id: rex
+        shell: bash
+        run: |
+          if [[ "${REXWEB_RUNNER_LIVE_AUTHORIZED:-}" == 1 ]] && command -v "${REXWEB_REX_BIN:-rex}" >/dev/null; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Live tests skipped. This runner needs an authorized Rex installation and REXWEB_RUNNER_LIVE_AUTHORIZED=1."
+            echo "Live tests skipped because an authorized Rex installation was unavailable." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: erlef/setup-beam@v1
+        if: steps.rex.outputs.available == 'true'
+        with:
+          elixir-version: "1.20.2"
+          otp-version: "29"
+
+      - uses: actions/setup-node@v4
+        if: steps.rex.outputs.available == 'true'
+        with:
+          node-version: "22"
+
+      - name: Build and verify with the isolated Rex harness
+        if: steps.rex.outputs.available == 'true'
+        env:
+          MIX_ENV: test
+          REXWEB_LIVE: "1"
+        run: |
+          mix deps.get
+          npm --prefix assets ci
+          assets/node_modules/.bin/playwright install chromium firefox webkit
+          mix assets.setup
+          mix assets.build
+          node e2e/run.mjs live
+          REXWEB_E2E_RESTARTS=1 node e2e/run.mjs live

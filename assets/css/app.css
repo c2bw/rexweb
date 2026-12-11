@@ -1,0 +1,40 @@
+@import "tailwindcss" source(none);
+@source "../css";
+@source "../js";
+@source "../../lib/rex_web_web";
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: #09090b;
+  color: #e4e4e7;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+}
+
+button, a, select, input, [role="button"] {
+  touch-action: manipulation;
+}
+
+.rex-terminal-host {
+  position: relative;
+}
+
+.rex-terminal-host canvas {
+  display: block;
+  height: 100%;
+  width: 100%;
+}
+
+.rex-safe-bottom {
+  padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
+}
+
+.rex-no-scrollbar {
+  scrollbar-width: none;
+}
+
+.rex-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

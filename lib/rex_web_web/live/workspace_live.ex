@@ -1,0 +1,2541 @@
+defmodule RexWebWeb.WorkspaceLive do
+  @moduledoc """
+  Authenticated terminal-first Phoenix LiveView workspace (M1 + M2).
+
+  Control plane only: delegates session discovery, event subscription, and
+  authoritative layout mutations to a dedicated `RexWeb.WorkspaceController`.
+  High-frequency terminal bytes travel exclusively over `/ws/terminal`
+  (`rexweb.terminal.v1`) into isolated `phx-update="ignore"` pane containers.
+  """
+
+  use RexWebWeb, :live_view
+
+  import RexWebWeb.WorkspaceComponents
+  import RexWebWeb.CommandPalette
+  import RexWebWeb.WorkspacePanels
+
+  alias RexWeb.Actions.{Context, Dispatcher, Keymap, Registry, RexBridge}
+  alias RexWeb.Activity.Reducer, as: ActivityReducer
+  alias RexWeb.Activity.Service, as: ActivityService
+  alias RexWeb.Forwards.Manager, as: ForwardManager
+  alias RexWeb.SSH.Manager, as: SSHManager
+  alias RexWeb.Transfers.Manager, as: TransferManager
+  alias RexWeb.{Auth, HostRegistry, Layout, Preferences, WorkspaceController}
+
+  @impl true
+  def mount(_params, _session, socket) do
+    default_host = HostRegistry.default_host_id() || "local"
+
+    socket =
+      socket
+      |> assign(:page_title, "RexWeb")
+      |> assign(:controller, nil)
+      |> assign(:connection_status, :connecting)
+      |> assign(:connection_error, nil)
+      |> assign(:server_version, nil)
+      |> assign(:sessions, [])
+      |> assign(:selected_session_id, nil)
+      |> assign(:selection_notice, nil)
+      |> assign(:view, nil)
+      |> assign(:active_window, nil)
+      |> assign(:program_statuses, %{})
+      |> assign(:stale?, false)
+      |> assign(:error_banner, nil)
+      |> assign(:renaming_session_id, nil)
+      |> assign(:renaming_window_id, nil)
+      |> assign(:search_block_id, nil)
+      |> assign(:search_query, "")
+      |> assign(:palette_open, false)
+      |> assign(:palette_query, "")
+      |> assign(:palette_selected_index, 0)
+      |> assign(:recent_actions, [])
+      |> assign(:pending_confirm, nil)
+      |> assign(:pending_input, nil)
+      |> assign(:keymap_open, false)
+      |> assign(:keymap_overrides, %{})
+      |> assign(:keymap_error, nil)
+      |> assign(:keymap_notice, nil)
+      |> assign(:session_filter, "")
+      |> assign(:mobile_nav_open, false)
+      |> assign(:mobile_tiled_view, false)
+      |> assign(:active_panel, nil)
+      |> assign(:selected_host_id, default_host)
+      |> assign(:host_generation, 0)
+      |> assign(:pending_focus_block, nil)
+      |> assign(:hosts, HostRegistry.list_public())
+      |> assign(:activity_index, ActivityService.snapshot())
+      |> assign(:activity_filter, "all")
+      |> assign(:forwards, [])
+      |> assign(:detected_ports, [])
+      |> assign(:upstream_action_ids, [])
+      |> assign(:transfers, [])
+      |> assign(:panel_error, nil)
+      |> assign(:panel_notice, nil)
+      |> assign(:ghostty_import_error, nil)
+      |> assign(:ghostty_import_notice, nil)
+      |> assign(:host_form_open, false)
+      |> assign(:host_form_editing_id, nil)
+      |> assign(:host_form_kind, "ssh")
+      |> assign(:host_form, blank_host_form())
+      |> assign(:host_test_results, %{})
+      |> assign(:ssh_statuses, %{})
+
+    if connected?(socket) do
+      params = get_connect_params(socket) || %{}
+
+      selected =
+        case params["workspace_session"] do
+          id when is_binary(id) and byte_size(id) <= 128 -> id
+          _ -> nil
+        end
+
+      {:ok, ctrl} =
+        WorkspaceController.start_link(
+          owner_pid: self(),
+          host_id: default_host,
+          selected_session_id: selected
+        )
+
+      Phoenix.PubSub.subscribe(RexWeb.PubSub, ActivityService.topic())
+
+      {:ok, assign(socket, :controller, ctrl)}
+    else
+      {:ok, socket}
+    end
+  end
+
+  @impl true
+  def handle_params(params, _uri, socket) do
+    host_id = Map.get(params, "host_id", "local")
+    session_id = Map.get(params, "session_id")
+    window_id = Map.get(params, "window_id")
+    block_id = Map.get(params, "block_id")
+
+    pending_dest =
+      if is_binary(session_id) and (is_binary(window_id) or is_binary(block_id)) do
+        %{
+          host_id: host_id,
+          session_id: session_id,
+          window_id: window_id,
+          block_id: block_id
+        }
+      else
+        nil
+      end
+
+    socket =
+      case HostRegistry.fetch_enabled(host_id) do
+        {:ok, _host} ->
+          if host_id != socket.assigns.selected_host_id do
+            socket
+            |> switch_controller_host(host_id, session_id, pending_dest)
+            |> assign(:error_banner, nil)
+          else
+            socket
+            |> maybe_apply_deep_link(params, pending_dest)
+            |> assign(:selected_host_id, host_id)
+            |> assign(:error_banner, nil)
+          end
+
+        {:error, reason} ->
+          socket
+          |> switch_controller_host(host_id, nil, nil)
+          |> assign(:error_banner, "Requested host '#{host_id}' is unavailable (#{reason})")
+      end
+
+    {:noreply, socket}
+  end
+
+  defp maybe_apply_deep_link(socket, %{"session_id" => sid} = params, pending_dest)
+       when is_binary(sid) do
+    ctrl = socket.assigns.controller
+
+    cond do
+      is_nil(ctrl) or socket.assigns.connection_status != :connected or socket.assigns.stale? ->
+        assign(socket, :pending_focus_block, pending_dest)
+
+      socket.assigns.selected_session_id != sid ->
+        _ = WorkspaceController.select_session(ctrl, sid)
+        assign(socket, :pending_focus_block, pending_dest)
+
+      true ->
+        if wid = Map.get(params, "window_id"),
+          do: _ = WorkspaceController.focus_window(ctrl, wid)
+
+        if bid = Map.get(params, "block_id"),
+          do: _ = WorkspaceController.focus_block(ctrl, bid)
+
+        socket
+        |> assign(:pending_focus_block, nil)
+        |> then(fn s ->
+          if is_binary(Map.get(params, "block_id")),
+            do: restore_terminal_focus(s, Map.get(params, "block_id")),
+            else: s
+        end)
+    end
+  end
+
+  defp maybe_apply_deep_link(socket, _params, _pending_dest), do: socket
+
+  # --- Controller State Push ---
+
+  @impl true
+  def handle_info({:workspace_state, ws_state}, socket) do
+    incoming_gen = Map.get(ws_state, :host_generation, 0)
+    current_gen = Map.get(socket.assigns, :host_generation, 0)
+
+    if incoming_gen < current_gen do
+      # Fence out stale controller updates from a previous host generation
+      {:noreply, socket}
+    else
+      incoming_host = Map.get(ws_state, :host_id, socket.assigns.selected_host_id)
+      active_window = Layout.active_window(ws_state.view)
+      statuses = Map.get(ws_state, :program_statuses, %{})
+
+      activity_index =
+        sync_activity_index(
+          socket.assigns.activity_index,
+          incoming_host,
+          ws_state.selected_session_id,
+          statuses,
+          ws_state.stale?
+        )
+
+      context_changed? =
+        incoming_gen > current_gen or
+          incoming_host != socket.assigns.selected_host_id or
+          ws_state.selected_session_id != socket.assigns.selected_session_id
+
+      socket =
+        socket
+        |> assign(:host_generation, incoming_gen)
+        |> assign(:selected_host_id, incoming_host)
+        |> assign(:connection_status, ws_state.connection_status)
+        |> assign(:connection_error, ws_state.connection_error)
+        |> assign(:server_version, ws_state.server_version)
+        |> assign(:sessions, ws_state.sessions)
+        |> assign(:selected_session_id, ws_state.selected_session_id)
+        |> assign(:selection_notice, ws_state.selection_notice)
+        |> assign(:view, ws_state.view)
+        |> assign(:active_window, active_window)
+        |> assign(:program_statuses, statuses)
+        |> assign(:activity_index, activity_index)
+        |> assign(:stale?, ws_state.stale?)
+        |> then(fn s -> if context_changed?, do: assign(s, :pending_confirm, nil), else: s end)
+        |> maybe_complete_pending_focus(ws_state)
+
+      {:noreply, socket}
+    end
+  end
+
+  def handle_info({:global_activity_update, reducer}, socket) do
+    {:noreply, assign(socket, :activity_index, reducer)}
+  end
+
+  def handle_info({:transfer_update, _transfer}, socket) do
+    {:noreply,
+     assign(
+       socket,
+       :transfers,
+       TransferManager.list_transfers(socket.assigns.session_token || "")
+     )}
+  end
+
+  def handle_info(
+        {:upstream_client_action, %{host_id: hid, host_generation: gen, data: data} = envelope},
+        socket
+      )
+      when is_binary(hid) and is_integer(gen) and is_map(data) do
+    evt_sid = Map.get(envelope, :session_id)
+    req_sid = Map.get(data, "session_id")
+    client_pid = Map.get(envelope, :client)
+
+    session_matches? =
+      (is_nil(evt_sid) or evt_sid == socket.assigns.selected_session_id) and
+        (is_nil(req_sid) or req_sid == socket.assigns.selected_session_id)
+
+    cond do
+      hid != socket.assigns.selected_host_id or
+        gen != socket.assigns.host_generation or
+        socket.assigns.connection_status != :connected or
+        socket.assigns.stale? or
+          not session_matches? ->
+        # Fence out stale or cross-host/cross-session upstream actions without executing or replying
+        {:noreply, socket}
+
+      true ->
+        call_id = Map.get(data, "call_id") || Map.get(data, :call_id)
+        action_name = Map.get(data, "action") || Map.get(data, :action)
+        args = Map.get(data, "args") || Map.get(data, :args) || %{}
+        ctrl = socket.assigns.controller
+        scoped_req_id = "#{hid}:#{call_id || System.unique_integer([:positive])}"
+
+        event = %{
+          source: :rex_client_event,
+          request_id: scoped_req_id,
+          action: action_name,
+          args: if(is_map(args), do: args, else: %{})
+        }
+
+        ctx = Context.from_assigns(socket.assigns)
+
+        {socket, reply_opts, seen} =
+          case RexBridge.handle_upstream_event(
+                 event,
+                 ctx,
+                 ctrl,
+                 socket.assigns.upstream_action_ids
+               ) do
+            {:ok, res, next_seen} ->
+              # Apply UI effects BEFORE acknowledging success to Rex
+              next_socket =
+                socket
+                |> apply_ui_effect(Map.get(res, :ui_effect))
+                |> then(fn s ->
+                  if bid = Map.get(res, :focus_block_id),
+                    do: restore_terminal_focus(s, bid),
+                    else: s
+                end)
+
+              {next_socket, [result: nil], next_seen}
+
+            {:error, reason, next_seen} ->
+              {socket, [error: RexBridge.reply_for_error(reason)], next_seen}
+          end
+
+        if is_binary(call_id) and call_id != "" and ctrl do
+          fence =
+            [host_id: hid, host_generation: gen]
+            |> then(fn f ->
+              if is_pid(client_pid), do: Keyword.put(f, :client, client_pid), else: f
+            end)
+
+          _ = WorkspaceController.reply_client_event(ctrl, call_id, reply_opts, fence)
+        end
+
+        {:noreply, assign(socket, :upstream_action_ids, seen)}
+    end
+  end
+
+  def handle_info({:upstream_client_action, _untrusted}, socket) do
+    # Reject legacy/unfenced payloads without host identity & generation
+    {:noreply, socket}
+  end
+
+  # --- Terminal Data-Plane Grant Issuance ---
+
+  @impl true
+  def handle_event(
+        "request_terminal_grant",
+        %{"session_id" => session_id, "block_id" => block_id} = params,
+        socket
+      ) do
+    req_host = Map.get(params, "host_id")
+
+    cond do
+      is_binary(req_host) and req_host != socket.assigns.selected_host_id ->
+        {:reply, %{error: "host_mismatch"}, socket}
+
+      socket.assigns.stale? or socket.assigns.connection_status != :connected ->
+        {:reply, %{error: "workspace_recovering"}, socket}
+
+      socket.assigns.selected_session_id == session_id and
+          Layout.has_terminal?(socket.assigns.view, block_id) ->
+        case Auth.issue_grant(socket.assigns.session_token, %{
+               host_id: socket.assigns.selected_host_id,
+               rex_session_id: session_id,
+               block_id: block_id,
+               writable: true,
+               takeover: Map.get(params, "takeover") == true
+             }) do
+          {:ok, %{grant: grant, generation: generation}} ->
+            {:reply, %{grant: grant, generation: generation}, socket}
+
+          {:error, :grant_limit_reached} ->
+            {:reply, %{error: "workspace_recovering"}, socket}
+
+          {:error, _reason} ->
+            {:reply, %{error: "unauthorized"}, redirect(socket, to: "/login")}
+        end
+
+      true ->
+        {:reply, %{error: "unknown_target"}, socket}
+    end
+  end
+
+  # --- Unified Action Dispatch & Command Palette (M8) ---
+
+  @impl true
+  def handle_event("dispatch_action", %{"action_id" => action_id} = params, socket) do
+    args = Map.delete(params, "action_id")
+    {:noreply, run_action(socket, action_id, args, close_palette?: true)}
+  end
+
+  def handle_event("dispatch_action", _params, socket) do
+    {:noreply, assign(socket, :error_banner, "Unknown action")}
+  end
+
+  @impl true
+  def handle_event("palette_toggle", _params, socket) do
+    if socket.assigns.palette_open or not is_nil(socket.assigns.pending_confirm) do
+      {:noreply, close_palette_and_focus(socket)}
+    else
+      {:noreply, open_palette(socket)}
+    end
+  end
+
+  @impl true
+  def handle_event("palette_open", _params, socket) do
+    {:noreply, open_palette(socket)}
+  end
+
+  @impl true
+  def handle_event("palette_close", _params, socket) do
+    cond do
+      not is_nil(socket.assigns.pending_input) ->
+        {:noreply, assign(socket, :pending_input, nil)}
+
+      not is_nil(socket.assigns.pending_confirm) ->
+        {:noreply, close_palette_and_focus(socket)}
+
+      true ->
+        {:noreply, close_palette_and_focus(socket)}
+    end
+  end
+
+  @impl true
+  def handle_event("palette_search", %{"query" => query}, socket) when is_binary(query) do
+    {:noreply,
+     socket
+     |> assign(:palette_query, query)
+     |> assign(:palette_selected_index, 0)}
+  end
+
+  @impl true
+  def handle_event("palette_move", %{"delta" => delta}, socket) when is_integer(delta) do
+    entries = palette_entries(socket)
+    count = length(entries)
+
+    next_index =
+      if count == 0 do
+        0
+      else
+        rem(socket.assigns.palette_selected_index + delta + count, count)
+      end
+
+    {:noreply, assign(socket, :palette_selected_index, next_index)}
+  end
+
+  @impl true
+  def handle_event("palette_submit", _params, socket) do
+    entries = palette_entries(socket)
+
+    case Enum.at(entries, socket.assigns.palette_selected_index) do
+      %{available?: true, action: action} ->
+        {:noreply, trigger_palette_action(socket, action)}
+
+      %{available?: false, unavailable_reason: reason} ->
+        {:noreply, assign(socket, :error_banner, "Action unavailable: #{reason}")}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  @impl true
+  def handle_event("palette_select", %{"action_id" => action_id}, socket) do
+    case Registry.fetch(action_id) do
+      {:ok, action} ->
+        {:noreply, trigger_palette_action(socket, action)}
+
+      :error ->
+        {:noreply, assign(socket, :error_banner, "Unknown action")}
+    end
+  end
+
+  @impl true
+  def handle_event("cancel_palette_input", _params, socket) do
+    {:noreply, assign(socket, :pending_input, nil)}
+  end
+
+  @impl true
+  def handle_event("submit_palette_input", params, socket) do
+    case socket.assigns.pending_input do
+      %{action: action} ->
+        socket =
+          socket
+          |> assign(:pending_input, nil)
+          |> run_action(action.id, params, close_palette?: true)
+
+        {:noreply, socket}
+
+      nil ->
+        {:noreply, socket}
+    end
+  end
+
+  @impl true
+  def handle_event("cancel_confirm", _params, socket) do
+    {:noreply, close_palette_and_focus(socket)}
+  end
+
+  @impl true
+  def handle_event("confirm_pending_action", _params, socket) do
+    case socket.assigns.pending_confirm do
+      %{
+        action: action,
+        args: args,
+        host_id: expected_host,
+        session_id: expected_session,
+        host_generation: expected_gen
+      } ->
+        if expected_host == socket.assigns.selected_host_id and
+             expected_session == socket.assigns.selected_session_id and
+             expected_gen == Map.get(socket.assigns, :host_generation, 0) and
+             socket.assigns.connection_status == :connected and
+             not socket.assigns.stale? do
+          exact_args = Map.new(args, fn {k, v} -> {to_string(k), v} end)
+
+          socket =
+            socket
+            |> assign(:pending_confirm, nil)
+            |> run_action(action.id, exact_args, close_palette?: true, confirmed?: true)
+
+          {:noreply, socket}
+        else
+          {:noreply,
+           socket
+           |> assign(:pending_confirm, nil)
+           |> assign(:error_banner, "Confirmation expired: workspace context changed")}
+        end
+
+      nil ->
+        {:noreply, socket}
+    end
+  end
+
+  # --- Workspace Control Events ---
+
+  @impl true
+  def handle_event("refresh_workspace", _params, socket) do
+    {:noreply, run_action(socket, "workspace.refresh", %{}, restore_focus?: false)}
+  end
+
+  @impl true
+  def handle_event("select_session", %{"session_id" => session_id}, socket) do
+    {:noreply,
+     socket
+     |> assign(:mobile_nav_open, false)
+     |> run_action("session.select", %{"session_id" => session_id}, restore_focus?: false)}
+  end
+
+  @impl true
+  def handle_event("create_session", params, socket) do
+    args = %{"label" => Map.get(params, "label")}
+    {:noreply, run_action(socket, "session.create", args, restore_focus?: false)}
+  end
+
+  @impl true
+  def handle_event("destroy_session", %{"session_id" => session_id}, socket) do
+    {:noreply,
+     run_action(
+       socket,
+       "session.close",
+       %{"session_id" => session_id},
+       restore_focus?: false,
+       confirmed?: false
+     )}
+  end
+
+  @impl true
+  def handle_event("create_window", _params, socket) do
+    {:noreply, run_action(socket, "window.create", %{}, restore_focus?: false)}
+  end
+
+  @impl true
+  def handle_event("select_window", %{"window_id" => window_id}, socket) do
+    {:noreply,
+     run_action(socket, "window.select", %{"window_id" => window_id}, restore_focus?: false)}
+  end
+
+  @impl true
+  def handle_event("close_window", %{"window_id" => window_id}, socket) do
+    {:noreply,
+     run_action(
+       socket,
+       "window.close",
+       %{"window_id" => window_id},
+       restore_focus?: false,
+       confirmed?: false
+     )}
+  end
+
+  @impl true
+  def handle_event("split_block", %{"block_id" => block_id, "direction" => dir_str}, socket) do
+    action_id = if dir_str == "vertical", do: "pane.split_down", else: "pane.split_right"
+
+    {:noreply, run_action(socket, action_id, %{"block_id" => block_id}, restore_focus?: false)}
+  end
+
+  @impl true
+  def handle_event("focus_block", %{"block_id" => block_id}, socket) do
+    if ctrl = socket.assigns.controller do
+      _ = WorkspaceController.focus_block(ctrl, block_id)
+    end
+
+    {:noreply, socket}
+  end
+
+  @impl true
+  def handle_event("close_block", %{"block_id" => block_id}, socket) do
+    {:noreply,
+     run_action(
+       socket,
+       "pane.close",
+       %{"block_id" => block_id},
+       restore_focus?: false,
+       confirmed?: false
+     )}
+  end
+
+  @impl true
+  def handle_event(
+        "resize_split",
+        %{
+          "first_block_id" => first_id,
+          "second_block_id" => second_id,
+          "direction" => dir_str,
+          "ratio" => ratio
+        },
+        socket
+      )
+      when is_binary(first_id) and is_binary(second_id) and is_number(ratio) do
+    direction = if dir_str == "vertical", do: :vertical, else: :horizontal
+
+    case WorkspaceController.resize_split(
+           socket.assigns.controller,
+           first_id,
+           second_id,
+           direction,
+           ratio * 1.0
+         ) do
+      :ok ->
+        {:noreply, socket}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, :error_banner, "Resize split failed: #{reason}")}
+    end
+  end
+
+  @impl true
+  def handle_event("resnapshot_block", %{"block_id" => block_id}, socket) do
+    {:noreply,
+     run_action(socket, "pane.resnapshot", %{"block_id" => block_id}, restore_focus?: false)}
+  end
+
+  @impl true
+  def handle_event("takeover_block", %{"block_id" => block_id}, socket) do
+    {:noreply,
+     run_action(socket, "pane.takeover", %{"block_id" => block_id}, restore_focus?: false)}
+  end
+
+  @impl true
+  def handle_event("zoom_block", %{"block_id" => block_id}, socket) do
+    {:noreply, run_action(socket, "pane.zoom", %{"block_id" => block_id}, restore_focus?: false)}
+  end
+
+  @impl true
+  def handle_event("start_rename_session", %{"session_id" => sid}, socket) do
+    {:noreply, assign(socket, :renaming_session_id, sid)}
+  end
+
+  @impl true
+  def handle_event("cancel_rename", _params, socket) do
+    {:noreply, socket |> assign(:renaming_session_id, nil) |> assign(:renaming_window_id, nil)}
+  end
+
+  @impl true
+  def handle_event("submit_rename_session", %{"session_id" => sid, "label" => label}, socket) do
+    case WorkspaceController.rename_session(socket.assigns.controller, sid, String.trim(label)) do
+      :ok ->
+        {:noreply, socket |> assign(:renaming_session_id, nil) |> assign(:error_banner, nil)}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, :error_banner, "Rename session failed: #{reason}")}
+    end
+  end
+
+  @impl true
+  def handle_event("start_rename_window", %{"window_id" => wid}, socket) do
+    {:noreply, assign(socket, :renaming_window_id, wid)}
+  end
+
+  @impl true
+  def handle_event("submit_rename_window", %{"window_id" => wid, "label" => label}, socket) do
+    case WorkspaceController.rename_window(socket.assigns.controller, wid, String.trim(label)) do
+      :ok ->
+        {:noreply, socket |> assign(:renaming_window_id, nil) |> assign(:error_banner, nil)}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, :error_banner, "Rename tab failed: #{reason}")}
+    end
+  end
+
+  @impl true
+  def handle_event("toggle_search", %{"block_id" => block_id}, socket) do
+    if socket.assigns.search_block_id == block_id do
+      {:noreply,
+       socket
+       |> assign(:search_block_id, nil)
+       |> assign(:search_query, "")
+       |> push_event("terminal:search", %{block_id: block_id, action: "clear"})}
+    else
+      {:noreply, socket |> assign(:search_block_id, block_id) |> assign(:search_query, "")}
+    end
+  end
+
+  @impl true
+  def handle_event("search_next", %{"block_id" => block_id, "query" => query}, socket) do
+    {:noreply,
+     socket
+     |> assign(:search_query, query)
+     |> push_event("terminal:search", %{block_id: block_id, action: "next", query: query})}
+  end
+
+  @impl true
+  def handle_event("search_prev", %{"block_id" => block_id}, socket) do
+    {:noreply,
+     push_event(socket, "terminal:search", %{
+       block_id: block_id,
+       action: "prev",
+       query: socket.assigns.search_query
+     })}
+  end
+
+  @impl true
+  def handle_event("close_keymap", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(:keymap_open, false)
+     |> assign(:keymap_error, nil)
+     |> assign(:keymap_notice, nil)
+     |> restore_terminal_focus(nil)}
+  end
+
+  @impl true
+  def handle_event("save_keymap_override", %{"action_id" => action_id, "combo" => combo}, socket)
+      when is_binary(action_id) and is_binary(combo) do
+    case Keymap.validate_override(combo, action_id) do
+      :ok ->
+        overrides = Map.put(socket.assigns.keymap_overrides, action_id, String.trim(combo))
+
+        {:noreply,
+         socket
+         |> assign(:keymap_overrides, overrides)
+         |> assign(:keymap_error, nil)
+         |> assign(:keymap_notice, "Saved #{String.trim(combo)} for #{action_id}")
+         |> push_event("keymap:overrides", %{overrides: overrides})}
+
+      {:error, reason} ->
+        {:noreply,
+         socket
+         |> assign(:keymap_notice, nil)
+         |> assign(:keymap_error, "Shortcut rejected: #{reason}")}
+    end
+  end
+
+  @impl true
+  def handle_event("reset_keymap_overrides", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(:keymap_overrides, %{})
+     |> assign(:keymap_error, nil)
+     |> assign(:keymap_notice, "Restored default keyboard shortcuts")
+     |> push_event("keymap:overrides", %{overrides: %{}})}
+  end
+
+  @impl true
+  def handle_event(
+        "reorder_window",
+        %{"window_id" => wid, "before_window_id" => before_wid},
+        socket
+      )
+      when is_binary(wid) do
+    windows = (socket.assigns.view && socket.assigns.view.windows) || []
+    valid_wid? = Enum.any?(windows, &(&1.id == wid))
+
+    valid_before? =
+      is_nil(before_wid) or
+        (is_binary(before_wid) and before_wid != wid and
+           Enum.any?(windows, &(&1.id == before_wid)))
+
+    cond do
+      not (valid_wid? and valid_before?) ->
+        {:noreply, assign(socket, :error_banner, "Invalid tab reorder target")}
+
+      is_nil(socket.assigns.controller) ->
+        {:noreply, assign(socket, :error_banner, "Workspace not connected")}
+
+      true ->
+        case WorkspaceController.move_window(socket.assigns.controller, wid, before_wid) do
+          :ok ->
+            {:noreply, assign(socket, :error_banner, nil)}
+
+          {:error, reason} ->
+            {:noreply, assign(socket, :error_banner, "Move tab failed: #{reason}")}
+        end
+    end
+  end
+
+  @impl true
+  def handle_event("layer_minimize", %{"layer_id" => lid}, socket) do
+    case WorkspaceController.set_layer_state(socket.assigns.controller, lid, :minimized) do
+      :ok ->
+        {:noreply, assign(socket, :error_banner, nil)}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, :error_banner, "Minimize layer failed: #{reason}")}
+    end
+  end
+
+  @impl true
+  def handle_event("layer_restore", %{"layer_id" => lid}, socket) do
+    case WorkspaceController.set_layer_state(socket.assigns.controller, lid, :normal) do
+      :ok ->
+        {:noreply, assign(socket, :error_banner, nil)}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, :error_banner, "Restore layer failed: #{reason}")}
+    end
+  end
+
+  @impl true
+  def handle_event("layer_raise", %{"layer_id" => lid}, socket) do
+    case WorkspaceController.raise_layer(socket.assigns.controller, lid) do
+      :ok ->
+        {:noreply, assign(socket, :error_banner, nil)}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, :error_banner, "Raise layer failed: #{reason}")}
+    end
+  end
+
+  @impl true
+  def handle_event("layer_close", %{"layer_id" => lid}, socket) do
+    {:noreply,
+     run_action(
+       socket,
+       "layer.close",
+       %{"layer_id" => lid},
+       restore_focus?: false,
+       confirmed?: false
+     )}
+  end
+
+  @impl true
+  def handle_event("filter_sessions", %{"query" => query}, socket) when is_binary(query) do
+    {:noreply, assign(socket, :session_filter, query)}
+  end
+
+  @impl true
+  def handle_event("open_panel", %{"panel" => panel}, socket)
+      when panel in ["appearance", "activity", "forwards"] do
+    {:noreply, open_panel(socket, String.to_existing_atom(panel))}
+  end
+
+  # --- M28 / M30 Settings -> Hosts Management ---
+
+  def handle_event("open_add_host_form", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(:host_form_open, true)
+     |> assign(:host_form_editing_id, nil)
+     |> assign(:host_form_kind, "ssh")
+     |> assign(:host_form, blank_host_form("ssh"))
+     |> assign(:panel_error, nil)
+     |> assign(:panel_notice, nil)}
+  end
+
+  def handle_event("open_edit_host_form", %{"host_id" => host_id}, socket) do
+    case HostRegistry.fetch(host_id) do
+      {:ok, profile} ->
+        kind_str = Atom.to_string(profile.kind)
+
+        # Browser-safe fields only: never pre-fill server-side socket_path,
+        # identity_file, known_hosts_path, or remote_socket_path.
+        form =
+          to_form(
+            %{
+              "id" => profile.id,
+              "name" => profile.name,
+              "kind" => kind_str,
+              "socket_path" => "",
+              "expected_host_id" => "",
+              "ssh_host" => profile.ssh_host || "",
+              "ssh_user" => profile.ssh_user || "",
+              "ssh_port" => Integer.to_string(profile.ssh_port || 22),
+              "remote_socket_path" => "",
+              "identity_file" => "",
+              "known_hosts_path" => "",
+              "use_ssh_agent" => if(profile.use_ssh_agent, do: "true", else: "false")
+            },
+            as: :host
+          )
+
+        {:noreply,
+         socket
+         |> assign(:host_form_open, true)
+         |> assign(:host_form_editing_id, profile.id)
+         |> assign(:host_form_kind, kind_str)
+         |> assign(:host_form, form)
+         |> assign(:panel_error, nil)
+         |> assign(:panel_notice, nil)}
+
+      {:error, _} ->
+        {:noreply, assign(socket, :panel_error, "Host '#{host_id}' not found.")}
+    end
+  end
+
+  def handle_event("close_host_form", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(:host_form_open, false)
+     |> assign(:host_form_editing_id, nil)
+     |> assign(:panel_error, nil)}
+  end
+
+  def handle_event("change_host_form_kind", %{"host" => params}, socket) when is_map(params) do
+    kind = Map.get(params, "kind", socket.assigns.host_form_kind)
+
+    {:noreply,
+     socket
+     |> assign(:host_form_kind, kind)
+     |> assign(:host_form, to_form(params, as: :host))}
+  end
+
+  def handle_event("save_host_profile", %{"host" => params}, socket) when is_map(params) do
+    editing_id = socket.assigns.host_form_editing_id
+
+    merged =
+      case editing_id && HostRegistry.fetch(editing_id) do
+        {:ok, existing} ->
+          %{
+            "id" => existing.id,
+            "name" => Map.get(params, "name", existing.name),
+            "kind" => Map.get(params, "kind", Atom.to_string(existing.kind)),
+            "socket_path" => keep_existing_if_blank(params["socket_path"], existing.socket_path),
+            "expected_host_id" =>
+              keep_existing_if_blank(params["expected_host_id"], existing.expected_host_id),
+            "ssh_host" => Map.get(params, "ssh_host", existing.ssh_host),
+            "ssh_user" => Map.get(params, "ssh_user", existing.ssh_user),
+            "ssh_port" => Map.get(params, "ssh_port", existing.ssh_port),
+            "remote_socket_path" =>
+              keep_existing_if_blank(params["remote_socket_path"], existing.remote_socket_path),
+            "identity_file" =>
+              keep_existing_if_blank(params["identity_file"], existing.identity_file),
+            "known_hosts_path" =>
+              keep_existing_if_blank(params["known_hosts_path"], existing.known_hosts_path),
+            "use_ssh_agent" => Map.get(params, "use_ssh_agent") in ["true", true]
+          }
+
+        _ ->
+          Map.put(params, "use_ssh_agent", Map.get(params, "use_ssh_agent") in ["true", true])
+      end
+
+    case HostRegistry.put_profile(merged) do
+      {:ok, profile} ->
+        {:noreply,
+         socket
+         |> assign(:hosts, HostRegistry.list_public())
+         |> assign(:ssh_statuses, safe_ssh_statuses())
+         |> assign(:host_form_open, false)
+         |> assign(:host_form_editing_id, nil)
+         |> assign(:panel_error, nil)
+         |> assign(:panel_notice, "Saved host '#{profile.name}'.")}
+
+      {:error, reason} ->
+        {:noreply,
+         socket
+         |> assign(:host_form, to_form(params, as: :host))
+         |> assign(:panel_error, format_host_error(reason))
+         |> assign(:panel_notice, nil)}
+    end
+  end
+
+  def handle_event("remove_host_profile", %{"host_id" => host_id}, socket) do
+    case HostRegistry.remove_profile(host_id) do
+      :ok ->
+        {:noreply,
+         socket
+         |> assign(:hosts, HostRegistry.list_public())
+         |> assign(:ssh_statuses, safe_ssh_statuses())
+         |> assign(:host_test_results, Map.delete(socket.assigns.host_test_results, host_id))
+         |> assign(:panel_error, nil)
+         |> assign(:panel_notice, "Removed host '#{host_id}'.")}
+
+      {:error, reason} ->
+        {:noreply,
+         socket
+         |> assign(:panel_error, format_host_error(reason))
+         |> assign(:panel_notice, nil)}
+    end
+  end
+
+  def handle_event("set_default_host", %{"host_id" => host_id}, socket) do
+    case HostRegistry.set_default_host(host_id) do
+      :ok ->
+        {:noreply,
+         socket
+         |> assign(:hosts, HostRegistry.list_public())
+         |> assign(:panel_error, nil)
+         |> assign(:panel_notice, "Default host set to '#{host_id}'.")}
+
+      {:error, reason} ->
+        {:noreply,
+         socket
+         |> assign(:panel_error, format_host_error(reason))
+         |> assign(:panel_notice, nil)}
+    end
+  end
+
+  def handle_event("test_host_connection", %{"host_id" => host_id}, socket) do
+    result =
+      case SSHManager.test_host(host_id) do
+        {:ok, info} ->
+          Map.put(info, :status, :ok)
+
+        {:pending_host_key, key_info} ->
+          %{status: :pending_host_key, key_info: key_info}
+
+        {:error, reason} ->
+          %{status: :error, message: format_host_error(reason)}
+      end
+
+    {:noreply,
+     socket
+     |> assign(:hosts, HostRegistry.list_public())
+     |> assign(:ssh_statuses, safe_ssh_statuses())
+     |> assign(:host_test_results, Map.put(socket.assigns.host_test_results, host_id, result))
+     |> assign(:panel_error, nil)}
+  end
+
+  def handle_event("approve_ssh_host_key", %{"host_id" => host_id}, socket) do
+    # Strictly use the server-stored pending key_info; never trust client-supplied key material
+    case Map.get(socket.assigns.host_test_results, host_id) do
+      %{status: :pending_host_key, key_info: key_info} ->
+        case SSHManager.approve_host_key(host_id, key_info) do
+          :ok ->
+            {:noreply,
+             socket
+             |> assign(
+               :host_test_results,
+               Map.delete(socket.assigns.host_test_results, host_id)
+             )
+             |> assign(:panel_error, nil)
+             |> assign(
+               :panel_notice,
+               "Approved SSH host key for '#{host_id}'. Click Test or Connect to continue."
+             )}
+
+          {:error, reason} ->
+            {:noreply, assign(socket, :panel_error, format_host_error(reason))}
+        end
+
+      _ ->
+        {:noreply,
+         assign(socket, :panel_error, "No pending SSH host key to approve for '#{host_id}'.")}
+    end
+  end
+
+  def handle_event(
+        "pin_rex_host_id",
+        %{"host_id" => host_id, "observed_host_id" => observed_id},
+        socket
+      ) do
+    with %{status: :ok, observed_host_id: ^observed_id} <-
+           Map.get(socket.assigns.host_test_results, host_id),
+         {:ok, existing} <- HostRegistry.fetch(host_id),
+         updated <-
+           existing
+           |> RexWeb.HostProfile.to_storage_map()
+           |> then(fn m ->
+             Map.merge(m.config, %{
+               "id" => existing.id,
+               "name" => existing.name,
+               "kind" => Atom.to_string(existing.kind),
+               "enabled" => existing.enabled?,
+               "expected_host_id" => observed_id
+             })
+           end),
+         {:ok, _} <- HostRegistry.put_profile(updated) do
+      {:noreply,
+       socket
+       |> assign(:hosts, HostRegistry.list_public())
+       |> assign(:panel_error, nil)
+       |> assign(:panel_notice, "Pinned Rex host identity for '#{host_id}'.")}
+    else
+      _ ->
+        {:noreply,
+         assign(
+           socket,
+           :panel_error,
+           "Unable to pin Rex host identity; re-run Test Connection first."
+         )}
+    end
+  end
+
+  def handle_event("reset_ssh_trust", %{"host_id" => host_id}, socket) do
+    case SSHManager.reset_host_trust(host_id) do
+      :ok ->
+        {:noreply,
+         socket
+         |> assign(:ssh_statuses, safe_ssh_statuses())
+         |> assign(:host_test_results, Map.delete(socket.assigns.host_test_results, host_id))
+         |> assign(:panel_error, nil)
+         |> assign(:panel_notice, "Reset SSH host-key trust for '#{host_id}'.")}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, :panel_error, format_host_error(reason))}
+    end
+  end
+
+  def handle_event("connect_ssh_host", %{"host_id" => host_id}, socket) do
+    case SSHManager.ensure_tunnel(host_id) do
+      {:ok, _local_sock} ->
+        {:noreply,
+         socket
+         |> assign(:ssh_statuses, safe_ssh_statuses())
+         |> assign(:panel_error, nil)
+         |> assign(:panel_notice, "Connected SSH tunnel for '#{host_id}'.")}
+
+      {:error, reason} ->
+        {:noreply,
+         socket
+         |> assign(:ssh_statuses, safe_ssh_statuses())
+         |> assign(:panel_error, format_host_error(reason))
+         |> assign(:panel_notice, nil)}
+    end
+  end
+
+  def handle_event("disconnect_ssh_host", %{"host_id" => host_id}, socket) do
+    :ok = SSHManager.disconnect(host_id)
+
+    {:noreply,
+     socket
+     |> assign(:ssh_statuses, safe_ssh_statuses())
+     |> assign(:panel_error, nil)
+     |> assign(:panel_notice, "Disconnected SSH tunnel for '#{host_id}'.")}
+  end
+
+  @impl true
+  def handle_event("close_panel", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(:active_panel, nil)
+     |> assign(:panel_error, nil)
+     |> assign(:panel_notice, nil)
+     |> assign(:ghostty_import_error, nil)
+     |> assign(:ghostty_import_notice, nil)
+     |> restore_terminal_focus(nil)}
+  end
+
+  @impl true
+  def handle_event("import_ghostty_theme", %{"theme_text" => text}, socket) do
+    case Preferences.import_ghostty_theme(text) do
+      {:ok, theme} ->
+        {:noreply,
+         socket
+         |> assign(:ghostty_import_error, nil)
+         |> assign(:ghostty_import_notice, "Ghostty theme imported and applied locally.")
+         |> push_event("prefs:custom_theme", theme)}
+
+      {:error, reason} ->
+        {:noreply,
+         socket
+         |> assign(:ghostty_import_notice, nil)
+         |> assign(:ghostty_import_error, "Theme import rejected: #{reason}")}
+    end
+  end
+
+  @impl true
+  def handle_event("filter_activity", %{"group" => group}, socket)
+      when group in ["all", "working", "attention", "finished"] do
+    {:noreply, assign(socket, :activity_filter, group)}
+  end
+
+  @impl true
+  def handle_event("select_host", %{"host_id" => host_id}, socket) when is_binary(host_id) do
+    case HostRegistry.fetch_enabled(host_id) do
+      {:ok, _host} ->
+        {:noreply,
+         socket
+         |> switch_controller_host(host_id, nil, nil)
+         |> assign(:active_panel, nil)
+         |> assign(:error_banner, nil)}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, :error_banner, "Host '#{host_id}' is unavailable (#{reason})")}
+    end
+  end
+
+  @impl true
+  def handle_event(
+        "jump_to_activity",
+        %{"host_id" => hid, "session_id" => sid, "block_id" => bid},
+        socket
+      )
+      when is_binary(hid) and is_binary(sid) and is_binary(bid) do
+    case HostRegistry.fetch_enabled(hid) do
+      {:ok, _host} ->
+        if hid != socket.assigns.selected_host_id do
+          pending = %{host_id: hid, session_id: sid, block_id: bid}
+
+          {:noreply,
+           socket
+           |> switch_controller_host(hid, sid, pending)
+           |> assign(:active_panel, nil)
+           |> assign(:error_banner, nil)}
+        else
+          ctrl = socket.assigns.controller
+
+          cond do
+            is_nil(ctrl) ->
+              {:noreply,
+               assign(socket, :error_banner, "Cannot navigate: workspace not connected")}
+
+            socket.assigns.selected_session_id != sid ->
+              case WorkspaceController.select_session(ctrl, sid) do
+                :ok ->
+                  {:noreply,
+                   socket
+                   |> assign(:active_panel, nil)
+                   |> assign(:pending_focus_block, %{
+                     host_id: hid,
+                     session_id: sid,
+                     block_id: bid
+                   })
+                   |> assign(:error_banner, nil)}
+
+                {:error, _reason} ->
+                  {:noreply,
+                   assign(
+                     socket,
+                     :error_banner,
+                     "Cannot navigate: session '#{sid}' is no longer available on host '#{hid}'"
+                   )}
+              end
+
+            true ->
+              case WorkspaceController.focus_block(ctrl, bid) do
+                :ok ->
+                  {:noreply,
+                   socket
+                   |> assign(:active_panel, nil)
+                   |> assign(:error_banner, nil)
+                   |> restore_terminal_focus(bid)}
+
+                {:error, _reason} ->
+                  {:noreply,
+                   assign(
+                     socket,
+                     :error_banner,
+                     "Cannot navigate: pane '#{bid}' is no longer available"
+                   )}
+              end
+          end
+        end
+
+      {:error, reason} ->
+        {:noreply,
+         assign(
+           socket,
+           :error_banner,
+           "Cannot navigate: host '#{hid}' is unavailable (#{reason})"
+         )}
+    end
+  end
+
+  def handle_event("jump_to_activity", _params, socket) do
+    {:noreply, assign(socket, :error_banner, "Cannot navigate: missing host identity")}
+  end
+
+  @impl true
+  def handle_event("refresh_detected_ports", _params, socket) do
+    detected =
+      with ctrl when is_pid(ctrl) <- socket.assigns.controller,
+           %{focused_block_id: bid} when is_binary(bid) <- socket.assigns.active_window,
+           {:ok, ports} <- WorkspaceController.terminal_ports(ctrl, bid) do
+        ports
+      else
+        _ -> []
+      end
+
+    {:noreply, assign(socket, :detected_ports, detected)}
+  end
+
+  @impl true
+  def handle_event(
+        "create_loopback_forward",
+        %{"target_port" => tp_str, "listen_port" => lp_str},
+        socket
+      ) do
+    with {tp, ""} <- Integer.parse(String.trim(tp_str)),
+         {lp, ""} <- Integer.parse(String.trim(lp_str)),
+         {:ok, fwd} <-
+           ForwardManager.register_forward(socket.assigns.session_token || "", %{
+             host_id: socket.assigns.selected_host_id,
+             session_id: socket.assigns.selected_session_id,
+             target_port: tp,
+             listen_port: lp
+           }) do
+      {:noreply,
+       socket
+       |> assign(:panel_error, nil)
+       |> assign(
+         :panel_notice,
+         "Registered loopback forward #{fwd.listen_host}:#{fwd.listen_port} → 127.0.0.1:#{fwd.target_port}"
+       )
+       |> assign(:forwards, ForwardManager.list_forwards(socket.assigns.session_token || ""))}
+    else
+      {:error, reason} ->
+        {:noreply,
+         socket
+         |> assign(:panel_notice, nil)
+         |> assign(:panel_error, "Forward rejected: #{reason}")}
+
+      _ ->
+        {:noreply,
+         socket
+         |> assign(:panel_notice, nil)
+         |> assign(:panel_error, "Invalid port numbers")}
+    end
+  end
+
+  @impl true
+  def handle_event("close_loopback_forward", %{"forward_id" => fid}, socket) do
+    token = socket.assigns.session_token || ""
+
+    socket =
+      case ForwardManager.close_forward(token, fid) do
+        :ok ->
+          socket
+          |> assign(:panel_error, nil)
+          |> assign(:panel_notice, "Closed forward #{fid}")
+
+        {:error, :cleanup_unknown} ->
+          socket
+          |> assign(:panel_notice, nil)
+          |> assign(
+            :panel_error,
+            "Forward #{fid} cleanup outcome is unknown; verify listener status on the Rex host"
+          )
+
+        {:error, reason} ->
+          socket
+          |> assign(:panel_notice, nil)
+          |> assign(:panel_error, "Failed to close forward #{fid}: #{reason}")
+      end
+
+    {:noreply, assign(socket, :forwards, ForwardManager.list_forwards(token))}
+  end
+
+  @impl true
+  def handle_event("start_file_download", %{"remote_path" => path}, socket) do
+    focused_block =
+      case socket.assigns.active_window do
+        %{focused_block_id: id} when is_binary(id) -> id
+        %{terminal_ids: [first | _]} -> first
+        _ -> nil
+      end
+
+    case TransferManager.start_download(
+           socket.assigns.session_token || "",
+           %{
+             host_id: socket.assigns.selected_host_id,
+             session_id: socket.assigns.selected_session_id,
+             block_id: focused_block,
+             remote_path: path
+           },
+           notify_pid: self()
+         ) do
+      {:ok, tr} ->
+        {:noreply,
+         socket
+         |> assign(:panel_error, nil)
+         |> assign(:panel_notice, "Started download for #{tr.filename}")
+         |> assign(:transfers, TransferManager.list_transfers(socket.assigns.session_token || ""))}
+
+      {:error, reason} ->
+        {:noreply,
+         socket
+         |> assign(:panel_notice, nil)
+         |> assign(:panel_error, "Download rejected: #{reason}")}
+    end
+  end
+
+  @impl true
+  def handle_event("cancel_file_download", %{"transfer_id" => tid}, socket) do
+    _ = TransferManager.cancel_transfer(socket.assigns.session_token || "", tid)
+
+    {:noreply,
+     socket
+     |> assign(:panel_error, nil)
+     |> assign(:panel_notice, "Cancelled transfer #{tid}")
+     |> assign(:transfers, TransferManager.list_transfers(socket.assigns.session_token || ""))}
+  end
+
+  @impl true
+  def handle_event("dismiss_error", _params, socket) do
+    {:noreply, assign(socket, :error_banner, nil)}
+  end
+
+  @impl true
+  def handle_event("toggle_mobile_nav", _params, socket) do
+    {:noreply, assign(socket, :mobile_nav_open, not socket.assigns.mobile_nav_open)}
+  end
+
+  @impl true
+  def handle_event("close_mobile_nav", _params, socket) do
+    {:noreply, assign(socket, :mobile_nav_open, false)}
+  end
+
+  @impl true
+  def handle_event("toggle_mobile_tiled_view", _params, socket) do
+    {:noreply, assign(socket, :mobile_tiled_view, not socket.assigns.mobile_tiled_view)}
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <div
+      id="rexweb-workspace"
+      phx-hook="WorkspaceSelection"
+      data-session-id={@selected_session_id}
+      class="h-dvh w-screen bg-zinc-950 text-zinc-100 flex flex-col overflow-hidden font-sans"
+    >
+      <header class="h-12 lg:h-11 shrink-0 border-b border-zinc-800 bg-zinc-900/95 px-2.5 lg:px-4 flex items-center justify-between text-xs gap-2 lg:gap-4">
+        <div class="flex items-center gap-2 lg:gap-3 min-w-0">
+          <button
+            type="button"
+            phx-click="toggle_mobile_nav"
+            aria-label="Toggle sessions drawer"
+            aria-expanded={to_string(@mobile_nav_open)}
+            data-testid="mobile-nav-btn"
+            class="lg:hidden inline-flex items-center justify-center min-h-[36px] min-w-[36px] rounded border border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+          >
+            ☰
+          </button>
+          <span class="font-semibold tracking-tight text-zinc-100 shrink-0">RexWeb</span>
+          <span
+            :if={@view}
+            class="lg:hidden text-zinc-400 truncate max-w-[120px]"
+          >
+            {@view.label}
+          </span>
+          <span
+            :if={@server_version}
+            class="hidden lg:inline text-zinc-400 truncate"
+            data-testid="server-version"
+          >
+            Rex {@server_version["rex_version"]} (API rev {@server_version["api_revision"]})
+          </span>
+          <span
+            :if={@connection_error}
+            class="text-red-400 truncate"
+            data-testid="connection-error"
+          >
+            {@connection_error}
+          </span>
+          <span
+            :if={@selection_notice}
+            role="status"
+            data-testid="selection-notice"
+            class="text-amber-300"
+          >
+            {@selection_notice}
+          </span>
+          <span
+            data-keymap-prefix-badge
+            hidden
+            class="rounded bg-emerald-900/70 border border-emerald-600/60 px-1.5 py-0.5 text-[11px] text-emerald-200 font-mono"
+          >
+            PREFIX ^⇧X
+          </span>
+          <span
+            :if={@stale?}
+            class="rounded bg-amber-900/60 border border-amber-700/60 px-1.5 py-0.5 text-[11px] text-amber-200"
+          >
+            Resyncing…
+          </span>
+        </div>
+
+        <div class="flex items-center gap-1.5 lg:gap-2 shrink-0">
+          <div
+            id="rexweb-prefs-bar"
+            phx-hook="PreferencesHook"
+            phx-update="ignore"
+            class="hidden lg:flex items-center gap-1 border-r border-zinc-800 pr-2 mr-1"
+          >
+            <button
+              type="button"
+              data-pref-action="font-dec"
+              title="Decrease terminal font size"
+              class="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 text-zinc-300 hover:bg-zinc-700"
+            >
+              A-
+            </button>
+            <span data-pref-size-label class="text-[11px] text-zinc-400 font-mono w-8 text-center">
+              14px
+            </span>
+            <button
+              type="button"
+              data-pref-action="font-inc"
+              title="Increase terminal font size"
+              class="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 text-zinc-300 hover:bg-zinc-700"
+            >
+              A+
+            </button>
+            <button
+              type="button"
+              data-pref-action="toggle-theme"
+              title="Toggle terminal dark/light theme"
+              class="ml-1 rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-zinc-300 hover:bg-zinc-700"
+            >
+              <span data-pref-theme-label>Dark</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            phx-click="open_panel"
+            phx-value-panel="appearance"
+            data-testid="open-appearance-btn"
+            title="Appearance & Theme Settings"
+            class="hidden lg:inline-flex rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-zinc-200 hover:bg-zinc-700"
+          >
+            Theme
+          </button>
+          <button
+            type="button"
+            phx-click="open_panel"
+            phx-value-panel="activity"
+            data-testid="open-activity-btn"
+            title="Hosts & Activity Center"
+            class="hidden lg:inline-flex rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-zinc-200 hover:bg-zinc-700"
+          >
+            Activity
+          </button>
+          <button
+            type="button"
+            phx-click="open_panel"
+            phx-value-panel="forwards"
+            data-testid="open-forwards-btn"
+            title="Port Forwards & Downloads"
+            class="hidden lg:inline-flex rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-zinc-200 hover:bg-zinc-700"
+          >
+            Forwards
+          </button>
+          <button
+            type="button"
+            phx-click="palette_open"
+            data-testid="open-palette-btn"
+            title="Open Command Palette (Ctrl+Shift+P)"
+            class="rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 lg:py-1 text-zinc-200 hover:bg-zinc-700 flex items-center gap-1.5"
+          >
+            <span>Palette</span>
+            <kbd class="hidden sm:inline rounded bg-zinc-900 px-1 text-[10px] text-zinc-400">^⇧P</kbd>
+          </button>
+          <button
+            type="button"
+            phx-click="refresh_workspace"
+            class="hidden lg:inline-flex rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-zinc-200 hover:bg-zinc-700"
+          >
+            Refresh
+          </button>
+          <form action="/logout" method="post" class="inline">
+            <input type="hidden" name="_csrf_token" value={Plug.CSRFProtection.get_csrf_token()} />
+            <button
+              type="submit"
+              data-testid="logout-btn"
+              class="rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 lg:py-1 text-zinc-300 hover:bg-red-900/60 hover:text-red-200"
+            >
+              Sign out
+            </button>
+          </form>
+        </div>
+      </header>
+
+      <div
+        :if={@error_banner}
+        role="alert"
+        class="shrink-0 bg-red-950/80 border-b border-red-800/70 px-4 py-1.5 text-xs text-red-200 flex items-center justify-between"
+      >
+        <span>{@error_banner}</span>
+        <button type="button" phx-click="dismiss_error" class="text-red-300 hover:text-white">
+          ×
+        </button>
+      </div>
+
+      <div class="relative flex-1 flex min-h-0">
+        <div
+          :if={@mobile_nav_open}
+          phx-click="close_mobile_nav"
+          data-testid="mobile-nav-backdrop"
+          class="lg:hidden fixed inset-0 z-30 bg-black/60"
+        />
+
+        <aside
+          data-testid="sessions-sidebar"
+          class={[
+            "shrink-0 border-r border-zinc-800 bg-zinc-900 lg:bg-zinc-900/50 flex-col min-h-0",
+            if(@mobile_nav_open,
+              do:
+                "fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] shadow-2xl lg:static lg:w-56 lg:shadow-none",
+              else: "hidden lg:flex lg:w-56"
+            )
+          ]}
+        >
+          <div class="p-2.5 border-b border-zinc-800 flex items-center justify-between gap-2">
+            <span class="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+              Sessions
+            </span>
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                phx-click="create_session"
+                data-testid="new-session-btn"
+                class="rounded bg-emerald-600 px-2 py-1 lg:py-0.5 text-[11px] font-medium text-white hover:bg-emerald-500"
+              >
+                + New
+              </button>
+              <button
+                type="button"
+                phx-click="close_mobile_nav"
+                aria-label="Close sessions drawer"
+                class="lg:hidden rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-zinc-300 hover:text-white"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+
+          <div class="p-2 border-b border-zinc-800/80">
+            <form phx-change="filter_sessions">
+              <input
+                type="search"
+                name="query"
+                value={@session_filter}
+                placeholder="Filter sessions…"
+                aria-label="Filter sessions"
+                data-testid="session-filter-input"
+                class="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-100 placeholder-zinc-500 focus:border-emerald-500 focus:outline-none"
+              />
+            </form>
+          </div>
+
+          <div class="flex-1 overflow-y-auto p-2 space-y-1">
+            <div :if={@sessions == []} class="px-2 py-4 text-xs text-zinc-500">
+              No Rex sessions yet.
+            </div>
+
+            <div
+              :for={session <- filter_sessions(@sessions, @session_filter)}
+              class={[
+                "group flex items-center justify-between rounded px-2 py-1.5 text-xs transition-colors",
+                if(@selected_session_id == session.id,
+                  do: "bg-emerald-600/20 text-emerald-200 border border-emerald-500/50",
+                  else: "text-zinc-300 hover:bg-zinc-800/80 border border-transparent"
+                )
+              ]}
+            >
+              <form
+                :if={@renaming_session_id == session.id}
+                phx-submit="submit_rename_session"
+                class="flex-1 flex items-center gap-1"
+              >
+                <input type="hidden" name="session_id" value={session.id} />
+                <input
+                  type="text"
+                  name="label"
+                  value={session.label}
+                  autofocus
+                  class="w-full rounded border border-zinc-600 bg-zinc-950 px-1.5 py-0.5 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                />
+                <button type="button" phx-click="cancel_rename" class="text-zinc-400 hover:text-white">
+                  ×
+                </button>
+              </form>
+              <button
+                :if={@renaming_session_id != session.id}
+                type="button"
+                phx-click="select_session"
+                phx-value-session_id={session.id}
+                data-testid={"session-item-#{session.id}"}
+                class="flex-1 text-left truncate"
+                title={session.id}
+              >
+                {session.label}
+              </button>
+              <button
+                :if={@renaming_session_id != session.id}
+                type="button"
+                phx-click="start_rename_session"
+                phx-value-session_id={session.id}
+                title="Rename session"
+                class="opacity-100 lg:opacity-0 lg:group-hover:opacity-100 ml-1 rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-700 hover:text-zinc-100"
+              >
+                ✎
+              </button>
+              <button
+                type="button"
+                phx-click="destroy_session"
+                phx-value-session_id={session.id}
+                title="Destroy session"
+                class="opacity-100 lg:opacity-0 lg:group-hover:opacity-100 ml-1 rounded px-1.5 py-0.5 text-zinc-400 hover:bg-red-900/70 hover:text-red-200"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+
+          <div class="lg:hidden border-t border-zinc-800 p-2 grid grid-cols-2 gap-1.5 text-[11px]">
+            <button
+              type="button"
+              phx-click="open_panel"
+              phx-value-panel="appearance"
+              class="rounded border border-zinc-700 bg-zinc-800 px-2 py-2 text-zinc-200 hover:bg-zinc-700"
+            >
+              Theme
+            </button>
+            <button
+              type="button"
+              phx-click="open_panel"
+              phx-value-panel="activity"
+              class="rounded border border-zinc-700 bg-zinc-800 px-2 py-2 text-zinc-200 hover:bg-zinc-700"
+            >
+              Hosts &amp; Activity
+            </button>
+            <button
+              type="button"
+              phx-click="open_panel"
+              phx-value-panel="forwards"
+              class="rounded border border-zinc-700 bg-zinc-800 px-2 py-2 text-zinc-200 hover:bg-zinc-700"
+            >
+              Forwards
+            </button>
+            <button
+              type="button"
+              phx-click="refresh_workspace"
+              class="rounded border border-zinc-700 bg-zinc-800 px-2 py-2 text-zinc-200 hover:bg-zinc-700"
+            >
+              Refresh
+            </button>
+          </div>
+        </aside>
+
+        <section class="flex-1 flex flex-col min-w-0 min-h-0 bg-zinc-950">
+          <div
+            :if={@view}
+            id="workspace-tab-bar"
+            phx-hook="TabDragHook"
+            class="h-9 shrink-0 border-b border-zinc-800 bg-zinc-900/70 px-2 flex items-center gap-1 overflow-x-auto text-xs"
+          >
+            <div
+              :for={win <- @view.windows}
+              draggable="true"
+              data-window-id={win.id}
+              class={[
+                "group flex items-center gap-1 rounded-t border px-2.5 py-1 transition-colors shrink-0 cursor-grab active:cursor-grabbing",
+                if(@active_window && @active_window.id == win.id,
+                  do: "bg-zinc-950 text-zinc-100 border-zinc-700 border-b-zinc-950",
+                  else:
+                    "bg-zinc-900/40 text-zinc-400 border-transparent hover:bg-zinc-800/70 hover:text-zinc-200"
+                )
+              ]}
+            >
+              <form
+                :if={@renaming_window_id == win.id}
+                phx-submit="submit_rename_window"
+                class="flex items-center gap-1"
+              >
+                <input type="hidden" name="window_id" value={win.id} />
+                <input
+                  type="text"
+                  name="label"
+                  value={win.label}
+                  autofocus
+                  class="w-28 rounded border border-zinc-600 bg-zinc-950 px-1 py-0.5 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                />
+                <button type="button" phx-click="cancel_rename" class="text-zinc-400 hover:text-white">
+                  ×
+                </button>
+              </form>
+              <button
+                :if={@renaming_window_id != win.id}
+                type="button"
+                phx-click="select_window"
+                phx-value-window_id={win.id}
+                data-testid={"window-tab-#{win.id}"}
+                class="truncate max-w-40"
+              >
+                {win.label}
+              </button>
+              <button
+                :if={@renaming_window_id != win.id}
+                type="button"
+                phx-click="start_rename_window"
+                phx-value-window_id={win.id}
+                title="Rename tab"
+                class="opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-zinc-100"
+              >
+                ✎
+              </button>
+              <button
+                type="button"
+                phx-click="close_window"
+                phx-value-window_id={win.id}
+                title="Close tab"
+                class="opacity-60 hover:opacity-100 hover:text-red-300"
+              >
+                ×
+              </button>
+            </div>
+
+            <button
+              type="button"
+              phx-click="create_window"
+              data-testid="new-window-btn"
+              title="New tab"
+              class="rounded px-2 py-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 shrink-0"
+            >
+              + Tab
+            </button>
+          </div>
+
+          <div
+            :if={@active_window && length(@active_window.terminal_ids) > 1}
+            data-testid="mobile-pane-switcher"
+            class="lg:hidden shrink-0 border-b border-zinc-800 bg-zinc-900/90 px-2 py-1 flex items-center justify-between gap-2 text-[11px] overflow-x-auto rex-no-scrollbar"
+          >
+            <div class="flex items-center gap-1 min-w-0">
+              <button
+                :for={{bid, idx} <- Enum.with_index(@active_window.terminal_ids)}
+                type="button"
+                phx-click="focus_block"
+                phx-value-block_id={bid}
+                data-testid={"mobile-pane-pill-#{bid}"}
+                class={[
+                  "rounded px-2 py-1 border shrink-0",
+                  if(@active_window.focused_block_id == bid,
+                    do: "border-emerald-500/70 bg-emerald-600/20 text-emerald-200",
+                    else: "border-zinc-700 bg-zinc-800 text-zinc-400"
+                  )
+                ]}
+              >
+                Pane {idx + 1}
+              </button>
+            </div>
+            <button
+              type="button"
+              phx-click="toggle_mobile_tiled_view"
+              data-testid="mobile-layout-toggle"
+              class="shrink-0 rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-[10px] text-zinc-200"
+            >
+              {if @mobile_tiled_view, do: "Focus 1", else: "Show Tiled"}
+            </button>
+          </div>
+
+          <div
+            :if={@active_window && @active_window.floating_layer_count > 0}
+            class="shrink-0 bg-zinc-900/80 border-b border-zinc-800 px-3 py-1 text-[11px] text-zinc-400 flex items-center gap-2 flex-wrap"
+            data-testid="floating-layers-bar"
+          >
+            <span>{@active_window.floating_layer_count} floating layer(s)</span>
+            <button
+              :for={layer <- @active_window.floating_layers}
+              :if={layer.state == "minimized"}
+              type="button"
+              phx-click="layer_restore"
+              phx-value-layer_id={layer.id}
+              data-testid={"restore-layer-#{layer.id}"}
+              class="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-700"
+            >
+              Restore {layer.id}
+            </button>
+          </div>
+
+          <div class="relative flex-1 flex min-w-0 min-h-0">
+            <div
+              :if={is_nil(@view)}
+              class="flex-1 flex flex-col items-center justify-center p-8 text-center"
+            >
+              <div class="text-sm font-medium text-zinc-200 mb-2">
+                No active Rex session selected
+              </div>
+              <p class="text-xs text-zinc-400 max-w-md mb-4">
+                Select an existing session from the sidebar or create a new Rex session to start an interactive terminal.
+              </p>
+              <button
+                type="button"
+                phx-click="create_session"
+                data-testid="empty-new-session-btn"
+                class="rounded bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-500"
+              >
+                + Create New Session
+              </button>
+            </div>
+
+            <.layout_node
+              :if={@view && @active_window}
+              node={@active_window.tree}
+              host_id={@selected_host_id}
+              session_id={@selected_session_id}
+              focused_block_id={@active_window.focused_block_id}
+              program_statuses={@program_statuses}
+              search_block_id={@search_block_id}
+              search_query={@search_query}
+              mobile_focus_only={not @mobile_tiled_view}
+            />
+
+            <div
+              :for={
+                {layer, z_idx} <-
+                  ((@active_window && @active_window.floating_layers) || [])
+                  |> Enum.with_index()
+                  |> Enum.filter(fn {l, _} -> l.state != "minimized" end)
+              }
+              id={"floating-layer-#{layer.id}"}
+              data-testid={"floating-layer-#{layer.id}"}
+              style={floating_layer_style(layer.bounds, z_idx)}
+              class="absolute rounded-md border border-emerald-600/60 bg-zinc-950/95 shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div class="h-6 shrink-0 bg-zinc-900 border-b border-zinc-800 px-2 flex items-center justify-between text-[10px] text-zinc-300">
+                <span class="truncate font-mono">Floating · {layer.id}</span>
+                <div class="flex items-center gap-1">
+                  <button
+                    type="button"
+                    phx-click="layer_raise"
+                    phx-value-layer_id={layer.id}
+                    title="Raise floating layer"
+                    class="rounded px-1 hover:bg-zinc-800"
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    phx-click="layer_minimize"
+                    phx-value-layer_id={layer.id}
+                    title="Minimize floating layer"
+                    class="rounded px-1 hover:bg-zinc-800"
+                  >
+                    _
+                  </button>
+                  <button
+                    type="button"
+                    phx-click="layer_close"
+                    phx-value-layer_id={layer.id}
+                    title="Close floating layer"
+                    class="rounded px-1 hover:bg-red-900/70 hover:text-red-200"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+              <div class="flex-1 flex min-w-0 min-h-0">
+                <.layout_node
+                  node={layer.tree}
+                  host_id={@selected_host_id}
+                  session_id={@selected_session_id}
+                  focused_block_id={@active_window.focused_block_id}
+                  program_statuses={@program_statuses}
+                  search_block_id={@search_block_id}
+                  search_query={@search_query}
+                />
+              </div>
+            </div>
+          </div>
+
+          <.mobile_toolbar />
+
+          <footer class="hidden sm:flex h-7 shrink-0 border-t border-zinc-800 bg-zinc-900 px-3 items-center justify-between text-[11px] text-zinc-400">
+            <div class="flex items-center gap-3">
+              <span data-testid="connection-status">
+                {if @connection_status == :connected, do: "Rex Connected", else: "Disconnected"}
+              </span>
+              <span :if={@view}>
+                {@view.label} · rev {@view.revision}
+              </span>
+            </div>
+            <div class="flex items-center gap-3">
+              <span :if={@active_window}>
+                {length(@active_window.terminal_ids)} pane(s)
+              </span>
+              <span>rexweb.terminal.v1</span>
+            </div>
+          </footer>
+        </section>
+      </div>
+      <div
+        :if={@keymap_open}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Keyboard Shortcuts"
+        data-testid="keymap-dialog"
+        class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+      >
+        <div class="w-full max-w-2xl max-h-[80vh] rounded-lg border border-zinc-700 bg-zinc-900 shadow-2xl flex flex-col overflow-hidden text-xs">
+          <div class="px-4 py-3 border-b border-zinc-800 flex items-center justify-between">
+            <div>
+              <h2 class="font-semibold text-zinc-100">Keyboard Shortcuts &amp; Modes</h2>
+              <p class="text-[11px] text-zinc-400">
+                Browser-safe defaults. Prefix sequence:
+                <kbd class="font-mono text-zinc-200">Ctrl+Shift+X</kbd>
+                (2s timeout, Esc cancels).
+              </p>
+            </div>
+            <button
+              type="button"
+              phx-click="close_keymap"
+              class="rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-zinc-300 hover:text-white"
+            >
+              Close
+            </button>
+          </div>
+          <div class="px-4 py-3 border-b border-zinc-800 bg-zinc-950/50 space-y-2">
+            <div
+              :if={@keymap_error}
+              role="alert"
+              class="rounded bg-red-950/80 border border-red-800/70 px-2.5 py-1 text-red-200"
+            >
+              {@keymap_error}
+            </div>
+            <div
+              :if={@keymap_notice}
+              role="status"
+              class="rounded bg-emerald-950/70 border border-emerald-800/60 px-2.5 py-1 text-emerald-200"
+            >
+              {@keymap_notice}
+            </div>
+            <form phx-submit="save_keymap_override" class="flex flex-wrap items-center gap-2">
+              <select
+                name="action_id"
+                data-testid="keymap-action-select"
+                class="flex-1 min-w-[160px] rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-100 font-mono"
+              >
+                <option
+                  :for={b <- Keymap.defaults() |> Enum.uniq_by(& &1.action_id)}
+                  value={b.action_id}
+                >
+                  {b.action_id}
+                </option>
+              </select>
+              <input
+                type="text"
+                name="combo"
+                placeholder="e.g. Alt+Shift+U"
+                required
+                data-testid="keymap-combo-input"
+                class="w-40 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-100 font-mono"
+              />
+              <button
+                type="submit"
+                data-testid="keymap-save-btn"
+                class="rounded bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-500"
+              >
+                Bind
+              </button>
+              <button
+                type="button"
+                phx-click="reset_keymap_overrides"
+                data-testid="keymap-reset-btn"
+                class="rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-zinc-300 hover:bg-zinc-700"
+              >
+                Reset
+              </button>
+            </form>
+          </div>
+          <div class="flex-1 overflow-y-auto p-4 space-y-2">
+            <div
+              :for={b <- Keymap.defaults()}
+              class="flex items-center justify-between border-b border-zinc-800/60 pb-1.5"
+            >
+              <span class="font-mono text-zinc-200">{b.action_id}</span>
+              <span class="flex items-center gap-2">
+                <span
+                  :if={is_nil(b.prefix) && Map.has_key?(@keymap_overrides, b.action_id)}
+                  class="rounded bg-emerald-900/60 px-1.5 py-0.5 text-[10px] font-mono text-emerald-200"
+                >
+                  {@keymap_overrides[b.action_id]}
+                </span>
+                <span class="text-[10px] uppercase text-zinc-500">{b.context}</span>
+                <kbd class="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-200">
+                  {if b.prefix, do: "#{b.prefix} → #{b.combo}", else: b.combo}
+                </kbd>
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <.appearance_modal
+        open={@active_panel == :appearance}
+        ghostty_import_error={@ghostty_import_error}
+        ghostty_import_notice={@ghostty_import_notice}
+      />
+
+      <.activity_and_hosts_drawer
+        open={@active_panel == :activity}
+        hosts={@hosts}
+        selected_host_id={@selected_host_id}
+        activity_entries={filtered_activity(@activity_index, @activity_filter)}
+        activity_counts={ActivityReducer.counts(@activity_index)}
+        activity_filter={@activity_filter}
+        host_form_open={@host_form_open}
+        host_form_editing_id={@host_form_editing_id}
+        host_form_kind={@host_form_kind}
+        host_form={@host_form}
+        host_test_results={@host_test_results}
+        ssh_statuses={@ssh_statuses}
+        panel_error={@panel_error}
+        panel_notice={@panel_notice}
+        server_version={@server_version}
+      />
+
+      <.forwards_and_transfers_modal
+        open={@active_panel == :forwards}
+        forwards={@forwards}
+        detected_ports={@detected_ports}
+        transfers={@transfers}
+        selected_session_id={@selected_session_id}
+        focused_block_id={
+          case @active_window do
+            %{focused_block_id: id} when is_binary(id) -> id
+            %{terminal_ids: [first | _]} -> first
+            _ -> nil
+          end
+        }
+        panel_error={@panel_error}
+        panel_notice={@panel_notice}
+      />
+
+      <.command_palette
+        open={@palette_open}
+        query={@palette_query}
+        entries={if(@palette_open, do: palette_entries(assigns), else: [])}
+        selected_index={@palette_selected_index}
+        pending_confirm={@pending_confirm}
+        pending_input={@pending_input}
+      />
+    </div>
+    """
+  end
+
+  defp open_palette(socket) do
+    socket
+    |> assign(:palette_open, true)
+    |> assign(:palette_query, "")
+    |> assign(:palette_selected_index, 0)
+    |> assign(:pending_input, nil)
+    |> assign(:pending_confirm, nil)
+  end
+
+  defp close_palette_and_focus(socket) do
+    socket =
+      socket
+      |> assign(:palette_open, false)
+      |> assign(:palette_query, "")
+      |> assign(:palette_selected_index, 0)
+      |> assign(:pending_input, nil)
+      |> assign(:pending_confirm, nil)
+
+    restore_terminal_focus(socket, nil)
+  end
+
+  defp trigger_palette_action(socket, action) do
+    ctx = Context.from_assigns(socket.assigns)
+
+    case action.availability.(ctx) do
+      {:unavailable, reason} ->
+        assign(socket, :error_banner, "Action unavailable: #{reason}")
+
+      :available ->
+        if is_map(action.input_prompt) do
+          assign(socket, :pending_input, %{action: action})
+        else
+          run_action(socket, action.id, %{}, close_palette?: true)
+        end
+    end
+  end
+
+  defp run_action(socket, action_id, args, opts) do
+    close_palette? = Keyword.get(opts, :close_palette?, false)
+    restore_focus? = Keyword.get(opts, :restore_focus?, close_palette?)
+    server_confirmed? = Keyword.get(opts, :confirmed?, false)
+    ctx = Context.from_assigns(socket.assigns)
+
+    case Dispatcher.dispatch(action_id, args, ctx, socket.assigns.controller,
+           confirmed: server_confirmed?
+         ) do
+      {:ok, result} ->
+        socket =
+          socket
+          |> assign(:error_banner, nil)
+          |> assign(
+            :recent_actions,
+            Dispatcher.record_recent(socket.assigns.recent_actions, action_id)
+          )
+          |> maybe_close_palette(close_palette?)
+          |> apply_ui_effect(Map.get(result, :ui_effect))
+
+        if restore_focus? and is_nil(Map.get(result, :ui_effect)) do
+          restore_terminal_focus(socket, Map.get(result, :focus_block_id))
+        else
+          socket
+        end
+
+      {:confirm, action, validated_args} ->
+        socket
+        |> assign(:palette_open, false)
+        |> assign(:pending_input, nil)
+        |> assign(:pending_confirm, %{
+          action: action,
+          args: validated_args,
+          host_id: socket.assigns.selected_host_id,
+          session_id: socket.assigns.selected_session_id,
+          host_generation: Map.get(socket.assigns, :host_generation, 0)
+        })
+
+      {:error, _code, message} ->
+        socket
+        |> maybe_close_palette(close_palette?)
+        |> assign(:error_banner, message)
+    end
+  end
+
+  defp maybe_close_palette(socket, true) do
+    socket
+    |> assign(:palette_open, false)
+    |> assign(:palette_query, "")
+    |> assign(:palette_selected_index, 0)
+    |> assign(:pending_input, nil)
+  end
+
+  defp maybe_close_palette(socket, false), do: socket
+
+  defp apply_ui_effect(socket, nil), do: socket
+
+  defp apply_ui_effect(socket, {:prefs, action}) do
+    push_event(socket, "prefs:action", %{action: action})
+  end
+
+  defp apply_ui_effect(socket, {:resnapshot, block_id}) do
+    push_event(socket, "terminal:resnapshot", %{block_id: block_id})
+  end
+
+  defp apply_ui_effect(socket, {:takeover, block_id}) do
+    push_event(socket, "terminal:takeover", %{block_id: block_id})
+  end
+
+  defp apply_ui_effect(socket, {:toggle_copy_mode, block_id}) do
+    push_event(socket, "terminal:copy_mode", %{block_id: block_id})
+  end
+
+  defp apply_ui_effect(socket, :toggle_keymap) do
+    assign(socket, :keymap_open, not socket.assigns.keymap_open)
+  end
+
+  defp apply_ui_effect(socket, :palette_toggle) do
+    if socket.assigns.palette_open or not is_nil(socket.assigns.pending_confirm) do
+      close_palette_and_focus(socket)
+    else
+      open_palette(socket)
+    end
+  end
+
+  defp apply_ui_effect(socket, {:open_panel, panel}) do
+    open_panel(socket, panel)
+  end
+
+  defp apply_ui_effect(socket, {:toggle_search, block_id}) do
+    if socket.assigns.search_block_id == block_id do
+      socket
+      |> assign(:search_block_id, nil)
+      |> assign(:search_query, "")
+      |> push_event("terminal:search", %{block_id: block_id, action: "clear"})
+      |> restore_terminal_focus(block_id)
+    else
+      socket
+      |> assign(:search_block_id, block_id)
+      |> assign(:search_query, "")
+    end
+  end
+
+  defp open_panel(socket, panel) do
+    socket =
+      socket
+      |> assign(:mobile_nav_open, false)
+      |> assign(:active_panel, panel)
+      |> assign(:panel_error, nil)
+      |> assign(:panel_notice, nil)
+      |> assign(:ghostty_import_error, nil)
+      |> assign(:ghostty_import_notice, nil)
+      |> assign(:host_form_open, false)
+      |> assign(:host_form_editing_id, nil)
+      |> assign(:host_form_kind, "ssh")
+      |> assign(:host_form, blank_host_form())
+      |> assign(:host_test_results, %{})
+      |> assign(:ssh_statuses, %{})
+
+    case panel do
+      :activity ->
+        socket
+        |> assign(:hosts, HostRegistry.list_public())
+        |> assign(:ssh_statuses, safe_ssh_statuses())
+
+      :forwards ->
+        detected =
+          with ctrl when is_pid(ctrl) <- socket.assigns.controller,
+               %{focused_block_id: bid} when is_binary(bid) <- socket.assigns.active_window,
+               {:ok, ports} <- WorkspaceController.terminal_ports(ctrl, bid) do
+            ports
+          else
+            _ -> []
+          end
+
+        socket
+        |> assign(:forwards, ForwardManager.list_forwards(socket.assigns.session_token || ""))
+        |> assign(:detected_ports, detected)
+        |> assign(:transfers, TransferManager.list_transfers(socket.assigns.session_token || ""))
+
+      _ ->
+        socket
+    end
+  end
+
+  defp sync_activity_index(index, host_id, _sid, _statuses, true) do
+    ActivityReducer.mark_host_stale(index, host_id)
+  end
+
+  defp sync_activity_index(index, host_id, sid, statuses, false)
+       when is_binary(sid) and is_map(statuses) do
+    Enum.reduce(statuses, index, fn {block_id, summary}, acc ->
+      ActivityReducer.put_record(acc, host_id, sid, block_id, "root", %{
+        state: summary.state,
+        summary: summary.label
+      })
+    end)
+  end
+
+  defp sync_activity_index(index, _host_id, _sid, _statuses, _stale?), do: index
+
+  defp filtered_activity(index, "all"), do: ActivityReducer.list(index)
+  defp filtered_activity(index, "working"), do: ActivityReducer.list(index, group: :working)
+  defp filtered_activity(index, "attention"), do: ActivityReducer.list(index, group: :attention)
+  defp filtered_activity(index, "finished"), do: ActivityReducer.list(index, group: :finished)
+  defp filtered_activity(index, _), do: ActivityReducer.list(index)
+
+  defp restore_terminal_focus(socket, explicit_block_id) do
+    target =
+      explicit_block_id ||
+        case socket.assigns.active_window do
+          %{focused_block_id: id} when is_binary(id) -> id
+          %{terminal_ids: [first | _]} -> first
+          _ -> nil
+        end
+
+    if is_binary(target) do
+      push_event(socket, "terminal:focus", %{block_id: target})
+    else
+      socket
+    end
+  end
+
+  defp palette_entries(%Phoenix.LiveView.Socket{assigns: assigns}), do: palette_entries(assigns)
+
+  defp palette_entries(assigns) when is_map(assigns) do
+    ctx = Context.from_assigns(assigns)
+    Registry.list_for_palette(ctx, assigns.palette_query, assigns.recent_actions)
+  end
+
+  defp floating_layer_style({x, y, w, h}, z_idx) do
+    "left: #{Float.round(x * 100.0, 2)}%; top: #{Float.round(y * 100.0, 2)}%; width: #{Float.round(w * 100.0, 2)}%; height: #{Float.round(h * 100.0, 2)}%; z-index: #{20 + z_idx};"
+  end
+
+  defp filter_sessions(sessions, query) when is_binary(query) do
+    q = query |> String.trim() |> String.downcase()
+
+    if q == "" do
+      sessions
+    else
+      Enum.filter(sessions, fn s ->
+        String.contains?(String.downcase(s.label || ""), q) or
+          String.contains?(String.downcase(s.id || ""), q)
+      end)
+    end
+  end
+
+  defp filter_sessions(sessions, _), do: sessions
+
+  defp switch_controller_host(socket, host_id, target_session_id, pending_focus) do
+    next_gen =
+      if ctrl = socket.assigns.controller do
+        case WorkspaceController.select_host(ctrl, host_id, target_session_id) do
+          {:ok, gen} when is_integer(gen) -> gen
+          _ -> socket.assigns.host_generation + 1
+        end
+      else
+        socket.assigns.host_generation + 1
+      end
+
+    socket
+    |> assign(:selected_host_id, host_id)
+    |> assign(:host_generation, next_gen)
+    |> assign(:selected_session_id, target_session_id)
+    |> assign(:sessions, [])
+    |> assign(:view, nil)
+    |> assign(:active_window, nil)
+    |> assign(:connection_status, :connecting)
+    |> assign(:pending_confirm, nil)
+    |> assign(:pending_focus_block, pending_focus)
+  end
+
+  defp maybe_complete_pending_focus(
+         %{assigns: %{pending_focus_block: %{host_id: hid, session_id: sid} = dest}} = socket,
+         ws_state
+       ) do
+    incoming_host = Map.get(ws_state, :host_id, socket.assigns.selected_host_id)
+    wid = Map.get(dest, :window_id)
+    bid = Map.get(dest, :block_id)
+
+    cond do
+      incoming_host != hid ->
+        assign(socket, :pending_focus_block, nil)
+
+      ws_state.connection_status == :disconnected ->
+        socket
+        |> assign(:pending_focus_block, nil)
+        |> assign(
+          :error_banner,
+          "Cannot navigate: failed to connect to host '#{hid}'"
+        )
+
+      ws_state.connection_status == :connected and not ws_state.stale? ->
+        apply_pending_destination(socket, ws_state, hid, sid, wid, bid)
+
+      true ->
+        socket
+    end
+  end
+
+  defp maybe_complete_pending_focus(socket, _ws_state), do: socket
+
+  defp apply_pending_destination(socket, ws_state, hid, sid, wid, bid) do
+    ctrl = socket.assigns.controller
+    view = ws_state.view
+
+    cond do
+      ws_state.selected_session_id != sid or is_nil(view) ->
+        socket
+        |> assign(:pending_focus_block, nil)
+        |> assign(
+          :error_banner,
+          "Target session '#{sid}' is no longer available on host '#{hid}'"
+        )
+
+      is_binary(wid) and not Enum.any?(view.windows, &(&1.id == wid)) ->
+        socket
+        |> assign(:pending_focus_block, nil)
+        |> assign(
+          :error_banner,
+          "Target window '#{wid}' is no longer available on host '#{hid}'"
+        )
+
+      is_binary(bid) and not Enum.any?(view.windows, &Map.has_key?(&1.blocks, bid)) ->
+        socket
+        |> assign(:pending_focus_block, nil)
+        |> assign(
+          :error_banner,
+          "Target pane '#{bid}' is no longer available on host '#{hid}'"
+        )
+
+      true ->
+        if is_binary(wid) and ctrl do
+          _ = WorkspaceController.focus_window(ctrl, wid)
+        end
+
+        if is_binary(bid) and ctrl do
+          _ = WorkspaceController.focus_block(ctrl, bid)
+        end
+
+        socket
+        |> assign(:pending_focus_block, nil)
+        |> then(fn s ->
+          if is_binary(bid), do: restore_terminal_focus(s, bid), else: s
+        end)
+    end
+  end
+
+  defp blank_host_form(kind \\ "ssh") do
+    to_form(
+      %{
+        "id" => "",
+        "name" => "",
+        "kind" => kind,
+        "socket_path" => "",
+        "expected_host_id" => "",
+        "ssh_host" => "",
+        "ssh_user" => "",
+        "ssh_port" => "22",
+        "remote_socket_path" => "",
+        "identity_file" => "",
+        "known_hosts_path" => "",
+        "use_ssh_agent" => "false"
+      },
+      as: :host
+    )
+  end
+
+  defp keep_existing_if_blank(val, existing) when is_binary(val) do
+    if String.trim(val) == "", do: existing, else: String.trim(val)
+  end
+
+  defp keep_existing_if_blank(_, existing), do: existing
+
+  defp safe_ssh_statuses do
+    if Process.whereis(SSHManager) do
+      SSHManager.all_statuses()
+    else
+      %{}
+    end
+  end
+
+  defp format_host_error(:private_key_not_allowed_in_profile),
+    do:
+      "Private keys, passphrases, and passwords cannot be stored in host profiles; mount a read-only key file instead."
+
+  defp format_host_error(:cannot_remove_default_host),
+    do: "Cannot remove the current default host. Set another host as default first."
+
+  defp format_host_error(:host_key_untrusted),
+    do: "SSH host key is not trusted yet. Click Test to inspect and approve the host fingerprint."
+
+  defp format_host_error({:host_key_changed, %{actual: %{fingerprint: fp}}}),
+    do:
+      "SECURITY WARNING: SSH host key CHANGED (observed #{fp}). Connection refused. Verify the server before using Reset Trust."
+
+  defp format_host_error(:rex_host_identity_unpinned),
+    do:
+      "Rex server identity is not pinned yet. Click Test Connection and pin the observed Rex Host ID."
+
+  defp format_host_error(:permission_denied),
+    do:
+      "SSH authentication failed (permission denied). Check SSH username, mounted key permissions (0600), or agent."
+
+  defp format_host_error(:ssh_tunnel_not_started),
+    do: "SSH tunnel is not connected. Click Connect or Test first."
+
+  defp format_host_error(reason) when is_atom(reason),
+    do: "Host operation failed: #{reason}"
+
+  defp format_host_error(reason),
+    do: "Host operation failed: #{inspect(reason)}"
+end

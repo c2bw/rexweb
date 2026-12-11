@@ -1,0 +1,125 @@
+# Container Deployment & Persistent Host Configuration (M26–M27)
+
+RexWeb ships a multi-stage `Dockerfile` that builds the Phoenix production release and verified `ghostty-web` / `libghostty-vt` WASM assets into a minimal `debian:bookworm-slim` runtime image running as unprivileged user `rexweb` (`10001:10001`).
+
+## Security Defaults
+
+- **Native Phoenix releases** continue to bind `127.0.0.1:4000` by default (`REXWEB_BIND_IP` defaults to `127.0.0.1`).
+- **Container images** set `REXWEB_BIND_IP=0.0.0.0` so Docker port publishing works, while the provided Compose files publish strictly to host loopback (`127.0.0.1:4000:4000`).
+- **No privileged mode or Docker daemon socket** is required.
+- **Secrets via mounted files:** Use `SECRET_KEY_BASE_FILE` and `REXWEB_OPERATOR_PASSWORD_HASH_FILE` instead of baking secrets into images or shell history.
+
+## Environment Variables
+
+| Variable | Required (Prod) | Default | Description |
+| --- | --- | --- | --- |
+| `SECRET_KEY_BASE` / `SECRET_KEY_BASE_FILE` | Yes | — | 64+ byte Phoenix signing secret |
+| `REXWEB_OPERATOR_PASSWORD_HASH` / `REXWEB_OPERATOR_PASSWORD_HASH_FILE` | Yes | — | PBKDF2-SHA256 hash from `RexWeb.Auth.hash_password/1` |
+| `REXWEB_ALLOWED_ORIGINS` | Yes | — | Comma-separated exact allowed browser origins (no wildcards) |
+| `REXWEB_ALLOWED_HOSTS` | No | Derived from origins | Comma-separated exact allowed `Host` headers |
+| `REXWEB_BIND_IP` | No | `127.0.0.1` (`0.0.0.0` in Docker) | HTTP listener IP (`IPv4` or `IPv6`) |
+| `PORT` | No | `4000` | HTTP listener port |
+| `REXWEB_DATA_DIR` | No | unset (`/var/lib/rexweb` in Docker) | Persistent data directory (`rexweb.db` SQLite WAL store, `0700`/`0600`) |
+| `REXWEB_NO_LOCAL_HOST` | No | `false` | Set `1` to disable seeding a default `"local"` Unix socket host |
+| `REXWEB_REX_SOCKET` | No | Rex default | Explicit Unix socket path for the `"local"` host profile |
+| `REXWEB_HOSTS_CONFIG` | No | — | Path to a declarative JSON host configuration file |
+| `REXWEB_HOSTS_JSON` | No | — | Inline declarative JSON host configuration |
+
+## Declarative Host Configuration (`REXWEB_HOSTS_CONFIG`)
+
+Invalid entries, duplicate IDs, inline private keys/passwords, or unknown/disabled `default_host` references fail startup explicitly with no silent fallback.
+
+```json
+{
+  "default_host": "bridge-prod",
+  "hosts": [
+    {
+      "id": "bridge-prod",
+      "name": "Production Bridge",
+      "kind": "bridge",
+      "socket_path": "/run/rex/prod-bridge.sock",
+      "expected_host_id": "rex-prod-host-id"
+    },
+    {
+      "id": "build-ssh",
+      "name": "Build Box (SSH)",
+      "kind": "ssh",
+      "ssh_host": "build.internal",
+      "ssh_user": "rexop",
+      "ssh_port": 22,
+      "remote_socket_path": "/run/user/1000/rex/rex.sock",
+      "identity_file": "/run/secrets/build_id_ed25519",
+      "known_hosts_path": "/var/lib/rexweb/known_hosts"
+    }
+  ]
+}
+```
+
+## Health & Readiness Probes
+
+- **`GET /healthz`** (`200 OK`): Application liveness (used by Docker `HEALTHCHECK`).
+- **`GET /readyz`** (`200 OK` or `503 Service Unavailable`): Verifies live connectivity to the configured `default_host_id` via `RexEx.Server.readiness/2`. Returns `503` with `rex_backend: "unconfigured"` when no default host is configured, or `"disconnected"` when unreachable.
+
+## Quick Build & Smoke Run
+
+```bash
+docker build -t rexweb:dev .
+```
+
+See [deploy/docker-compose.local.yml](../deploy/docker-compose.local.yml) and [deploy/docker-compose.remote.yml](../deploy/docker-compose.remote.yml) for ready-to-use Compose configurations.
+
+## Linux UID/GID & Socket Mount Requirements (M32)
+
+- The container runs as `10001:10001` (`rexweb`) by default.
+- When mounting a host Rex Unix socket (`$XDG_RUNTIME_DIR/rex/rex.sock`), Rex enforces peer UID credentials (`SO_PEERCRED`). Set `user: "<host-uid>:<host-gid>"` in `docker-compose.local.yml` to match the Linux user running `rex`, and ensure the persistent `/var/lib/rexweb` volume is owned by that same UID/GID (`0700`).
+- Mounted SSH identity keys (`/run/secrets/id_ed25519`) must be readable only by the container UID (`0400` / `0600`) and mounted read-only (`:ro`). Never bake private keys into images or paste them into profile forms.
+
+## Private HTTPS Deployment (Caddy, Nginx, Tailscale Serve)
+
+Publish RexWeb strictly on `127.0.0.1:4000` and terminate private TLS in front of it. Always set `REXWEB_ALLOWED_ORIGINS` and `REXWEB_ALLOWED_HOSTS` to the exact HTTPS origin/host.
+
+### Caddy
+```caddyfile
+rex.internal {
+    reverse_proxy 127.0.0.1:4000
+}
+```
+
+### Nginx (with WebSocket upgrade)
+```nginx
+server {
+    listen 443 ssl;
+    server_name rex.internal;
+
+    location / {
+        proxy_pass http://127.0.0.1:4000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_read_timeout 3600s;
+    }
+}
+```
+
+### Tailscale Serve
+```bash
+tailscale serve --bg http://127.0.0.1:4000
+```
+
+## Container Loopback Port Forwards (Important)
+
+Loopback port forwards opened via RexWeb (`RexEx.Forwards.open/4`) bind `127.0.0.1:<port>` **inside the RexWeb container's network namespace**. They are **not** automatically reachable from the Docker host or your browser, and RexWeb intentionally refuses to act as an unrestricted HTTP/TCP proxy to forwarded ports.
+
+Safe ways to access a forwarded service:
+1. Use a direct SSH local forward from your workstation (`ssh -L 3000:127.0.0.1:3000 user@rex-host`) to the target Rex host.
+2. When running RexWeb natively (non-container Phoenix release), `127.0.0.1:<port>` binds directly on the host loopback interface.
+
+## Upgrades, Backups & Restoration
+
+- **Persistent state:** All persisted host profiles, default-host selection, operator preferences, and SSH `known_hosts` live in `/var/lib/rexweb` (`rexweb.db` + `known_hosts`).
+- **Backup:** Stop the container cleanly (`docker compose stop` — `SIGTERM` flushes SQLite WAL) and archive the `rexweb_data` volume (e.g. `tar -czf rexweb-backup.tar.gz -C /var/lib/rexweb .`).
+- **Restore:** Extract the archive into `/var/lib/rexweb` with `0700` directory / `0600` file permissions before starting the container.
+- **Upgrade:** Pull/build the new image tag and run `docker compose up -d`. Borrowed Rex sessions on local or remote Rex hosts remain running across RexWeb container restarts and upgrades.
+- **Native Phoenix releases:** Non-containerized Linux release tarballs (`MIX_ENV=prod mix release`) remain fully supported and continue defaulting to `127.0.0.1:4000`.
+

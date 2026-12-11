@@ -1,0 +1,599 @@
+defmodule RexWebWeb.WorkspaceLiveSecurityTest do
+  use RexWebWeb.ConnCase, async: false
+
+  import Phoenix.LiveViewTest
+
+  alias RexWeb.{Auth, HostRegistry}
+  alias RexWeb.Forwards.Manager, as: ForwardManager
+
+  setup do
+    password = "lv-sec-password-#{System.unique_integer([:positive])}"
+    hash = Auth.hash_password(password)
+    prev_hash = Application.get_env(:rex_web, :operator_password_hash)
+    Application.put_env(:rex_web, :operator_password_hash, hash)
+
+    on_exit(fn ->
+      Application.put_env(:rex_web, :operator_password_hash, prev_hash)
+    end)
+
+    %{password: password}
+  end
+
+  defp login_conn(conn, password) do
+    conn =
+      %{conn | host: "127.0.0.1"}
+      |> post("/login", %{"username" => "operator", "password" => password})
+
+    %{recycle(conn) | host: "127.0.0.1"}
+  end
+
+  defp mount_workspace(conn, password) do
+    authed = login_conn(conn, password)
+    {:ok, view, _html} = live(authed, "/")
+    # Give the WorkspaceController a moment to finish initial fake connect
+    _ = :sys.get_state(view.pid)
+    Process.sleep(40)
+    _ = render(view)
+    {view, authed}
+  end
+
+  test "P1 #2 crafted destructive LiveView events cannot bypass server-owned confirmation", %{
+    conn: conn,
+    password: password
+  } do
+    {view, _conn} = mount_workspace(conn, password)
+    state = :sys.get_state(view.pid).socket.assigns
+    sid = state.selected_session_id
+    wid = state.active_window.id
+    [bid | _] = state.active_window.terminal_ids
+    initial_session_count = length(state.sessions)
+
+    # Crafted destroy_session must NOT destroy immediately; must open server confirmation dialog
+    render_hook(view, "destroy_session", %{"session_id" => sid, "confirmed" => true})
+    assert has_element?(view, "[data-testid='action-confirm-dialog']")
+    assert length(:sys.get_state(view.pid).socket.assigns.sessions) == initial_session_count
+    render_hook(view, "cancel_confirm", %{})
+    refute has_element?(view, "[data-testid='action-confirm-dialog']")
+
+    # Crafted close_window must NOT close immediately
+    render_hook(view, "close_window", %{"window_id" => wid, "confirmed" => true})
+    assert has_element?(view, "[data-testid='action-confirm-dialog']")
+    render_hook(view, "cancel_confirm", %{})
+
+    # Crafted close_block must NOT close immediately
+    render_hook(view, "close_block", %{"block_id" => bid, "confirmed" => true})
+    assert has_element?(view, "[data-testid='action-confirm-dialog']")
+    render_hook(view, "cancel_confirm", %{})
+
+    # Crafted dispatch_action with client-supplied confirmed: true must NOT bypass confirmation
+    render_hook(view, "dispatch_action", %{
+      "action_id" => "pane.close",
+      "block_id" => bid,
+      "confirmed" => true
+    })
+
+    assert has_element?(view, "[data-testid='action-confirm-dialog']")
+    assert :sys.get_state(view.pid).socket.assigns.pending_confirm.action.id == "pane.close"
+
+    # Confirming after context changes (new session created) must expire the confirmation
+    render_hook(view, "create_session", %{"label" => "second-ctx"})
+    Process.sleep(30)
+    _ = render(view)
+    assert is_nil(:sys.get_state(view.pid).socket.assigns.pending_confirm)
+  end
+
+  test "P1 #3 jump_to_activity fails closed on missing/unknown host and switches host cleanly", %{
+    conn: conn,
+    password: password
+  } do
+    {view, _conn} = mount_workspace(conn, password)
+
+    # Missing host_id rejected without fallback
+    render_hook(view, "jump_to_activity", %{"session_id" => "s1", "block_id" => "b1"})
+    assert render(view) =~ "missing host identity"
+
+    # Unknown host rejected without fallback
+    render_hook(view, "jump_to_activity", %{
+      "host_id" => "ghost-host",
+      "session_id" => "s1",
+      "block_id" => "b1"
+    })
+
+    assert render(view) =~ "host &#39;ghost-host&#39; is unavailable"
+    assert :sys.get_state(view.pid).socket.assigns.selected_host_id == "local"
+  end
+
+  test "P1 #5 close_loopback_forward preserves cleanup_unknown error and never claims success", %{
+    conn: conn,
+    password: password
+  } do
+    {view, _conn} = mount_workspace(conn, password)
+    assigns = :sys.get_state(view.pid).socket.assigns
+    token = assigns.session_token
+
+    {:ok, fwd} =
+      ForwardManager.register_forward(token, %{
+        host_id: "local",
+        session_id: assigns.selected_session_id,
+        listen_port: 14555,
+        target_port: 3000,
+        close_fn: fn -> {:error, :cleanup_unknown} end
+      })
+
+    render_hook(view, "open_panel", %{"panel" => "forwards"})
+    render_hook(view, "close_loopback_forward", %{"forward_id" => fwd.id})
+
+    html = render(view)
+    assert html =~ "cleanup outcome is unknown"
+    refute html =~ "Closed forward #{fwd.id}"
+
+    # Clean up the session forward entry
+    ForwardManager.revoke_session(token)
+  end
+
+  test "P1 #6 host-switch generation fences stale controller updates and rejects mismatched host grants",
+       %{
+         conn: conn,
+         password: password
+       } do
+    {:ok, _} =
+      HostRegistry.put_profile(%{
+        id: "peer",
+        label: "Peer",
+        kind: :local_unix,
+        socket_path: "/tmp/b.sock",
+        enabled?: true
+      })
+
+    on_exit(fn ->
+      _ = HostRegistry.remove_profile("peer")
+    end)
+
+    {view, _conn} = mount_workspace(conn, password)
+    assert :sys.get_state(view.pid).socket.assigns.selected_host_id == "local"
+    assert :sys.get_state(view.pid).socket.assigns.host_generation == 0
+
+    # Switch to peer host -> bumps host_generation to 1
+    render_hook(view, "select_host", %{"host_id" => "peer"})
+    Process.sleep(40)
+    _ = render(view)
+    assigns = :sys.get_state(view.pid).socket.assigns
+    assert assigns.selected_host_id == "peer"
+    assert assigns.host_generation == 1
+
+    # Inject a stale {:workspace_state, ...} message from host_generation 0 ("local")
+    send(
+      view.pid,
+      {:workspace_state,
+       %{
+         host_id: "local",
+         host_generation: 0,
+         connection_status: :connected,
+         connection_error: nil,
+         server_version: nil,
+         sessions: [],
+         selected_session_id: "stale-local-session",
+         selection_notice: nil,
+         view: nil,
+         program_statuses: %{},
+         stale?: false
+       }}
+    )
+
+    _ = render(view)
+    after_stale = :sys.get_state(view.pid).socket.assigns
+    assert after_stale.selected_host_id == "peer"
+    assert after_stale.host_generation == 1
+    refute after_stale.selected_session_id == "stale-local-session"
+
+    # Mismatched host_id in request_terminal_grant is rejected with host_mismatch
+    [bid | _] = after_stale.active_window.terminal_ids
+    lv_socket = :sys.get_state(view.pid).socket
+
+    assert {:reply, %{error: "host_mismatch"}, _} =
+             RexWebWeb.WorkspaceLive.handle_event(
+               "request_terminal_grant",
+               %{
+                 "host_id" => "local",
+                 "session_id" => after_stale.selected_session_id,
+                 "block_id" => bid
+               },
+               lv_socket
+             )
+
+    # Matching host_id succeeds and issues a grant scoped to "peer"
+    assert {:reply, %{grant: grant, generation: _gen}, _} =
+             RexWebWeb.WorkspaceLive.handle_event(
+               "request_terminal_grant",
+               %{
+                 "host_id" => "peer",
+                 "session_id" => after_stale.selected_session_id,
+                 "block_id" => bid
+               },
+               lv_socket
+             )
+
+    assert is_binary(grant)
+  end
+
+  test "beta gate: cross-host deep link preserves full window and pane destinations across host switch",
+       %{
+         conn: conn,
+         password: password
+       } do
+    {:ok, _} =
+      HostRegistry.put_profile(%{
+        id: "peer-dl",
+        label: "Peer DeepLink",
+        kind: :local_unix,
+        socket_path: "/tmp/peer-dl.sock",
+        enabled?: true
+      })
+
+    on_exit(fn ->
+      _ = HostRegistry.remove_profile("peer-dl")
+    end)
+
+    authed = login_conn(conn, password)
+
+    # Navigate directly to a cross-host deep link targeting a specific window and pane
+    {:ok, view, _html} =
+      live(
+        authed,
+        "/hosts/peer-dl/sessions/session:fake-1/windows/window:fake-1/panes/block:fake-term-1"
+      )
+
+    Process.sleep(50)
+    _ = render(view)
+    assigns = :sys.get_state(view.pid).socket.assigns
+    assert assigns.selected_host_id == "peer-dl"
+    assert assigns.selected_session_id == "session:fake-1"
+    assert assigns.active_window.id == "window:fake-1"
+    assert assigns.active_window.focused_block_id == "block:fake-term-1"
+    assert is_nil(assigns.pending_focus_block)
+    assert is_nil(assigns.error_banner)
+
+    # Cross-host deep link to a missing window surfaces an explicit error instead of silent fallback
+    {:ok, view2, _html} =
+      live(
+        authed,
+        "/hosts/peer-dl/sessions/session:fake-1/windows/window:missing-99/panes/block:fake-term-1"
+      )
+
+    Process.sleep(50)
+    html2 = render(view2)
+    assert html2 =~ "Target window &#39;window:missing-99&#39; is no longer available"
+  end
+
+  test "v0.1.0 rex_ex 0.1.2: undo_close action, forwards detected_ports, and RexBridge upstream reply",
+       %{
+         conn: conn,
+         password: password
+       } do
+    {view, _conn} = mount_workspace(conn, password)
+
+    # Dispatch workspace.undo_close via action dispatcher
+    render_hook(view, "dispatch_action", %{"action_id" => "workspace.undo_close"})
+    assert is_nil(:sys.get_state(view.pid).socket.assigns.error_banner)
+
+    # Opening forwards panel populates detected_ports list
+    render_hook(view, "open_panel", %{"panel" => "forwards"})
+    assert is_list(:sys.get_state(view.pid).socket.assigns.detected_ports)
+
+    # Upstream client_perform_requested routes through RexBridge with fencing & deduplication
+    assigns = :sys.get_state(view.pid).socket.assigns
+    ctrl_state = :sys.get_state(assigns.controller)
+
+    envelope = fn data ->
+      {:upstream_client_action,
+       %{
+         host_id: assigns.selected_host_id,
+         host_generation: assigns.host_generation,
+         client: ctrl_state.client,
+         session_id: assigns.selected_session_id,
+         data: data
+       }}
+    end
+
+    send(
+      view.pid,
+      envelope.(%{"call_id" => "call-allow-1", "action" => "client.tab.new", "args" => %{}})
+    )
+
+    send(
+      view.pid,
+      envelope.(%{"call_id" => "call-deny-1", "action" => "lua.eval", "args" => %{}})
+    )
+
+    _ = render(view)
+    seen = :sys.get_state(view.pid).socket.assigns.upstream_action_ids
+    assert "local:call-allow-1" in seen
+    assert "local:call-deny-1" in seen
+  end
+
+  test "v0.1.0: upstream client actions are fenced by host/generation/session, apply UI effects, and refuse duplicates",
+       %{
+         conn: conn,
+         password: password
+       } do
+    {:ok, _} =
+      HostRegistry.put_profile(%{
+        id: "peer-act",
+        label: "Peer Actions",
+        kind: :local_unix,
+        socket_path: "/tmp/peer-act.sock",
+        enabled?: true
+      })
+
+    on_exit(fn ->
+      _ = HostRegistry.remove_profile("peer-act")
+    end)
+
+    {view, _conn} = mount_workspace(conn, password)
+    assigns = :sys.get_state(view.pid).socket.assigns
+    ctrl = assigns.controller
+    ctrl_state = :sys.get_state(ctrl)
+
+    # 1. Verify upstream error semantics mapping
+    assert %{code: "not_supported"} =
+             RexWeb.Actions.RexBridge.reply_for_error(:unsupported_native_action)
+
+    assert %{code: "internal"} = RexWeb.Actions.RexBridge.reply_for_error(:execution_failed)
+    assert %{code: "refused"} = RexWeb.Actions.RexBridge.reply_for_error(:duplicate_request)
+
+    # 2. Unfenced legacy payload is ignored
+    send(
+      view.pid,
+      {:upstream_client_action,
+       %{"call_id" => "unfenced-1", "action" => "client.palette.toggle", "args" => %{}}}
+    )
+
+    _ = render(view)
+    refute :sys.get_state(view.pid).socket.assigns.palette_open
+
+    refute Enum.any?(
+             :sys.get_state(view.pid).socket.assigns.upstream_action_ids,
+             &String.contains?(&1, "unfenced-1")
+           )
+
+    # 3. Stale host_generation / mismatched host_id / mismatched session_id are ignored
+    for bad_env <- [
+          %{
+            host_id: "peer-act",
+            host_generation: assigns.host_generation,
+            client: ctrl_state.client,
+            session_id: assigns.selected_session_id,
+            data: %{"call_id" => "bad-host", "action" => "client.palette.toggle", "args" => %{}}
+          },
+          %{
+            host_id: "local",
+            host_generation: assigns.host_generation + 99,
+            client: ctrl_state.client,
+            session_id: assigns.selected_session_id,
+            data: %{"call_id" => "bad-gen", "action" => "client.palette.toggle", "args" => %{}}
+          },
+          %{
+            host_id: "local",
+            host_generation: assigns.host_generation,
+            client: ctrl_state.client,
+            session_id: "session:other-ctx",
+            data: %{"call_id" => "bad-sess", "action" => "client.palette.toggle", "args" => %{}}
+          }
+        ] do
+      send(view.pid, {:upstream_client_action, bad_env})
+    end
+
+    _ = render(view)
+    refute :sys.get_state(view.pid).socket.assigns.palette_open
+    seen_after_bad = :sys.get_state(view.pid).socket.assigns.upstream_action_ids
+    assert seen_after_bad == []
+
+    # 4. Valid UI-effect action applies palette_open: true AND deduplicates repeats
+    valid_palette_env = %{
+      host_id: "local",
+      host_generation: assigns.host_generation,
+      client: ctrl_state.client,
+      session_id: assigns.selected_session_id,
+      data: %{"call_id" => "ui-pal-1", "action" => "client.palette.toggle", "args" => %{}}
+    }
+
+    send(view.pid, {:upstream_client_action, valid_palette_env})
+    _ = render(view)
+    assert :sys.get_state(view.pid).socket.assigns.palette_open == true
+    assert "local:ui-pal-1" in :sys.get_state(view.pid).socket.assigns.upstream_action_ids
+
+    # Sending the exact same call_id again is deduplicated (does NOT toggle palette back off)
+    send(view.pid, {:upstream_client_action, valid_palette_env})
+    _ = render(view)
+    assert :sys.get_state(view.pid).socket.assigns.palette_open == true
+
+    # 5. Valid find.toggle UI-effect opens search for the focused block
+    send(
+      view.pid,
+      {:upstream_client_action,
+       %{
+         host_id: "local",
+         host_generation: assigns.host_generation,
+         client: ctrl_state.client,
+         session_id: assigns.selected_session_id,
+         data: %{"call_id" => "ui-find-1", "action" => "find.toggle", "args" => %{}}
+       }}
+    )
+
+    _ = render(view)
+    assert is_binary(:sys.get_state(view.pid).socket.assigns.search_block_id)
+
+    # 6. Switching hosts fences both delayed upstream actions AND delayed controller replies
+    old_gen = assigns.host_generation
+    old_client = ctrl_state.client
+
+    render_hook(view, "select_host", %{"host_id" => "peer-act"})
+    Process.sleep(40)
+    _ = render(view)
+
+    after_switch = :sys.get_state(view.pid).socket.assigns
+    assert after_switch.selected_host_id == "peer-act"
+    assert after_switch.host_generation == old_gen + 1
+
+    # Controller refuses reply fenced to previous host/generation/client
+    assert {:error, "stale_host_context"} =
+             RexWeb.WorkspaceController.reply_client_event(
+               ctrl,
+               "ui-pal-1",
+               [result: nil],
+               host_id: "local",
+               host_generation: old_gen,
+               client: old_client
+             )
+
+    # Delayed action from previous host cannot mutate new host's UI
+    render_hook(view, "palette_close", %{})
+    refute :sys.get_state(view.pid).socket.assigns.palette_open
+
+    send(
+      view.pid,
+      {:upstream_client_action,
+       %{
+         host_id: "local",
+         host_generation: old_gen,
+         client: old_client,
+         session_id: assigns.selected_session_id,
+         data: %{
+           "call_id" => "delayed-local-1",
+           "action" => "client.palette.toggle",
+           "args" => %{}
+         }
+       }}
+    )
+
+    _ = render(view)
+    refute :sys.get_state(view.pid).socket.assigns.palette_open
+    refute "local:delayed-local-1" in :sys.get_state(view.pid).socket.assigns.upstream_action_ids
+  end
+
+  test "v0.1.0: custom shortcut editor enforces reserved shortcuts and reorder_window validates IDs",
+       %{
+         conn: conn,
+         password: password
+       } do
+    {view, _conn} = mount_workspace(conn, password)
+
+    # Reserved browser shortcut Ctrl+W rejected
+    render_hook(view, "save_keymap_override", %{
+      "action_id" => "window.create",
+      "combo" => "Ctrl+W"
+    })
+
+    assert :sys.get_state(view.pid).socket.assigns.keymap_error =~ "browser_reserved"
+    assert :sys.get_state(view.pid).socket.assigns.keymap_overrides == %{}
+
+    # Valid override accepted and stored
+    render_hook(view, "save_keymap_override", %{
+      "action_id" => "workspace.undo_close",
+      "combo" => "Alt+Shift+U"
+    })
+
+    assert :sys.get_state(view.pid).socket.assigns.keymap_overrides == %{
+             "workspace.undo_close" => "Alt+Shift+U"
+           }
+
+    # Reset restores defaults
+    render_hook(view, "reset_keymap_overrides", %{})
+    assert :sys.get_state(view.pid).socket.assigns.keymap_overrides == %{}
+
+    # Forged reorder_window rejected cleanly
+    render_hook(view, "reorder_window", %{
+      "window_id" => "window:forged",
+      "before_window_id" => nil
+    })
+
+    assert :sys.get_state(view.pid).socket.assigns.error_banner == "Invalid tab reorder target"
+  end
+
+  test "M28/M30 Settings -> Hosts UI adds/edits/tests/removes hosts without leaking sensitive paths or allowing private keys",
+       %{
+         conn: conn,
+         password: password
+       } do
+    on_exit(fn ->
+      _ = HostRegistry.set_default_host("local")
+      _ = HostRegistry.remove_profile("ui-ssh-1")
+    end)
+
+    {view, _conn} = mount_workspace(conn, password)
+    render_hook(view, "open_panel", %{"panel" => "activity"})
+    assert has_element?(view, "[data-testid='activity-drawer']")
+
+    # 1. Test connection on local host displays negotiated Rex version & API revision
+    render_hook(view, "test_host_connection", %{"host_id" => "local"})
+    assert has_element?(view, "[data-testid='host-test-ok-local']")
+    assert render(view) =~ "API rev 31"
+
+    # 2. Inline private key rejected with actionable error
+    render_hook(view, "open_add_host_form", %{})
+
+    render_hook(view, "save_host_profile", %{
+      "host" => %{
+        "id" => "ui-ssh-1",
+        "name" => "Bad Key Host",
+        "kind" => "ssh",
+        "ssh_host" => "10.0.0.5",
+        "identity_file" => "-----BEGIN OPENSSH PRIVATE KEY-----"
+      }
+    })
+
+    assert has_element?(view, "[data-testid='hosts-panel-error']")
+    assert render(view) =~ "Private keys, passphrases, and passwords cannot be stored"
+
+    # 3. Valid SSH host saved; sensitive server paths are NEVER rendered to browser HTML
+    render_hook(view, "save_host_profile", %{
+      "host" => %{
+        "id" => "ui-ssh-1",
+        "name" => "Build SSH",
+        "kind" => "ssh",
+        "ssh_host" => "build.internal",
+        "ssh_user" => "rexop",
+        "ssh_port" => "2222",
+        "remote_socket_path" => "/run/user/1000/rex/secret-path.sock",
+        "identity_file" => "/run/secrets/super_secret_key_path"
+      }
+    })
+
+    html = render(view)
+    assert has_element?(view, "[data-testid='host-item-ui-ssh-1']")
+    assert html =~ "Build SSH"
+    assert html =~ "rexop@build.internal:2222"
+    refute html =~ "super_secret_key_path"
+    refute html =~ "secret-path.sock"
+
+    # 4. Editing host keeps server-side identity_file when left blank in browser form
+    render_hook(view, "open_edit_host_form", %{"host_id" => "ui-ssh-1"})
+    edit_html = render(view)
+    refute edit_html =~ "super_secret_key_path"
+
+    render_hook(view, "save_host_profile", %{
+      "host" => %{
+        "id" => "ui-ssh-1",
+        "name" => "Build SSH Renamed",
+        "kind" => "ssh",
+        "ssh_host" => "build.internal",
+        "ssh_user" => "rexop",
+        "ssh_port" => "2222",
+        "identity_file" => "",
+        "remote_socket_path" => ""
+      }
+    })
+
+    {:ok, saved} = HostRegistry.fetch("ui-ssh-1")
+    assert saved.name == "Build SSH Renamed"
+    assert saved.identity_file == "/run/secrets/super_secret_key_path"
+    assert saved.remote_socket_path == "/run/user/1000/rex/secret-path.sock"
+
+    # 5. Cannot remove default host; removing non-default host succeeds
+    render_hook(view, "remove_host_profile", %{"host_id" => "local"})
+    assert render(view) =~ "Cannot remove the current default host"
+
+    render_hook(view, "remove_host_profile", %{"host_id" => "ui-ssh-1"})
+    refute has_element?(view, "[data-testid='host-item-ui-ssh-1']")
+  end
+end

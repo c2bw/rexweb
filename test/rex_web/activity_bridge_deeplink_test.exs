@@ -1,0 +1,478 @@
+defmodule RexWeb.ActivityBridgeDeepLinkTest do
+  use ExUnit.Case, async: true
+
+  alias RexWeb.Actions.{Context, RexBridge}
+  alias RexWeb.Activity.Reducer
+  alias RexWeb.DeepLink
+
+  defmodule StubCtrl do
+    def create_window(_, _), do: :ok
+  end
+
+  test "M17 Activity.Reducer tracks real status transitions, marks stale on gap, and redacts notifications" do
+    idx =
+      Reducer.new()
+      |> Reducer.put_record("local", "s1", "b1", "root", %{
+        state: "working",
+        summary: "compiling",
+        seq: 1
+      })
+      |> Reducer.put_record("local", "s1", "b2", "root", %{
+        state: "blocked",
+        summary: "waiting",
+        seq: 1
+      })
+      |> Reducer.put_record("local", "s2", "b3", "root", %{state: "done", summary: "ok", seq: 2})
+
+    assert Reducer.counts(idx) == %{working: 1, attention: 1, finished: 1}
+
+    # Out-of-order older seq is ignored
+    idx = Reducer.put_record(idx, "local", "s2", "b3", "root", %{state: "working", seq: 1})
+    assert Reducer.counts(idx) == %{working: 1, attention: 1, finished: 1}
+
+    # Mark read & toggle mute
+    key = {"local", "s1", "b2", "root"}
+    idx = idx |> Reducer.mark_read(key) |> Reducer.toggle_mute(key)
+    [entry] = Reducer.list(idx, group: :attention)
+    assert entry.read? == true
+    assert entry.muted? == true
+
+    notif = Reducer.redacted_notification(entry)
+    assert notif.body =~ "blocked"
+    refute notif.body =~ "waiting"
+
+    # Gap marks host entries stale so stale working states aren't counted as active
+    stale_idx = Reducer.mark_host_stale(idx, "local")
+    assert Reducer.counts(stale_idx) == %{working: 0, attention: 0, finished: 0}
+  end
+
+  test "M18 RexBridge maps allowlisted upstream actions, blocks untrusted/native/duplicate events" do
+    ctx =
+      Context.from_assigns(%{
+        session_token: "tok",
+        connection_status: :connected,
+        stale?: false,
+        sessions: [%{id: "s1", label: "main"}],
+        selected_session_id: "s1",
+        view: %{session_id: "s1", label: "main", revision: 1, active_window_id: "w1", windows: []}
+      })
+
+    event = %{source: :rex_client_event, request_id: "req-1", action: "client.tab.new"}
+
+    assert {:ok, %{action_id: "window.create"}, ["req-1"]} =
+             RexBridge.handle_upstream_event(event, ctx, self(), [], controller_mod: StubCtrl)
+
+    # Duplicate request ID rejected (no loop)
+    assert {:error, :duplicate_request, ["req-1"]} =
+             RexBridge.handle_upstream_event(event, ctx, self(), ["req-1"],
+               controller_mod: StubCtrl
+             )
+
+    # Untrusted terminal APC source rejected
+    apc_event = %{source: :terminal_apc, request_id: "req-2", action: "client.tab.new"}
+
+    assert {:error, :untrusted_action_source, []} =
+             RexBridge.handle_upstream_event(apc_event, ctx, self(), [], controller_mod: StubCtrl)
+
+    # Native-only / Lua / arbitrary action rejected
+    native_event = %{source: :rex_client_event, request_id: "req-3", action: "lua.eval"}
+
+    assert {:error, :unsupported_native_action, ["req-3"]} =
+             RexBridge.handle_upstream_event(native_event, ctx, self(), [],
+               controller_mod: StubCtrl
+             )
+  end
+
+  test "M19 DeepLink builds canonical URLs and blocks open redirects" do
+    assert DeepLink.build_path("local", "sess:1") == "/hosts/local/sessions/sess%3A1"
+
+    assert DeepLink.build_path("local", "s1", "w1", "b1") ==
+             "/hosts/local/sessions/s1/windows/w1/panes/b1"
+
+    assert DeepLink.safe_return_to("/hosts/local/sessions/s1") == "/hosts/local/sessions/s1"
+    assert DeepLink.safe_return_to("//evil.example/phish") == "/"
+    assert DeepLink.safe_return_to("https://evil.example") == "/"
+    assert DeepLink.safe_return_to("/foo\r\nSet-Cookie: a=b") == "/"
+    assert DeepLink.safe_return_to(nil) == "/"
+  end
+
+  defmodule MockActivityBackend do
+    def start_client(_opts) do
+      case :persistent_term.get({__MODULE__, :mode}, :ok) do
+        :fail_connect -> {:error, :econnrefused}
+        _ -> {:ok, :mock_client}
+      end
+    end
+
+    def stop_client(_), do: :ok
+    def await_ready(_, _), do: :ok
+
+    def list_sessions(_) do
+      {:ok, :persistent_term.get({__MODULE__, :sessions}, [])}
+    end
+
+    def session_blocks(_, sid) do
+      case :persistent_term.get({__MODULE__, :blocks_mode}, :ok) do
+        {:fail_session, ^sid} -> {:error, :timeout}
+        _ -> {:ok, Map.get(:persistent_term.get({__MODULE__, :blocks}, %{}), sid, [])}
+      end
+    end
+
+    def bind_target(_, sid, bid), do: {:ok, {sid, bid}}
+
+    def program_status(_, {sid, bid}) do
+      {:ok, Map.get(:persistent_term.get({__MODULE__, :statuses}, %{}), {sid, bid}, %{})}
+    end
+  end
+
+  test "P1 #1 Activity.Service polls automatically, prunes deleted resources on complete poll, and preserves entries on incomplete poll" do
+    :persistent_term.put({MockActivityBackend, :mode}, :ok)
+    :persistent_term.put({MockActivityBackend, :blocks_mode}, :ok)
+    :persistent_term.put({MockActivityBackend, :sessions}, [%{"session_id" => "unvisited-s1"}])
+
+    :persistent_term.put({MockActivityBackend, :blocks}, %{
+      "unvisited-s1" => [%{"block_id" => "b1"}]
+    })
+
+    :persistent_term.put({MockActivityBackend, :statuses}, %{
+      {"unvisited-s1", "b1"} => %{
+        "root" => %{"state" => "working", "summary" => "building", "seq" => 1}
+      }
+    })
+
+    on_exit(fn ->
+      for key <- [:mode, :blocks_mode, :sessions, :blocks, :statuses] do
+        :persistent_term.erase({MockActivityBackend, key})
+      end
+    end)
+
+    Phoenix.PubSub.subscribe(RexWeb.PubSub, RexWeb.Activity.Service.topic())
+
+    {:ok, svc} =
+      RexWeb.Activity.Service.start_link(
+        name: nil,
+        backend: MockActivityBackend,
+        poll_interval_ms: 25
+      )
+
+    # Automatic periodic polling discovers unvisited session without opening any workspace
+    assert_receive {:global_activity_update, %Reducer{} = polled}, 1_000
+    assert Reducer.counts(polled) == %{working: 1, attention: 0, finished: 0}
+    assert Map.has_key?(polled.entries, {"local", "unvisited-s1", "b1", "root"})
+
+    # Incomplete poll (session_blocks fails) must preserve existing records AND mark them stale
+    :persistent_term.put({MockActivityBackend, :blocks_mode}, {:fail_session, "unvisited-s1"})
+    assert :ok == RexWeb.Activity.Service.sync_host("local", server: svc)
+    snap_incomplete = RexWeb.Activity.Service.snapshot(svc)
+    assert Map.has_key?(snap_incomplete.entries, {"local", "unvisited-s1", "b1", "root"})
+    assert snap_incomplete.entries[{"local", "unvisited-s1", "b1", "root"}].stale? == true
+    assert Reducer.counts(snap_incomplete) == %{working: 0, attention: 0, finished: 0}
+
+    # Host failure marks records stale without dropping them
+    :persistent_term.put({MockActivityBackend, :mode}, :fail_connect)
+    assert {:error, :econnrefused} == RexWeb.Activity.Service.sync_host("local", server: svc)
+    snap_stale = RexWeb.Activity.Service.snapshot(svc)
+    assert snap_stale.entries[{"local", "unvisited-s1", "b1", "root"}].stale? == true
+    assert Reducer.counts(snap_stale) == %{working: 0, attention: 0, finished: 0}
+
+    # Authoritative complete poll after resource deletion prunes the deleted record
+    :persistent_term.put({MockActivityBackend, :mode}, :ok)
+    :persistent_term.put({MockActivityBackend, :blocks_mode}, :ok)
+    :persistent_term.put({MockActivityBackend, :sessions}, [])
+    assert :ok == RexWeb.Activity.Service.sync_host("local", server: svc)
+    snap_pruned = RexWeb.Activity.Service.snapshot(svc)
+    assert snap_pruned.entries == %{}
+
+    assert {:error, :unknown_host} ==
+             RexWeb.Activity.Service.sync_host("nonexistent-host", server: svc)
+  end
+
+  defmodule SlowActivityBackend do
+    def start_client(_opts) do
+      case :persistent_term.get({__MODULE__, :mode}, :hang) do
+        :hang ->
+          send(:persistent_term.get({__MODULE__, :test_pid}), {:poll_worker_started, self()})
+          Process.sleep(:infinity)
+
+        :ok ->
+          {:ok, :slow_client}
+      end
+    end
+
+    def stop_client(_), do: :ok
+    def await_ready(_, _), do: :ok
+    def list_sessions(_), do: {:ok, :persistent_term.get({__MODULE__, :sessions}, [])}
+
+    def session_blocks(_, sid) do
+      {:ok, Map.get(:persistent_term.get({__MODULE__, :blocks}, %{}), sid, [])}
+    end
+
+    def bind_target(_, sid, bid), do: {:ok, {sid, bid}}
+
+    def program_status(_, {sid, bid}) do
+      {:ok, Map.get(:persistent_term.get({__MODULE__, :statuses}, %{}), {sid, bid}, %{})}
+    end
+  end
+
+  test "beta gate: Activity.Service never blocks snapshot/1 on hung hosts, enforces per-host deadline, marks truncated entries stale, and prunes disabled/removed hosts" do
+    :persistent_term.put({SlowActivityBackend, :test_pid}, self())
+    :persistent_term.put({SlowActivityBackend, :mode}, :ok)
+
+    :persistent_term.put({SlowActivityBackend, :sessions}, [
+      %{"session_id" => "s1"},
+      %{"session_id" => "s2"}
+    ])
+
+    :persistent_term.put({SlowActivityBackend, :blocks}, %{
+      "s1" => [%{"block_id" => "b1"}],
+      "s2" => [%{"block_id" => "b2"}]
+    })
+
+    :persistent_term.put({SlowActivityBackend, :statuses}, %{
+      {"s1", "b1"} => %{"root" => %{"state" => "working", "summary" => "one", "seq" => 1}},
+      {"s2", "b2"} => %{"root" => %{"state" => "working", "summary" => "two", "seq" => 1}}
+    })
+
+    {:ok, _} =
+      RexWeb.HostRegistry.put_profile(%{
+        id: "beta-temp-host",
+        label: "Beta Temp",
+        kind: :local_unix,
+        socket_path: "/tmp/beta-temp.sock",
+        enabled?: true
+      })
+
+    on_exit(fn ->
+      _ = RexWeb.HostRegistry.remove_profile("beta-temp-host")
+
+      for k <- [:test_pid, :mode, :sessions, :blocks, :statuses] do
+        :persistent_term.erase({SlowActivityBackend, k})
+      end
+    end)
+
+    # 1. Start with max_sessions_per_host: 2 so both s1 and s2 are polled fresh
+    {:ok, svc} =
+      RexWeb.Activity.Service.start_link(
+        name: nil,
+        backend: SlowActivityBackend,
+        host_timeout_ms: 80,
+        max_concurrency: 2,
+        max_sessions_per_host: 2
+      )
+
+    assert :ok == RexWeb.Activity.Service.sync_host("beta-temp-host", server: svc)
+    snap_full = RexWeb.Activity.Service.snapshot(svc)
+    assert Reducer.counts(snap_full) == %{working: 2, attention: 0, finished: 0}
+
+    # 2. Exceeding polling cap (3 sessions > cap 2) keeps s3 unverified and marks unpolled s2 stale
+    :persistent_term.put({SlowActivityBackend, :sessions}, [
+      %{"session_id" => "s1"},
+      %{"session_id" => "s3"},
+      %{"session_id" => "s2"}
+    ])
+
+    :persistent_term.put({SlowActivityBackend, :blocks}, %{
+      "s1" => [%{"block_id" => "b1"}],
+      "s3" => [%{"block_id" => "b3"}],
+      "s2" => [%{"block_id" => "b2"}]
+    })
+
+    :persistent_term.put({SlowActivityBackend, :statuses}, %{
+      {"s1", "b1"} => %{"root" => %{"state" => "working", "summary" => "one", "seq" => 2}},
+      {"s3", "b3"} => %{"root" => %{"state" => "done", "summary" => "three", "seq" => 1}}
+    })
+
+    assert :ok == RexWeb.Activity.Service.sync_host("beta-temp-host", server: svc)
+    snap_capped = RexWeb.Activity.Service.snapshot(svc)
+    # s2 was beyond the cap: preserved (not falsely deleted) AND marked stale
+    assert Map.has_key?(snap_capped.entries, {"beta-temp-host", "s2", "b2", "root"})
+    assert snap_capped.entries[{"beta-temp-host", "s2", "b2", "root"}].stale? == true
+    # s1 and s3 are fresh
+    assert snap_capped.entries[{"beta-temp-host", "s1", "b1", "root"}].stale? == false
+    assert snap_capped.entries[{"beta-temp-host", "s3", "b3", "root"}].stale? == false
+    assert Reducer.counts(snap_capped) == %{working: 1, attention: 0, finished: 1}
+
+    # 3. Hung host must NEVER block snapshot/1, and must hit per-host deadline & clean up worker
+    :persistent_term.put({SlowActivityBackend, :mode}, :hang)
+
+    sync_task =
+      Task.async(fn -> RexWeb.Activity.Service.sync_host("beta-temp-host", server: svc) end)
+
+    assert_receive {:poll_worker_started, worker_pid}, 1_000
+    worker_mon = Process.monitor(worker_pid)
+
+    # snapshot/1 responds immediately while worker is hung
+    {elapsed_us, %Reducer{}} = :timer.tc(fn -> RexWeb.Activity.Service.snapshot(svc) end)
+    assert elapsed_us < 50_000
+
+    # Per-host deadline kills hung worker and replies {:error, :timeout}
+    assert {:error, :timeout} == Task.await(sync_task, 1_000)
+    assert_receive {:DOWN, ^worker_mon, :process, ^worker_pid, _}, 1_000
+    snap_timeout = RexWeb.Activity.Service.snapshot(svc)
+    assert snap_timeout.entries[{"beta-temp-host", "s1", "b1", "root"}].stale? == true
+
+    # 4. Disabling or removing a host prunes its entries on sync_all
+    :ok = RexWeb.HostRegistry.remove_profile("beta-temp-host")
+    assert :ok == RexWeb.Activity.Service.sync_all(server: svc)
+    snap_removed = RexWeb.Activity.Service.snapshot(svc)
+    refute Enum.any?(snap_removed.entries, fn {_k, e} -> e.host_id == "beta-temp-host" end)
+  end
+
+  defmodule ControlledActivityBackend do
+    def start_client(_opts) do
+      case :persistent_term.get({__MODULE__, :gate_pid}, nil) do
+        pid when is_pid(pid) ->
+          send(pid, {:worker_paused, self()})
+
+          receive do
+            :resume -> {:ok, :controlled_client}
+          after
+            2_000 -> {:error, :timeout}
+          end
+
+        nil ->
+          {:ok, :controlled_client}
+      end
+    end
+
+    def stop_client(_), do: :ok
+    def await_ready(_, _), do: :ok
+    def list_sessions(_), do: {:ok, :persistent_term.get({__MODULE__, :sessions}, [])}
+
+    def session_blocks(_, sid) do
+      {:ok, Map.get(:persistent_term.get({__MODULE__, :blocks}, %{}), sid, [])}
+    end
+
+    def bind_target(_, sid, bid), do: {:ok, {sid, bid}}
+
+    def program_status(_, {sid, bid}) do
+      {:ok, Map.get(:persistent_term.get({__MODULE__, :statuses}, %{}), {sid, bid}, %{})}
+    end
+  end
+
+  test "v0.1.0: Activity.Service rotates fairly beyond session/block caps and rejects in-flight results from removed/disabled/reconfigured hosts" do
+    :persistent_term.put({ControlledActivityBackend, :gate_pid}, nil)
+
+    :persistent_term.put({ControlledActivityBackend, :sessions}, [
+      %{"session_id" => "s1"},
+      %{"session_id" => "s2"},
+      %{"session_id" => "s3"}
+    ])
+
+    :persistent_term.put({ControlledActivityBackend, :blocks}, %{
+      "s1" => [%{"block_id" => "b1a"}, %{"block_id" => "b1b"}, %{"block_id" => "b1c"}],
+      "s2" => [%{"block_id" => "b2"}],
+      "s3" => [%{"block_id" => "b3"}]
+    })
+
+    :persistent_term.put({ControlledActivityBackend, :statuses}, %{
+      {"s1", "b1a"} => %{"root" => %{"state" => "working", "summary" => "a", "seq" => 1}},
+      {"s1", "b1b"} => %{"root" => %{"state" => "working", "summary" => "b", "seq" => 1}},
+      {"s1", "b1c"} => %{"root" => %{"state" => "blocked", "summary" => "c", "seq" => 1}},
+      {"s2", "b2"} => %{"root" => %{"state" => "working", "summary" => "two", "seq" => 1}},
+      {"s3", "b3"} => %{"root" => %{"state" => "done", "summary" => "three", "seq" => 1}}
+    })
+
+    {:ok, _} =
+      RexWeb.HostRegistry.put_profile(%{
+        id: "fair-host",
+        label: "Fair Host",
+        kind: :local_unix,
+        socket_path: "/tmp/fair-v1.sock",
+        enabled?: true
+      })
+
+    on_exit(fn ->
+      _ = RexWeb.HostRegistry.remove_profile("fair-host")
+
+      for k <- [:gate_pid, :sessions, :blocks, :statuses] do
+        :persistent_term.erase({ControlledActivityBackend, k})
+      end
+    end)
+
+    {:ok, svc} =
+      RexWeb.Activity.Service.start_link(
+        name: nil,
+        backend: ControlledActivityBackend,
+        host_timeout_ms: 2_000,
+        max_sessions_per_host: 2,
+        max_blocks_per_session: 2
+      )
+
+    # Poll 1: covers s1 (b1a, b1b) and s2 (b2); s3 and b1c are beyond cap
+    assert :ok == RexWeb.Activity.Service.sync_host("fair-host", server: svc)
+    snap1 = RexWeb.Activity.Service.snapshot(svc)
+    assert Map.has_key?(snap1.entries, {"fair-host", "s1", "b1a", "root"})
+    assert Map.has_key?(snap1.entries, {"fair-host", "s1", "b1b", "root"})
+    assert Map.has_key?(snap1.entries, {"fair-host", "s2", "b2", "root"})
+    refute Map.has_key?(snap1.entries, {"fair-host", "s3", "b3", "root"})
+    refute Map.has_key?(snap1.entries, {"fair-host", "s1", "b1c", "root"})
+
+    # Poll 2: rotates to s3 and s1 (now covering b1c, b1a) so both s3 and b1c are discovered!
+    assert :ok == RexWeb.Activity.Service.sync_host("fair-host", server: svc)
+    snap2 = RexWeb.Activity.Service.snapshot(svc)
+    assert Map.has_key?(snap2.entries, {"fair-host", "s3", "b3", "root"})
+    assert snap2.entries[{"fair-host", "s3", "b3", "root"}].stale? == false
+    assert Map.has_key?(snap2.entries, {"fair-host", "s1", "b1c", "root"})
+    assert snap2.entries[{"fair-host", "s1", "b1c", "root"}].stale? == false
+
+    # In-flight poll result must be rejected if host is reconfigured mid-poll
+    :persistent_term.put({ControlledActivityBackend, :gate_pid}, self())
+
+    reconfig_task =
+      Task.async(fn -> RexWeb.Activity.Service.sync_host("fair-host", server: svc) end)
+
+    assert_receive {:worker_paused, worker1}, 1_000
+
+    {:ok, _} =
+      RexWeb.HostRegistry.put_profile(%{
+        id: "fair-host",
+        label: "Fair Host v2",
+        kind: :local_unix,
+        socket_path: "/tmp/fair-v2.sock",
+        enabled?: true
+      })
+
+    send(worker1, :resume)
+    assert {:error, :host_reconfigured} == Task.await(reconfig_task, 1_000)
+    assert RexWeb.Activity.Service.snapshot(svc).entries == %{}
+
+    # In-flight poll result must be rejected if host is disabled mid-poll
+    disable_task =
+      Task.async(fn -> RexWeb.Activity.Service.sync_host("fair-host", server: svc) end)
+
+    assert_receive {:worker_paused, worker2}, 1_000
+
+    {:ok, _} =
+      RexWeb.HostRegistry.put_profile(%{
+        id: "fair-host",
+        label: "Fair Host Disabled",
+        kind: :local_unix,
+        socket_path: "/tmp/fair-v2.sock",
+        enabled?: false
+      })
+
+    send(worker2, :resume)
+    assert {:error, :host_disabled} == Task.await(disable_task, 1_000)
+    assert RexWeb.Activity.Service.snapshot(svc).entries == %{}
+
+    # Re-enable and verify removal mid-poll is also rejected
+    {:ok, _} =
+      RexWeb.HostRegistry.put_profile(%{
+        id: "fair-host",
+        label: "Fair Host Re-enabled",
+        kind: :local_unix,
+        socket_path: "/tmp/fair-v2.sock",
+        enabled?: true
+      })
+
+    remove_task =
+      Task.async(fn -> RexWeb.Activity.Service.sync_host("fair-host", server: svc) end)
+
+    assert_receive {:worker_paused, worker3}, 1_000
+    :ok = RexWeb.HostRegistry.remove_profile("fair-host")
+    send(worker3, :resume)
+    assert {:error, :unknown_host} == Task.await(remove_task, 1_000)
+    assert RexWeb.Activity.Service.snapshot(svc).entries == %{}
+  end
+end

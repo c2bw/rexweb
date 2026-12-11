@@ -1,0 +1,16 @@
+.git
+.github
+_build
+deps
+tmp
+e2e
+assets/node_modules
+priv/static/assets
+*.tar.gz
+*.sha256
+.env
+.env.*
+doc
+erl_crash.dump
+secrets
+deploy/secrets

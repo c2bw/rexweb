@@ -1,0 +1,24 @@
+# ADR 0002: RexEx Client Ownership and Terminal Lifecycle
+
+**Status:** Accepted (M0, 2026-12-10)
+
+## Context
+
+In `rex_ex` 0.1.0, `RexEx.Terminals.subscribe_stream/3` shares one Rex data connection per `{client, target}`. A second subscriber on the same `RexEx` client receives `starts_at: :live` rather than a fresh `GHOSTSNP` snapshot. Additionally, Rex tracks size ownership and focus per Rex client connection.
+
+## Decision
+
+1. **Control plane (`WorkspaceLive`):** Each LiveView process maintains its own read-only `RexEx` control client for discovering server status, sessions, and blocks, stopping it in `terminate/2`.
+2. **Data plane (`RexWeb.TerminalBridge`):** Each authenticated browser terminal WebSocket spawns a dedicated, temporary-restart `TerminalBridge` under `RexWeb.TerminalSupervisor`, which starts its own dedicated `RexEx` client.
+   - Guarantees every attach and browser reload receives `starts_at: :beginning` with a fresh, authoritative `GHOSTSNP` snapshot.
+   - Isolates per-attachment size requests and focus semantics.
+   - Monitors the WebSocket process so abrupt browser tab close or crash immediately unsubscribes and stops the dedicated `RexEx` client.
+3. **Borrowed-session invariant:** Closing the browser, logging out, or restarting Phoenix NEVER calls `RexEx.Sessions.destroy/2` on borrowed sessions; Rex sessions persist on the Rex server.
+
+## Consequences
+
+- Clean resource teardown verified on disconnect/reload.
+- Global socket count is bounded by `max_terminal_sockets` (default 32) to cap per-bridge `RexEx` client connections.
+- Reconnect defaults to fresh resnapshot (new generation token) rather than experimental byte-offset resume.
+
+M7 adds bounded reconnect with a fresh terminal attachment and a fresh control client after a workspace event gap. The browser retains the selected session in per-tab session storage and Rex supplies the active window and focused pane on attachment. A missing session falls back to an available session with a visible notice. [M7 verification](../m7-verification.md)

@@ -1,0 +1,515 @@
+{
+  "schema_version": 1,
+  "features": [
+    {
+      "id": "operator-login",
+      "workflow": "Operator login and logout",
+      "upstream_client": {
+        "platform": "Browser",
+        "version_reference": "RexWeb v0.1.0 baseline"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/what-is-rex",
+      "checked_on": "2026-12-11",
+      "native_evidence": "web_local",
+      "upstream_behavior": "Rex describes app connections to a separate server. RexWeb has a separate operator login.",
+      "mechanism": "RexWeb.Auth, LiveView and terminal socket",
+      "sdk": "—",
+      "web_state": "supported",
+      "tests": "offline checks for socket and logout, release checks for auth",
+      "limitations": "Single operator. Local session cookies."
+    },
+    {
+      "id": "session-picker",
+      "workflow": "Pick an existing session",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#session",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "The Mac client exposes session navigation.",
+      "mechanism": "Sessions.list/view, Events.subscribe_session",
+      "sdk": "0.1.2",
+      "web_state": "supported",
+      "tests": "offline and live checks for workspace, multi-host live ExUnit",
+      "limitations": "Searchable per-host sidebar picker; cross-host switching via Hosts drawer and canonical deep links."
+    },
+    {
+      "id": "session-create-close",
+      "workflow": "Create and close a session",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#session",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Mac actions include session creation and close.",
+      "mechanism": "Sessions.create/destroy",
+      "sdk": "0.1.2",
+      "web_state": "supported",
+      "tests": "ExUnit live checks and WorkspaceLive security tests for server-owned destructive confirmation",
+      "limitations": "Server-owned confirmation dialog required at every boundary. Browser close leaves borrowed sessions alive."
+    },
+    {
+      "id": "session-rename",
+      "workflow": "Rename a session",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#action-session-rename",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "The Mac Rename Session action changes the label.",
+      "mechanism": "Sessions.set_label",
+      "sdk": "0.1.2",
+      "web_state": "supported",
+      "tests": "offline and live checks for workspace",
+      "limitations": "No session reorder in RexWeb."
+    },
+    {
+      "id": "tab-create-switch-close",
+      "workflow": "Create, switch and close tabs",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#tab",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Mac actions expose tab creation, selection and closure.",
+      "mechanism": "Windows.create/focus/close",
+      "sdk": "0.1.2",
+      "web_state": "supported",
+      "tests": "offline, live Chromium E2E, and WorkspaceLive security tests",
+      "limitations": "Server-owned close confirmation. Cross-session movement is separate."
+    },
+    {
+      "id": "tab-rename",
+      "workflow": "Rename a tab",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#action-client-tab-rename",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Mac exposes a Rename Tab action.",
+      "mechanism": "Windows.set_label via inline tab rename and Command Palette",
+      "sdk": "0.1.2",
+      "web_state": "supported",
+      "tests": "ExUnit action dispatch and WorkspaceLive inline rename",
+      "limitations": "Server-validated label up to 120 bytes."
+    },
+    {
+      "id": "tab-reorder-transfer",
+      "workflow": "Reorder or transfer tabs",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#action-client-tab-move",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Mac actions move tabs within or between sessions.",
+      "mechanism": "Windows.move and Windows.transfer via Command Palette and WorkspaceController",
+      "sdk": "0.1.2",
+      "web_state": "supported",
+      "tests": "ExUnit M10 action dispatch and WorkspaceController tests",
+      "limitations": "Keyboard/palette reorder and cross-session transfer implemented; pointer drag-and-drop tab reorder remains optional."
+    },
+    {
+      "id": "pane-split-close",
+      "workflow": "Create nested terminal splits and close a pane",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#pane",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Mac actions expose directional splits and pane closure.",
+      "mechanism": "Blocks.split/close",
+      "sdk": "0.1.2",
+      "web_state": "supported",
+      "tests": "offline and live checks for workspace",
+      "limitations": "Right and down splits are exposed in RexWeb."
+    },
+    {
+      "id": "pane-focus-resize-zoom",
+      "workflow": "Focus, drag-resize and zoom tiled panes",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#action-pane-zoom",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "The Mac client exposes pane focus and zoom. Rex server documents pane resize.",
+      "mechanism": "Blocks.focus/resize/zoom",
+      "sdk": "0.1.2",
+      "web_state": "supported",
+      "tests": "offline and live checks for workspace",
+      "limitations": "Tiled zoom and server-persisted drag resize verified. Floating zoom remains outside the web workflow."
+    },
+    {
+      "id": "pane-move-swap-rename",
+      "workflow": "Move, swap or label a pane",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#action-pane-move",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Mac documents pane movement. The server reference documents movement, swapping and labels.",
+      "mechanism": "Blocks.set_label, Blocks.swap, Blocks.move, and split balancing via Dispatcher",
+      "sdk": "0.1.2",
+      "web_state": "supported",
+      "tests": "ExUnit M10 action dispatch and layout tests",
+      "limitations": "Uses native Rex move/swap RPCs so running processes are never recreated."
+    },
+    {
+      "id": "undo-close",
+      "workflow": "Undo close",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#action-session-undo-close",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "The Mac action list includes Undo Close.",
+      "mechanism": "RexEx.Blocks/Windows/Sessions close with undoable: true + RexEx.Clients.undo_close/1 (workspace.undo_close / Ctrl+Shift+U)",
+      "sdk": "0.1.2",
+      "web_state": "supported",
+      "tests": "live ExUnit undo_close test restoring panes, tabs, and sessions with original IDs, live PIDs, and retained shell state; live Chromium E2E and WorkspaceLive dispatch tests",
+      "limitations": "Follows Rex server ~1 minute undo window; closing without attachment or after server expiry returns not_found."
+    },
+    {
+      "id": "floating-layers",
+      "workflow": "Float, dock and minimize panes",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#action-pane-float",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Mac lists float and minimize actions.",
+      "mechanism": "RexEx.Layers float/resize/raise/lower/set_state/close and positioned DOM overlays",
+      "sdk": "0.1.2",
+      "web_state": "supported",
+      "tests": "ExUnit M11 floating layer projection and dispatch tests",
+      "limitations": "Normal overlays render with raise/minimize/close controls; minimized layers restore from the floating dock without terminating processes."
+    },
+    {
+      "id": "terminal-shell",
+      "workflow": "Use an existing interactive shell",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/what-is-rex",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Native apps attach to terminals owned by Rex.",
+      "mechanism": "Terminals.subscribe_stream/write/paste/request_size, ghostty-web 0.4.0 WASM renderer and Ghostty snapshot adapter",
+      "sdk": "0.1.2 experimental stream",
+      "web_state": "supported",
+      "tests": "offline and live checks for terminal, live checks for shell",
+      "limitations": "Verified ASCII input, synthetic paste, Unicode and authoritative PTY size."
+    },
+    {
+      "id": "terminal-tui",
+      "workflow": "Attach to a running full-screen or nested program",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/what-is-rex",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Native terminals are documented as libghostty-based. Exact restore fidelity requires observed comparison.",
+      "mechanism": "GHOSTSNP v1, browser WASM adapter, ghostty-web 0.4.0 alternate buffer",
+      "sdk": "0.1.2 experimental stream",
+      "web_state": "partial",
+      "tests": "offline checks for known cells/cursor, live checks for Vim, htop and tmux",
+      "limitations": "A 600-line shell fixture restored its measured history. Prior primary-screen contents after alternate-screen reattachment remain unavailable."
+    },
+    {
+      "id": "terminal-reopen",
+      "workflow": "Close the browser and reopen the same process",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/what-is-rex",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Rex documents that sessions continue after a client disconnects.",
+      "mechanism": "Fresh subscription and borrowed-session lifetime",
+      "sdk": "0.1.2 experimental stream",
+      "web_state": "supported",
+      "tests": "live checks for same shell PID after browser closure",
+      "limitations": "M7 verifies fresh attachment after socket interruption and a Phoenix restart. An ambiguous input result is visible."
+    },
+    {
+      "id": "search-copy-mode",
+      "workflow": "Find and copy terminal output",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#find",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Mac exposes find and copy-mode actions.",
+      "mechanism": "Local BufferSearch over ghostty-web buffer.active, selection, and Web Copy Mode (Alt+Shift+C)",
+      "sdk": "—",
+      "web_state": "partial",
+      "tests": "offline checks for search and M9 keymap/copy tests",
+      "limitations": "Web-specific copy mode pauses PTY input for scrollback navigation and clipboard copy; OS clipboard still requires user gesture."
+    },
+    {
+      "id": "keyboard-clipboard",
+      "workflow": "Keyboard, clipboard, mouse and IME",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#keys",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Mac exposes key and pane clipboard actions.",
+      "mechanism": "Terminals.write/paste, ghostty-web 0.4.0 keyboard, SGR mouse, and paste hook",
+      "sdk": "0.1.2",
+      "web_state": "partial",
+      "tests": "offline and live checks for keyboard and synthetic paste",
+      "limitations": "M7 verified SGR mouse, bracketed Unicode paste, Ctrl+C and arrow input. IME, OS clipboard, legacy binary mouse and Kitty keyboard remain open."
+    },
+    {
+      "id": "appearance",
+      "workflow": "Theme and terminal appearance",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-settings",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Mac Settings exposes terminal and interface appearance controls.",
+      "mechanism": "RexWeb.Preferences (curated themes, font allowlist, cursor, scrollback, inert Ghostty theme import) + PreferencesHook",
+      "sdk": "—",
+      "web_state": "supported",
+      "tests": "ExUnit preferences validation and Ghostty theme import tests",
+      "limitations": "Browser-local settings only; does not mutate global Rex server config."
+    },
+    {
+      "id": "palette",
+      "workflow": "Command palette and cross-host navigation",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#action-client-palette-toggle",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Mac exposes a command palette. Release notes describe cross-host results.",
+      "mechanism": "RexWeb.Actions.Registry, Dispatcher, and CommandPalette (Ctrl+Shift+P)",
+      "sdk": "—",
+      "web_state": "partial",
+      "tests": "offline keyboard-only E2E and WorkspaceLive security tests",
+      "limitations": "Single-host command palette with server-enforced availability and confirmation; cross-host navigation uses Hosts/Activity drawer and deep links."
+    },
+    {
+      "id": "keymaps",
+      "workflow": "Shortcuts, key sequences and modes",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/customize/key-modes",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Rex documents named key modes and related sequence binding.",
+      "mechanism": "RexWeb.Actions.Keymap, interactive Shortcut Editor UI, KeymapHook (prefix Ctrl+Shift+X), read-only Rex keymap preview",
+      "sdk": "0.1.2",
+      "web_state": "partial",
+      "tests": "ExUnit keymap/layout tests and JS golden key-event fixture tests",
+      "limitations": "Browser-safe defaults, prefix sequence mode, IME/password guards, and inert JSON import/export verified. Native server-directed client actions remain blocked."
+    },
+    {
+      "id": "custom-actions",
+      "workflow": "Server-defined and client-dispatched actions",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/customize/actions",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Rex documents configured actions and binding actions to keys.",
+      "mechanism": "Host/generation/session-fenced RexBridge allowlist + deduplication applying UI effects before RexEx.Clients.reply/3 on inbound client_perform_requested events",
+      "sdk": "0.1.2 (client.keymap, client.action/perform/reply)",
+      "web_state": "partial",
+      "tests": "ExUnit RexBridge unit tests and WorkspaceLive fenced upstream_client_action, UI effect, duplicate, and host-switch tests",
+      "limitations": "Inbound reply and action dispatch wired; advertising custom browser action schemas during connect still awaits upstream SDK support. Lua is never executed in browser or Phoenix."
+    },
+    {
+      "id": "hosts",
+      "workflow": "Save and connect to multiple Rex hosts",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/linux/remote-access",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Rex documents remote connectivity. Mac settings document saved remote hosts.",
+      "mechanism": "HostProfile/HostRegistry (:local_unix and :bridge via RexEx.Endpoint.bridge/3 data: true), host_generation fencing",
+      "sdk": "0.1.2 (local + verified bridge)",
+      "web_state": "partial",
+      "tests": "live ExUnit dual-host isolation, live :bridge GHOSTSNP + host-ID mismatch, WorkspaceLive fencing tests",
+      "limitations": "Local Unix fleets and local caller-managed :bridge verified live. Cross-machine SSH links and native remote transport (ssh://, https://, Tailscale) remain pending/blocked (ADR 0005)."
+    },
+    {
+      "id": "files",
+      "workflow": "Transfer files and open terminal paths",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/changelog?platform=mac",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Mac release notes describe file insertion and dropped files.",
+      "mechanism": "Transfers.Manager (RexEx.Files.download/5, 0700 staging, single-use /downloads/:token, TTL cleanup)",
+      "sdk": "0.1.2 downloads",
+      "web_state": "partial",
+      "tests": "live ExUnit and live Chromium E2E verifying exact bytes, SHA-256, 404 replay rejection, worker cleanup, and bounded history",
+      "limitations": "Single-file Linux downloads verified live in browser. Uploads remain explicitly blocked pending a safe no-overwrite RexEx contract."
+    },
+    {
+      "id": "forwarding",
+      "workflow": "Forward development ports",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-settings",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Mac remote-host settings document forwarding controls.",
+      "mechanism": "Forwards.Manager/Worker (RexEx.Forwards.open/close, 127.0.0.1 only) + RexEx.Terminals.ports/2 one-click detected ports",
+      "sdk": "0.1.2 local forwards + terminal ports",
+      "web_state": "partial",
+      "tests": "live ExUnit (forwards + terminal_ports) and live Chromium E2E verifying ephemeral port allocation, real TCP echo, half-close, teardown, and :cleanup_unknown preservation",
+      "limitations": "Owned IPv4 loopback forwards and detected listening ports verified live. Reverse forwarding and same-origin iframe previews remain explicitly disabled."
+    },
+    {
+      "id": "program-status",
+      "workflow": "Display program status",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/build/program-status",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Rex documents status emitted by participating programs.",
+      "mechanism": "Activity.Service (non-blocking bounded async polling, fair rotating session/block cursors, mid-poll host fencing, per-host deadlines, authoritative pruning) and Activity.Reducer",
+      "sdk": "0.1.2",
+      "web_state": "supported",
+      "tests": "ExUnit async non-blocking, fair rotation, mid-poll removed/disabled/reconfigured host rejection, cap-exceeded stale, and cross-host navigation tests",
+      "limitations": "Foreground UI activity and redacted metadata notifications only; background push remains out of scope."
+    },
+    {
+      "id": "view-continuity",
+      "workflow": "Multiple client views and exact target links",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/what-is-rex",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Upstream describes multiple devices attaching to server-owned sessions.",
+      "mechanism": "Host-scoped writer leases, explicit takeover, canonical /hosts/:h/sessions/:s/windows/:w/panes/:b deep links",
+      "sdk": "0.1.2 experimental stream",
+      "web_state": "supported",
+      "tests": "live Chromium E2E writer takeover and WorkspaceLive cross-host deep link tests",
+      "limitations": "Authenticated deep links preserve full host/session/window/pane targets without credentials. Native OS Handoff is not applicable."
+    },
+    {
+      "id": "non-terminal",
+      "workflow": "Preserve and render non-terminal blocks",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/what-is-rex",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Rex treats blocks as workspace resources and documents block plugins.",
+      "mechanism": "Layout projection and safe placeholders",
+      "sdk": "0.1.2",
+      "web_state": "partial",
+      "tests": "ExUnit layout projection",
+      "limitations": "Browser rendering per block flavor remains deferred."
+    },
+    {
+      "id": "mobile",
+      "workflow": "Touch terminal and modifier key bar",
+      "upstream_client": {
+        "platform": "iOS",
+        "version_reference": "Rex 1.0.2-preview.2374 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/ios-settings",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "iOS settings document the modifier key bar and palette.",
+      "mechanism": "Responsive h-dvh/visualViewport layout, slide-over sessions drawer, single-pane switcher, canvas touch-swipe scroll, 40px touch modifier & Copy toolbar",
+      "sdk": "—",
+      "web_state": "partial",
+      "tests": "Chromium 390x844 mobile viewport E2E (zero overflow, drawer, toolbar) and JS unit tests",
+      "limitations": "Real physical iOS Safari and Android Chrome device verification remains pending outside Linux host."
+    },
+    {
+      "id": "pwa",
+      "workflow": "Install browser app",
+      "upstream_client": {
+        "platform": "Browser",
+        "version_reference": "RexWeb v0.1.0 baseline"
+      },
+      "source_url": "https://www.superlogical.com/rex/download",
+      "checked_on": "2026-12-11",
+      "native_evidence": "web_local",
+      "upstream_behavior": "Rex supplies platform installers and store links.",
+      "mechanism": "Web app manifest (/manifest.webmanifest) with no offline private/terminal cache",
+      "sdk": "—",
+      "web_state": "supported",
+      "tests": "ExUnit manifest and static serving verification",
+      "limitations": "Standalone install metadata served locally; intentionally omits offline terminal cache for security."
+    },
+    {
+      "id": "system-integrations",
+      "workflow": "OS window management, background notifications and device integrations",
+      "upstream_client": {
+        "platform": "macOS",
+        "version_reference": "Rex 1.0.1-preview.2 (release notes, unversioned documentation)"
+      },
+      "source_url": "https://www.superlogical.com/rex/docs/reference/mac-actions#window",
+      "checked_on": "2026-12-11",
+      "native_evidence": "documented_only",
+      "upstream_behavior": "Mac actions include management of native application windows. Platform release notes list additional OS-specific behavior.",
+      "mechanism": "Browser navigation and permissions may satisfy individual workflows",
+      "sdk": "—",
+      "web_state": "unverified",
+      "tests": "Upstream review",
+      "limitations": "Exact OS-only parity is out of scope. Equivalent outcomes need separate tests."
+    }
+  ]
+}

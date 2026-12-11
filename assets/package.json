@@ -1,0 +1,15 @@
+{
+  "name": "rexweb-assets",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test js/terminal/*.test.js js/hooks/*.test.js"
+  },
+  "dependencies": {
+    "ghostty-web": "^0.4.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0"
+  }
+}

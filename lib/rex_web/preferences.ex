@@ -1,0 +1,201 @@
+defmodule RexWeb.Preferences do
+  @moduledoc """
+  Versioned browser-local appearance preferences, curated palettes, and inert
+  Ghostty/JSON theme import/export (M12).
+
+  Security invariants:
+  - Pure data validation only: no Lua, CSS injection, remote fonts, or dynamic imports.
+  - Only allowlisted font families, bounded numeric ranges, and validated `#rrggbb` colors.
+  - Never stores credentials, tokens, or terminal history.
+  """
+
+  @max_theme_bytes 8_192
+  @hex_color ~r/^#[0-9a-fA-F]{6}$/
+
+  @allowed_fonts [
+    "monospace",
+    "JetBrains Mono",
+    "Fira Code",
+    "Cascadia Code",
+    "IBM Plex Mono",
+    "SF Mono",
+    "Menlo",
+    "Consolas"
+  ]
+
+  @allowed_cursor_styles ["block", "bar", "underline"]
+
+  @curated_themes %{
+    "dark" => %{
+      "name" => "RexWeb Dark",
+      "background" => "#09090b",
+      "foreground" => "#e4e4e7",
+      "cursor" => "#10b981",
+      "selectionBackground" => "#27272a"
+    },
+    "light" => %{
+      "name" => "RexWeb Light",
+      "background" => "#fafafa",
+      "foreground" => "#18181b",
+      "cursor" => "#059669",
+      "selectionBackground" => "#d4d4d8"
+    },
+    "high-contrast" => %{
+      "name" => "High Contrast",
+      "background" => "#000000",
+      "foreground" => "#ffffff",
+      "cursor" => "#facc15",
+      "selectionBackground" => "#1d4ed8"
+    },
+    "nordic" => %{
+      "name" => "Nordic Slate",
+      "background" => "#0f172a",
+      "foreground" => "#e2e8f0",
+      "cursor" => "#38bdf8",
+      "selectionBackground" => "#334155"
+    }
+  }
+
+  @spec defaults() :: map()
+  def defaults do
+    %{
+      "version" => 2,
+      "theme" => "dark",
+      "font_family" => "monospace",
+      "font_size" => 14,
+      "line_height" => 1.2,
+      "cursor_style" => "block",
+      "cursor_blink" => true,
+      "scrollback" => 5000,
+      "custom_theme" => nil
+    }
+  end
+
+  @spec curated_themes() :: map()
+  def curated_themes, do: @curated_themes
+
+  @spec allowed_fonts() :: [String.t()]
+  def allowed_fonts, do: @allowed_fonts
+
+  @spec validate(map()) :: {:ok, map()} | {:error, atom()}
+  def validate(prefs) when is_map(prefs) do
+    theme = Map.get(prefs, "theme", "dark")
+    font = Map.get(prefs, "font_family", "monospace")
+    size = Map.get(prefs, "font_size", 14)
+    lh = Map.get(prefs, "line_height", 1.2)
+    cursor = Map.get(prefs, "cursor_style", "block")
+    blink = Map.get(prefs, "cursor_blink", true)
+    scrollback = Map.get(prefs, "scrollback", 5000)
+
+    cond do
+      not (theme == "custom" or Map.has_key?(@curated_themes, theme)) ->
+        {:error, :unknown_theme}
+
+      font not in @allowed_fonts ->
+        {:error, :invalid_font}
+
+      not (is_integer(size) and size >= 11 and size <= 22) ->
+        {:error, :invalid_font_size}
+
+      not (is_number(lh) and lh >= 1.0 and lh <= 1.8) ->
+        {:error, :invalid_line_height}
+
+      cursor not in @allowed_cursor_styles ->
+        {:error, :invalid_cursor_style}
+
+      not is_boolean(blink) ->
+        {:error, :invalid_cursor_blink}
+
+      not (is_integer(scrollback) and scrollback >= 0 and scrollback <= 20_000) ->
+        {:error, :invalid_scrollback}
+
+      true ->
+        {:ok,
+         %{
+           "version" => 2,
+           "theme" => theme,
+           "font_family" => font,
+           "font_size" => size,
+           "line_height" => Float.round(lh * 1.0, 2),
+           "cursor_style" => cursor,
+           "cursor_blink" => blink,
+           "scrollback" => scrollback,
+           "custom_theme" => Map.get(prefs, "custom_theme")
+         }}
+    end
+  end
+
+  def validate(_), do: {:error, :invalid_preferences}
+
+  @doc """
+  Parses an inert Ghostty `key = value` theme file into a validated xterm theme
+  map. Rejects oversized inputs and non-hex color values.
+  """
+  @spec import_ghostty_theme(String.t()) :: {:ok, map()} | {:error, atom()}
+  def import_ghostty_theme(text) when is_binary(text) and byte_size(text) <= @max_theme_bytes do
+    parsed =
+      text
+      |> String.split(~r/\r?\n/, trim: true)
+      |> Enum.reduce(%{}, fn line, acc ->
+        trimmed = String.trim(line)
+
+        if trimmed == "" or String.starts_with?(trimmed, "#") do
+          acc
+        else
+          case String.split(trimmed, "=", parts: 2) do
+            [k, v] -> Map.put(acc, String.trim(k), String.trim(v))
+            _ -> acc
+          end
+        end
+      end)
+
+    with {:ok, bg} <- validate_hex(Map.get(parsed, "background")),
+         {:ok, fg} <- validate_hex(Map.get(parsed, "foreground")),
+         {:ok, cursor} <- validate_optional_hex(Map.get(parsed, "cursor-color"), fg),
+         {:ok, sel} <- validate_optional_hex(Map.get(parsed, "selection-background"), "#334155") do
+      {:ok,
+       %{
+         "name" => "Imported Ghostty Theme",
+         "background" => bg,
+         "foreground" => fg,
+         "cursor" => cursor,
+         "selectionBackground" => sel
+       }}
+    end
+  end
+
+  def import_ghostty_theme(text) when is_binary(text), do: {:error, :theme_too_large}
+  def import_ghostty_theme(_), do: {:error, :invalid_theme}
+
+  @doc """
+  Validates a terminal link URL for safe explicit user navigation.
+  Allows only `https://` and `http://` schemes; blocks `javascript:`, `data:`,
+  `file:`, and malformed URIs.
+  """
+  @spec safe_url?(String.t()) :: boolean()
+  def safe_url?(url) when is_binary(url) and byte_size(url) <= 2048 do
+    case URI.parse(String.trim(url)) do
+      %URI{scheme: scheme, host: host}
+      when scheme in ["https", "http"] and is_binary(host) and byte_size(host) > 0 ->
+        true
+
+      _ ->
+        false
+    end
+  end
+
+  def safe_url?(_), do: false
+
+  defp validate_hex(val) when is_binary(val) do
+    normalized = if String.starts_with?(val, "#"), do: val, else: "##{val}"
+
+    if Regex.match?(@hex_color, normalized),
+      do: {:ok, String.downcase(normalized)},
+      else: {:error, :invalid_color}
+  end
+
+  defp validate_hex(_), do: {:error, :missing_required_color}
+
+  defp validate_optional_hex(nil, fallback), do: {:ok, fallback}
+  defp validate_optional_hex(val, _fallback), do: validate_hex(val)
+end

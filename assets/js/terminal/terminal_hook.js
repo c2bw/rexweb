@@ -1,0 +1,1036 @@
+/**
+ * Multi-pane Phoenix LiveView hook for interactive Rex terminals.
+ *
+ * Each terminal pane mounts its own isolated `phx-update="ignore"` DOM container
+ * with stable `data-session-id` and `data-block-id` attributes:
+ * - Requests a scoped single-use grant via LiveView `request_terminal_grant`
+ *   on mount (and on explicit `terminal:resnapshot` events targeting this block).
+ * - Connects to `/ws/terminal` (`rexweb.terminal.v1`), authenticates in the
+ *   first JSON frame, stages `0x01` `GHOSTSNP` v1 chunks, hydrates via
+ *   `/wasm/ghostty-vt-small.wasm` with `onData` suppressed, and streams live
+ *   `0x02` VT frames with end-to-end backpressure via `term.write(bytes, cb)`.
+ * - Supports clipboard paste via `{"type":"paste","text":...}` (`Terminals.paste/3`)
+ *   without double-wrapping bracketed paste.
+ */
+
+import { Terminal, FitAddon } from "ghostty-web";
+import { loadGhosttyWeb } from "./ghostty_web_loader.js";
+import { BufferSearch } from "./buffer_search.js";
+import { decodeGhosttySnapshotToVT } from "./ghostty_snapshot.js";
+import {
+  FRAME_OUTPUT,
+  FRAME_SNAPSHOT,
+  MAX_SNAPSHOT_BYTES,
+  MAX_OUTPUT_BYTES,
+  concatUint8Arrays,
+  decodeBinaryFrame,
+  parseControlMessage,
+  parseSequence,
+} from "./protocol.js";
+
+const RESIZE_DEBOUNCE_MS = 150;
+const MAX_WS_BUFFERED_BYTES = 6 * 256 * 1024 + 128;
+const MAX_PENDING_INPUTS = 64;
+const MAX_QUEUED_EVENTS = 4096;
+const MAX_RETRIES = 6;
+const ATTACH_TIMEOUT_MS = 15_000;
+const HEARTBEAT_INTERVAL_MS = 20_000;
+const HEARTBEAT_TIMEOUT_MS = 10_000;
+const encoder = new TextEncoder();
+const BLOCKED_CLOSE_CODES = new Set([4001, 4002, 4004, 4005, 1008]);
+const BLOCKED_ERRORS = new Set(["protocol_error", "snapshot_too_large", "target_unavailable"]);
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+
+const ANSI_COLOR_KEYS = [
+  "black",
+  "red",
+  "green",
+  "yellow",
+  "blue",
+  "magenta",
+  "cyan",
+  "white",
+  "brightBlack",
+  "brightRed",
+  "brightGreen",
+  "brightYellow",
+  "brightBlue",
+  "brightMagenta",
+  "brightCyan",
+  "brightWhite",
+];
+
+// Ghostty default 16-color palette (Tomorrow Night) as fallback lookup for diagnostics
+const GHOSTTY_DEFAULT_PALETTE = [
+  0x1d1f21, 0xcc6666, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xc5c8c6,
+  0x666666, 0xd54e53, 0xb9ca4a, 0xe7c547, 0x7aa6da, 0xc397d8, 0x70c0b1, 0xeaeaea,
+];
+
+function parseHexColor(hex) {
+  if (typeof hex !== "string" || !HEX_COLOR.test(hex)) return null;
+  return parseInt(hex.slice(1), 16);
+}
+
+const TERMINAL_THEMES = {
+  dark: {
+    background: "#09090b",
+    foreground: "#e4e4e7",
+    cursor: "#10b981",
+    selectionBackground: "#27272a",
+  },
+  light: {
+    background: "#fafafa",
+    foreground: "#18181b",
+    cursor: "#059669",
+    selectionBackground: "#d4d4d8",
+  },
+  "high-contrast": {
+    background: "#000000",
+    foreground: "#ffffff",
+    cursor: "#facc15",
+    selectionBackground: "#1d4ed8",
+  },
+  nordic: {
+    background: "#0f172a",
+    foreground: "#e2e8f0",
+    cursor: "#38bdf8",
+    selectionBackground: "#334155",
+  },
+};
+
+function readPrefs() {
+  try {
+    const rawTheme = localStorage.getItem("rexweb:theme") || "dark";
+    let themeObj = TERMINAL_THEMES[rawTheme] || TERMINAL_THEMES.dark;
+    if (rawTheme === "custom") {
+      const custom = JSON.parse(localStorage.getItem("rexweb:custom_theme") || "null");
+      if (custom && typeof custom.background === "string" && typeof custom.foreground === "string") {
+        themeObj = custom;
+      }
+    }
+    const rawSize = parseInt(localStorage.getItem("rexweb:font_size") || "14", 10);
+    const fontSize = Number.isFinite(rawSize) ? Math.max(11, Math.min(22, rawSize)) : 14;
+    const fontFamily = localStorage.getItem("rexweb:font_family") || "monospace";
+    const cursorStyle = localStorage.getItem("rexweb:cursor_style") || "block";
+    const cursorBlink = localStorage.getItem("rexweb:cursor_blink") !== "false";
+    return { theme: rawTheme, themeObj, fontSize, fontFamily, cursorStyle, cursorBlink };
+  } catch {
+    return {
+      theme: "dark",
+      themeObj: TERMINAL_THEMES.dark,
+      fontSize: 14,
+      fontFamily: "monospace",
+      cursorStyle: "block",
+      cursorBlink: true,
+    };
+  }
+}
+
+export const TerminalHook = {
+  mounted() {
+    this.hostId = this.el.dataset.hostId || "local";
+    this.sessionId = this.el.dataset.sessionId;
+    this.blockId = this.el.dataset.blockId;
+    this.term = null;
+    this.fitAddon = null;
+    this.searchAddon = null;
+    this.phase = "connecting";
+    this.attempt = null;
+    this.retryCount = 0;
+    this.retryTimer = null;
+    this.liveViewOnline = true;
+    this.resizeTimer = null;
+    this.resizeObserver = null;
+    this.statusText = "Idle";
+    this.inputNotice = "";
+    this.copyMode = false;
+
+    this.readyPromise = this.initTerminal()
+      .then(() => {
+        if (this.phase !== "disposed") this.restart();
+      })
+      .catch((err) => {
+        this.endAttachment("blocked", `Renderer failed: ${err?.message || "wasm error"}`);
+      });
+
+    this.handleEvent("terminal:resnapshot", (payload) => {
+      if (!payload.block_id || payload.block_id === this.blockId) {
+        this.restart();
+      }
+    });
+
+    this.handleEvent("terminal:focus", (payload) => {
+      if (payload.block_id === this.blockId && this.term) {
+        this.term.focus();
+      }
+    });
+
+    this.handleEvent("terminal:takeover", (payload) => {
+      if (payload.block_id === this.blockId) {
+        this.restart(true);
+      }
+    });
+
+    this.handleEvent("terminal:search", (payload) => {
+      if (payload.block_id !== this.blockId || !this.searchAddon) return;
+      if (payload.action === "clear") {
+        this.searchAddon.clearDecorations();
+      } else if (payload.action === "prev") {
+        this.searchAddon.findPrevious(payload.query || "");
+      } else {
+        this.searchAddon.findNext(payload.query || "");
+      }
+    });
+
+    this.handleEvent("terminal:copy_mode", (payload) => {
+      if (payload.block_id !== this.blockId || !this.term) return;
+      this.setCopyMode(!this.copyMode);
+    });
+
+    this.onCopyKeyDown = (e) => {
+      if (!this.copyMode || !this.term) return;
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (e.key === "Escape" || e.key === "q") {
+        this.setCopyMode(false);
+      } else if (e.key === "k" || e.key === "ArrowUp") {
+        this.term.scrollLines(-1);
+      } else if (e.key === "j" || e.key === "ArrowDown") {
+        this.term.scrollLines(1);
+      } else if (e.key === "PageUp") {
+        this.term.scrollPages(-1);
+      } else if (e.key === "PageDown") {
+        this.term.scrollPages(1);
+      } else if (e.key === "g") {
+        this.term.scrollToTop();
+      } else if (e.key === "G") {
+        this.term.scrollToBottom();
+      } else if (e.key === "a") {
+        this.term.selectAll();
+      } else if (e.key === "y") {
+        const text = this.term.getSelection();
+        if (text && navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(text).then(
+            () => this.setInputNotice("Copied selection (Web Copy Mode)"),
+            () => this.setInputNotice("Clipboard write unavailable")
+          );
+        }
+        this.setCopyMode(false);
+      }
+    };
+    window.addEventListener("keydown", this.onCopyKeyDown, true);
+
+    this.onPrefsChanged = () => this.applyPrefs();
+    window.addEventListener("rexweb:prefs-changed", this.onPrefsChanged);
+  },
+
+  setCopyMode(enabled) {
+    this.copyMode = Boolean(enabled);
+    if (this.copyMode) {
+      this.el.dataset.copyMode = "true";
+      this.setInputNotice("Web Copy Mode (j/k scroll, a select all, y copy, Esc exit)");
+      if (this.term) this.term.focus();
+    } else {
+      delete this.el.dataset.copyMode;
+      this.setInputNotice("");
+      if (this.term) {
+        this.term.clearSelection();
+        this.term.scrollToBottom();
+        this.term.focus();
+      }
+    }
+  },
+
+  destroyed() {
+    if (this.onCopyKeyDown) {
+      window.removeEventListener("keydown", this.onCopyKeyDown, true);
+    }
+    if (this.onPrefsChanged) {
+      window.removeEventListener("rexweb:prefs-changed", this.onPrefsChanged);
+    }
+    this.phase = "disposed";
+    this.cancelRetry();
+    this.closeAttempt();
+    if (this.resizeObserver) this.resizeObserver.disconnect();
+    if (this.term) {
+      this.term.dispose();
+      this.term = null;
+    }
+    delete window.__rexwebTerminals?.[this.blockId];
+    if (window.__rexwebTerminal === this.diagnostics) delete window.__rexwebTerminal;
+  },
+
+  disconnected() {
+    this.liveViewOnline = false;
+    this.cancelRetry();
+    if (["blocked", "closed", "disposed"].includes(this.phase)) return;
+    this.closeAttempt();
+    this.phase = "recovering";
+    this.setStatus("Workspace connection interrupted");
+  },
+
+  reconnected() {
+    this.liveViewOnline = true;
+    if (this.phase === "recovering" && !this.attempt) this.scheduleRetry("Workspace reconnected");
+  },
+
+  async initTerminal() {
+    const ghostty = await loadGhosttyWeb();
+    if (this.phase === "disposed") return;
+
+    const prefs = readPrefs();
+    const term = new Terminal({
+      ghostty,
+      cursorBlink: prefs.cursorBlink,
+      cursorStyle: prefs.cursorStyle,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+      fontSize: prefs.fontSize,
+      scrollback: Number(this.el.dataset.scrollbackLines ?? 5000),
+      theme: prefs.themeObj,
+    });
+
+    const fitAddon = new FitAddon();
+    const searchAddon = new BufferSearch(term);
+    term.loadAddon(fitAddon);
+    this.suppressTerminalQueryReplies(term);
+    term.open(this.el);
+
+    this.term = term;
+    this.fitAddon = fitAddon;
+    this.searchAddon = searchAddon;
+
+    const mouseCoords = (e) => {
+      const canvas = this.el.querySelector("canvas");
+      if (!canvas) return null;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const col = Math.max(
+        1,
+        Math.min(this.term.cols, Math.floor(((e.clientX - rect.left) / rect.width) * this.term.cols) + 1)
+      );
+      const row = Math.max(
+        1,
+        Math.min(this.term.rows, Math.floor(((e.clientY - rect.top) / rect.height) * this.term.rows) + 1)
+      );
+      return { col, row };
+    };
+
+    const sgrMods = (e) => (e.shiftKey ? 4 : 0) + (e.altKey ? 8 : 0) + (e.ctrlKey ? 16 : 0);
+
+    const sendSgrMouse = (e, suffix, baseCode = null) => {
+      if (this.phase !== "live" || this.copyMode || !this.term?.hasMouseTracking?.()) return false;
+      const coords = mouseCoords(e);
+      if (!coords) return false;
+      const btn = baseCode !== null ? baseCode : e.button === 1 ? 1 : e.button === 2 ? 2 : 0;
+      const cb = btn + sgrMods(e);
+      this.submitInput("input", "data", `\x1b[<${cb};${coords.col};${coords.row}${suffix}`, 64 * 1024);
+      return true;
+    };
+
+    let mouseDownBtn = null;
+    let lastDragCell = null;
+
+    this.el.addEventListener("mousedown", (e) => {
+      if (this.term) this.term.focus();
+      window.__rexwebSendActiveInput = (data) => {
+        if (this.phase === "live" && !this.copyMode) {
+          this.submitInput("input", "data", data, 64 * 1024);
+        }
+      };
+      this.pushEvent("focus_block", { block_id: this.blockId });
+      mouseDownBtn = e.button === 1 ? 1 : e.button === 2 ? 2 : 0;
+      lastDragCell = null;
+      sendSgrMouse(e, "M", mouseDownBtn);
+    });
+
+    this.el.addEventListener("mousemove", (e) => {
+      if (mouseDownBtn === null || e.buttons === 0) return;
+      if (this.phase !== "live" || this.copyMode || !this.term?.hasMouseTracking?.()) return;
+      const coords = mouseCoords(e);
+      if (!coords) return;
+      const key = `${coords.col},${coords.row}`;
+      if (key === lastDragCell) return;
+      lastDragCell = key;
+      sendSgrMouse(e, "M", mouseDownBtn + 32);
+    });
+
+    this.el.addEventListener("mouseup", (e) => {
+      const btn = mouseDownBtn;
+      mouseDownBtn = null;
+      lastDragCell = null;
+      sendSgrMouse(e, "m", btn);
+    });
+
+    this.el.addEventListener(
+      "wheel",
+      (e) => {
+        if (this.phase !== "live" || this.copyMode || !this.term?.hasMouseTracking?.()) return;
+        if (e.deltaY === 0) return;
+        const code = e.deltaY < 0 ? 64 : 65;
+        if (sendSgrMouse(e, "M", code)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      },
+      { passive: false }
+    );
+
+    // Single-finger vertical touch swipe scrolling for mobile browsers
+    let touchLastY = null;
+    let touchAccumY = 0;
+    const LINE_HEIGHT_PX = 20;
+
+    this.el.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length === 1) {
+          touchLastY = e.touches[0].clientY;
+          touchAccumY = 0;
+        } else {
+          touchLastY = null;
+        }
+      },
+      { passive: true }
+    );
+
+    this.el.addEventListener(
+      "touchmove",
+      (e) => {
+        if (e.touches.length !== 1 || touchLastY === null || !this.term) return;
+        const currentY = e.touches[0].clientY;
+        const deltaY = touchLastY - currentY;
+        touchLastY = currentY;
+        touchAccumY += deltaY;
+
+        const lines = Math.trunc(touchAccumY / LINE_HEIGHT_PX);
+        if (lines === 0) return;
+        touchAccumY -= lines * LINE_HEIGHT_PX;
+
+        if (this.phase === "live" && !this.copyMode && this.term.hasMouseTracking?.()) {
+          const touch = e.touches[0];
+          const code = lines > 0 ? 65 : 64;
+          const steps = Math.min(5, Math.abs(lines));
+          for (let i = 0; i < steps; i++) {
+            sendSgrMouse(
+              { clientX: touch.clientX, clientY: touch.clientY, shiftKey: false, altKey: false, ctrlKey: false },
+              "M",
+              code
+            );
+          }
+        } else if (typeof this.term.scrollLines === "function") {
+          this.term.scrollLines(lines);
+        }
+        e.preventDefault();
+      },
+      { passive: false }
+    );
+
+    this.el.addEventListener(
+      "touchend",
+      () => {
+        touchLastY = null;
+        touchAccumY = 0;
+      },
+      { passive: true }
+    );
+
+    window.__rexwebSendActiveInput = (data) => {
+      if (this.phase === "live" && !this.copyMode) {
+        this.submitInput("input", "data", data, 64 * 1024);
+      }
+    };
+
+    const viewportStartRow = () => {
+      const buf = term.buffer.active;
+      const scrollbackLen = Math.max(0, buf.length - term.rows);
+      const offset = typeof term.getViewportY === "function" ? Math.round(term.getViewportY()) : 0;
+      return Math.max(0, scrollbackLen - offset);
+    };
+
+    const readLineText = (buf, rowIndex) => {
+      const line = buf.getLine(rowIndex);
+      if (!line) return "";
+      const scrollbackLen = buf.type === "alternate" ? 0 : Math.max(0, buf.length - term.rows);
+      const wasmTerm = term.wasmTerm;
+      let out = "";
+      const len = line.length ?? term.cols;
+      for (let col = 0; col < len; col++) {
+        const cell = line.getCell(col);
+        if (!cell) {
+          out += " ";
+        } else {
+          const graphemeLen = cell.cell?.grapheme_len ?? 0;
+          if (graphemeLen > 0 && wasmTerm) {
+            const gStr =
+              rowIndex < scrollbackLen
+                ? wasmTerm.getScrollbackGraphemeString?.(rowIndex, col)
+                : wasmTerm.getGraphemeString?.(rowIndex - scrollbackLen, col);
+            out += gStr || cell.getChars() || " ";
+          } else {
+            const chars = cell.getChars();
+            if (chars) out += chars;
+            else if (cell.getWidth() !== 0) out += " ";
+          }
+        }
+      }
+      return out.trimEnd();
+    };
+
+    // Expose read-only diagnostic handle for Playwright verification
+    const handle = {
+      getDimensions: () => ({ cols: term.cols, rows: term.rows }),
+      getBufferText: () => {
+        const buf = term.buffer.active;
+        const lines = [];
+        for (let i = 0; i < buf.length; i++) {
+          lines.push(readLineText(buf, i));
+        }
+        return lines.join("\n");
+      },
+      getViewportText: () => {
+        const buf = term.buffer.active;
+        const lines = [];
+        const start = viewportStartRow();
+        for (let i = start; i < start + term.rows; i++) {
+          lines.push(readLineText(buf, i));
+        }
+        return lines.join("\n");
+      },
+      isAlternateBuffer: () => term.buffer.active.type === "alternate",
+      getCursor: () => ({ x: term.buffer.active.cursorX, y: term.buffer.active.cursorY }),
+      getStatus: () => this.statusText,
+      getInputNotice: () => this.inputNotice,
+      getSelection: () => term.getSelection() || searchAddon.getSelectedText(),
+      getForeground: (row, column) => {
+        const buf = term.buffer.active;
+        const cell = buf.getLine(viewportStartRow() + row)?.getCell(column);
+        if (!cell) return null;
+        const rgb = cell.getFgColor();
+        const theme = term.options?.theme || {};
+        for (let i = 0; i < ANSI_COLOR_KEYS.length; i++) {
+          const themeRgb = parseHexColor(theme[ANSI_COLOR_KEYS[i]]);
+          if (themeRgb !== null && themeRgb === rgb) return i;
+          if (GHOSTTY_DEFAULT_PALETTE[i] === rgb) return i;
+        }
+        return rgb;
+      },
+    };
+
+    window.__rexwebTerminals = window.__rexwebTerminals || {};
+    window.__rexwebTerminals[this.blockId] = handle;
+    window.__rexwebTerminal = handle;
+    this.diagnostics = handle;
+
+    // Intercept explicit paste events to route through Rex `paste/3`
+    this.el.addEventListener(
+      "paste",
+      (e) => {
+        const text = e.clipboardData?.getData("text/plain");
+        if (!text) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.submitInput("paste", "text", text, 256 * 1024);
+      },
+      true
+    );
+
+    term.onData((data) => {
+      if (this.phase !== "live" || this.copyMode) return;
+      this.submitInput("input", "data", data, 64 * 1024);
+    });
+
+    if (typeof term.onBinary === "function") {
+      term.onBinary(() => this.setInputNotice("Binary terminal input is unsupported"));
+    }
+
+    this.resizeObserver = new ResizeObserver(() => {
+      this.scheduleResize();
+    });
+    this.resizeObserver.observe(this.el);
+  },
+
+  /**
+   * Rex's server-side libghostty-vt emulator is the authoritative PTY handler
+   * for terminal queries (DA1/DA2/DA3, DSR/CPR, DECRQM, XTVERSION, OSC 4/10/11/12/52).
+   * Drain ghostty-web's WASM response buffer without firing `onData` so Rex
+   * remains the single authoritative responder and no duplicate replies occur.
+   */
+  suppressTerminalQueryReplies(term) {
+    term.processTerminalResponses = () => {
+      if (term.wasmTerm && typeof term.wasmTerm.readResponse === "function") {
+        term.wasmTerm.readResponse();
+      }
+    };
+  },
+
+  restart(takeover = false) {
+    this.cancelRetry();
+    this.closeAttempt();
+    this.retryCount = 0;
+    this.requestGrant(takeover);
+  },
+
+  requestGrant(takeover) {
+    if (!this.liveViewOnline || this.phase === "disposed") return;
+    this.phase = "connecting";
+    const attempt = {
+      ws: null,
+      receivedReady: false,
+      nextSeq: 1n,
+      snapshotChunks: [],
+      snapshotBytes: 0,
+      queue: [],
+      queuedBytes: 0,
+      rendering: false,
+      writable: false,
+      inputQueue: [],
+      inputBytes: 0,
+      inputInFlight: null,
+      lastSentSize: null,
+      theme: null,
+    };
+    this.attempt = attempt;
+    this.setStatus("Requesting grant…");
+    attempt.deadline = setTimeout(() => {
+      if (this.attempt === attempt) this.scheduleRetry("Terminal attachment timed out");
+    }, ATTACH_TIMEOUT_MS);
+
+    this.pushEvent(
+      "request_terminal_grant",
+      { host_id: this.hostId, session_id: this.sessionId, block_id: this.blockId, takeover },
+      (reply) => {
+        if (this.attempt !== attempt) return;
+        if (reply?.grant && reply.generation) this.attach(attempt, reply);
+        else if (reply?.error === "workspace_recovering") this.scheduleRetry("Workspace recovering");
+        else this.endAttachment("blocked", `Auth failed: ${reply?.error || "unavailable"}`);
+      }
+    );
+  },
+
+  attach(attempt, { grant, generation }) {
+    const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${scheme}//${window.location.host}/ws/terminal`, "rexweb.terminal.v1");
+    ws.binaryType = "arraybuffer";
+    attempt.ws = ws;
+    attempt.generation = generation;
+    this.setStatus("Connecting…");
+    ws.addEventListener("open", () => {
+      if (this.attempt !== attempt) return;
+      ws.send(JSON.stringify({ type: "auth", grant }));
+    });
+    ws.addEventListener("message", ({ data }) => {
+      if (this.attempt !== attempt) return;
+      if (typeof data === "string") this.handleControlFrame(attempt, data);
+      else this.handleBinaryFrame(attempt, data);
+    });
+    ws.addEventListener("close", ({ code, reason }) => {
+      if (this.attempt !== attempt) return;
+      const message = `Disconnected (${code}${reason ? `: ${reason}` : ""})`;
+      if (attempt.exited) this.endAttachment("closed", this.statusText);
+      else if (BLOCKED_CLOSE_CODES.has(code)) this.endAttachment("blocked", message);
+      else this.scheduleRetry(message);
+    });
+  },
+
+  closeAttempt() {
+    clearTimeout(this.resizeTimer);
+    const attempt = this.attempt;
+    this.attempt = null;
+    if (attempt) {
+      clearTimeout(attempt.deadline);
+      clearTimeout(attempt.pongDeadline);
+      clearInterval(attempt.heartbeat);
+      if (attempt.inputInFlight) this.setInputNotice("Input outcome unknown after disconnect");
+      else if (attempt.inputQueue.length) this.setInputNotice("Queued input discarded after disconnect");
+      attempt.ws?.close(1000, "client_switch");
+    }
+    this.updatePermissionBadge();
+  },
+
+  endAttachment(phase, message) {
+    this.cancelRetry();
+    this.closeAttempt();
+    this.phase = phase;
+    this.setStatus(message);
+  },
+
+  cancelRetry() {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+  },
+
+  scheduleRetry(reason) {
+    this.closeAttempt();
+    this.cancelRetry();
+    if (this.retryCount >= MAX_RETRIES) {
+      this.endAttachment("closed", `${reason}. Use Resnapshot terminal to retry.`);
+      return;
+    }
+    this.phase = "recovering";
+    this.setStatus(`${reason}. Reconnecting…`);
+    if (!this.liveViewOnline) return;
+    const delay = Math.min(5_000, 250 * 2 ** this.retryCount);
+    this.retryCount++;
+    this.retryTimer = setTimeout(() => this.requestGrant(false), delay * (0.8 + Math.random() * 0.4));
+  },
+
+  handleBinaryFrame(attempt, buffer) {
+    let frame;
+    try {
+      frame = decodeBinaryFrame(buffer);
+    } catch (error) {
+      this.endAttachment("blocked", `Protocol error: ${error.message}`);
+      return;
+    }
+
+    if (!attempt.receivedReady || frame.seq !== attempt.nextSeq) {
+      this.endAttachment("blocked", "Protocol error: unexpected terminal frame sequence");
+      return;
+    }
+    attempt.nextSeq++;
+
+    if (frame.frameType === FRAME_SNAPSHOT && this.phase === "connecting") {
+      attempt.snapshotBytes += frame.payload.byteLength;
+      if (attempt.snapshotBytes > MAX_SNAPSHOT_BYTES) {
+        this.endAttachment("blocked", "Snapshot exceeded 8 MiB limit");
+        return;
+      }
+      attempt.snapshotChunks.push(frame.payload);
+    } else if (frame.frameType === FRAME_OUTPUT && ["hydrating", "live"].includes(this.phase)) {
+      this.enqueue(attempt, frame);
+    } else {
+      this.endAttachment("blocked", "Protocol error: unexpected terminal frame");
+    }
+  },
+
+  handleControlFrame(attempt, raw) {
+    const msg = parseControlMessage(raw);
+    if (!msg) {
+      this.endAttachment("blocked", "Protocol error: invalid control message");
+      return;
+    }
+    switch (msg.type) {
+      case "ready":
+        if (attempt.receivedReady || msg.generation !== attempt.generation ||
+            msg.protocol !== "rexweb.terminal.v1" || typeof msg.writable !== "boolean") {
+          this.endAttachment("blocked", "Protocol error: invalid terminal readiness");
+          return;
+        }
+        attempt.receivedReady = true;
+        attempt.writable = msg.writable;
+        this.setStatus("Receiving snapshot…");
+        break;
+
+      case "snapshot_end": {
+        const seq = parseSequence(msg.seq);
+        if (!attempt.receivedReady || this.phase !== "connecting" || seq === null ||
+            seq !== attempt.nextSeq - 1n || msg.total_bytes !== attempt.snapshotBytes) {
+          this.endAttachment("blocked", "Protocol error: invalid snapshot boundary");
+          return;
+        }
+        this.phase = "hydrating";
+        this.setStatus("Hydrating…");
+        this.finishSnapshot(attempt, seq);
+        break;
+      }
+
+      case "resize":
+      case "theme":
+        if (["hydrating", "live"].includes(this.phase)) this.enqueue(attempt, msg);
+        break;
+
+      case "permission":
+        attempt.writable = msg.writable === true;
+        if (!attempt.writable && attempt.inputQueue.length) {
+          attempt.inputQueue = [];
+          attempt.inputBytes = attempt.inputInFlight?.bytes ?? 0;
+          this.setInputNotice("Queued input discarded after writer lease changed");
+        }
+        this.updatePermissionBadge();
+        break;
+
+      case "input_result":
+        if (!attempt.inputInFlight) break;
+        attempt.inputBytes -= attempt.inputInFlight.bytes;
+        attempt.inputInFlight = null;
+        if (msg.ok === true) {
+          this.sendNextInput(attempt);
+        } else {
+          attempt.inputQueue = [];
+          attempt.inputBytes = 0;
+          const message = msg.error === "outcome_unknown" ? "Input outcome unknown"
+            : `Input rejected: ${msg.error}`;
+          this.setInputNotice(message);
+        }
+        break;
+
+      case "pong":
+        this.retryCount = 0;
+        clearTimeout(attempt.pongDeadline);
+        attempt.pongDeadline = null;
+        break;
+
+      case "child_exited":
+        if (["hydrating", "live"].includes(this.phase)) this.enqueue(attempt, msg);
+        break;
+
+      case "gap":
+        this.scheduleRetry("Terminal output interrupted");
+        break;
+
+      case "closed":
+        this.endAttachment("closed", "Terminal stream closed");
+        break;
+
+      case "error":
+        if (msg.code === "resize_failed") {
+          if (msg.message !== "read_only") this.setInputNotice(`Resize rejected: ${msg.message}`);
+        } else if (BLOCKED_ERRORS.has(msg.code)) {
+          this.endAttachment("blocked", msg.message);
+        } else {
+          this.scheduleRetry(msg.message || "Terminal stream error");
+        }
+        break;
+    }
+  },
+
+  async finishSnapshot(attempt, seq) {
+    try {
+      const bytes = concatUint8Arrays(attempt.snapshotChunks, attempt.snapshotBytes);
+      attempt.snapshotChunks = [];
+      const decoded = await decodeGhosttySnapshotToVT(bytes);
+      if (this.attempt !== attempt) return;
+
+      // Fence previous render frame before resetting terminal state.
+      requestAnimationFrame(() => {
+        if (this.attempt !== attempt || !this.term) return;
+        this.term.reset();
+        this.applyPrefs();
+        this.applyResize(decoded);
+        // Clear any recycled WASM buffer cells before writing the fresh snapshot
+        this.writeTerminal("\x1b[2J\x1b[3J\x1b[H");
+        this.writeTerminal(decoded.vtBytes, () => {
+          if (this.attempt !== attempt) return;
+          clearTimeout(attempt.deadline);
+          this.phase = "live";
+          this.sendAck(attempt, seq);
+          this.updateHistoryBadge();
+          this.setStatus("Connected");
+          this.drainOutput(attempt);
+          this.updatePermissionBadge();
+          this.scheduleResize();
+          this.startHeartbeat(attempt);
+          if (this.el.dataset.focused === "true") this.term.focus();
+        });
+      });
+    } catch (error) {
+      if (this.attempt === attempt) {
+        this.endAttachment("blocked", `Snapshot decode failed: ${error.message}`);
+      }
+    }
+  },
+
+  enqueue(attempt, event) {
+    attempt.queuedBytes += event.payload?.byteLength ?? 0;
+    if (attempt.queuedBytes > MAX_OUTPUT_BYTES || attempt.queue.length >= MAX_QUEUED_EVENTS) {
+      this.scheduleRetry("Terminal renderer buffer exceeded its limit");
+      return;
+    }
+    attempt.queue.push(event);
+    if (this.phase === "live") this.drainOutput(attempt);
+  },
+
+  drainOutput(attempt) {
+    if (attempt.rendering) return;
+    while (attempt.queue.length > 0) {
+      const event = attempt.queue.shift();
+      if (event.type === "resize") this.applyResize(event);
+      else if (event.type === "theme") {
+        attempt.theme = event;
+        this.applyPrefs();
+      } else if (event.type === "child_exited") {
+        attempt.exited = true;
+        attempt.writable = false;
+        this.setStatus(`Exited (${event.exit_code})`);
+        this.updatePermissionBadge();
+      } else {
+        attempt.rendering = true;
+        this.writeTerminal(event.payload, () => {
+          if (this.attempt !== attempt) return;
+          attempt.queuedBytes -= event.payload.byteLength;
+          attempt.rendering = false;
+          this.sendAck(attempt, event.seq);
+          this.updateHistoryBadge();
+          this.drainOutput(attempt);
+        });
+        return;
+      }
+    }
+  },
+
+  writeTerminal(data, callback) {
+    if (!this.term) return;
+    const len = typeof data === "string" ? data.length : data?.byteLength ?? 0;
+    if (len === 0) {
+      if (callback) requestAnimationFrame(callback);
+      return;
+    }
+    this.term.write(data, callback);
+  },
+
+  sendAck(attempt, seq) {
+    if (attempt.ws.readyState === WebSocket.OPEN) {
+      attempt.ws.send(JSON.stringify({ type: "ack", seq: seq.toString() }));
+    }
+  },
+
+  startHeartbeat(attempt) {
+    attempt.heartbeat = setInterval(() => {
+      if (attempt.ws.readyState !== WebSocket.OPEN || attempt.pongDeadline) return;
+      attempt.ws.send(JSON.stringify({ type: "ping" }));
+      attempt.pongDeadline = setTimeout(() => {
+        if (this.attempt === attempt && !attempt.exited) this.scheduleRetry("Terminal heartbeat timed out");
+      }, HEARTBEAT_TIMEOUT_MS);
+    }, HEARTBEAT_INTERVAL_MS);
+  },
+
+  submitInput(type, key, value, limit) {
+    const attempt = this.attempt;
+    if (this.phase !== "live" || attempt?.ws?.readyState !== WebSocket.OPEN || !attempt.writable) {
+      this.setInputNotice("Terminal input unavailable");
+      return;
+    }
+    if (value.length > limit) {
+      this.setInputNotice("Terminal input exceeded its size limit");
+      return;
+    }
+    const bytes = encoder.encode(value).byteLength;
+    if (bytes > limit) {
+      this.setInputNotice("Terminal input exceeded its size limit");
+      return;
+    }
+    if (attempt.inputBytes + bytes > 256 * 1024) {
+      this.setInputNotice("Terminal input queue is full");
+      return;
+    }
+    const last = attempt.inputQueue.at(-1);
+    if (type === "input" && last?.type === "input" && last.bytes + bytes <= limit) {
+      last.value += value;
+      last.bytes += bytes;
+    } else {
+      if (attempt.inputQueue.length >= MAX_PENDING_INPUTS) {
+        this.setInputNotice("Terminal input queue is full");
+        return;
+      }
+      attempt.inputQueue.push({ type, key, value, bytes });
+    }
+    attempt.inputBytes += bytes;
+    this.sendNextInput(attempt);
+  },
+
+  sendNextInput(attempt) {
+    if (attempt.inputInFlight || !attempt.inputQueue.length ||
+        !attempt.writable || attempt.ws.readyState !== WebSocket.OPEN) return;
+
+    const entry = attempt.inputQueue.shift();
+    const message = JSON.stringify({ type: entry.type, [entry.key]: entry.value });
+    if (attempt.ws.bufferedAmount + encoder.encode(message).byteLength > MAX_WS_BUFFERED_BYTES) {
+      attempt.inputQueue = [];
+      attempt.inputBytes = 0;
+      this.setInputNotice("Terminal input queue is full");
+      return;
+    }
+    attempt.ws.send(message);
+    attempt.inputInFlight = entry;
+  },
+
+  setInputNotice(text) {
+    this.inputNotice = text;
+    const notice = document.querySelector(`[data-pane-notice="${this.blockId}"]`);
+    if (notice) {
+      notice.textContent = text;
+      notice.title = text;
+    }
+  },
+
+  applyPrefs() {
+    if (!this.term) return;
+    const prefs = readPrefs();
+    this.term.options.fontSize = prefs.fontSize;
+    this.term.options.fontFamily = prefs.fontFamily;
+    this.term.options.cursorStyle = prefs.cursorStyle;
+    this.term.options.cursorBlink = prefs.cursorBlink;
+    const { foreground, background, cursor } = this.attempt?.theme || {};
+    const theme = { ...prefs.themeObj };
+    for (const [key, color] of Object.entries({ foreground, background, cursor })) {
+      if (typeof color === "string" && HEX_COLOR.test(color)) theme[key] = color;
+    }
+    this.term.options.theme = theme;
+    this.scheduleResize();
+  },
+
+  applyResize({ cols, rows, owner, cell_width_px, cell_height_px }) {
+    if (!Number.isInteger(cols) || cols < 1 || cols > 1000 ||
+        !Number.isInteger(rows) || rows < 1 || rows > 1000) return;
+    if (this.term.cols !== cols || this.term.rows !== rows) this.term.resize(cols, rows);
+    this.setSize(cols, rows);
+    const badge = document.querySelector(`[data-pane-size="${this.blockId}"]`);
+    if (badge) {
+      const ownerText = typeof owner === "string" ? `Rex size owner: ${owner}` : "Rex terminal size";
+      const pixels = Number.isInteger(cell_width_px) && cell_width_px > 0 &&
+        Number.isInteger(cell_height_px) && cell_height_px > 0
+        ? ` (${cell_width_px}×${cell_height_px} px per cell)` : "";
+      badge.title = ownerText + pixels;
+    }
+  },
+
+  scheduleResize() {
+    clearTimeout(this.resizeTimer);
+    const attempt = this.attempt;
+    if (this.phase !== "live" || !attempt?.writable) return;
+    this.resizeTimer = setTimeout(() => {
+      if (this.attempt === attempt) this.sendFitResize(attempt);
+    }, RESIZE_DEBOUNCE_MS);
+  },
+
+  sendFitResize(attempt) {
+    if (!attempt.writable || attempt.ws.readyState !== WebSocket.OPEN) return;
+    const dims = this.fitAddon.proposeDimensions();
+    if (!dims?.cols || !dims.rows) return;
+    const cols = Math.max(20, Math.min(300, dims.cols));
+    const rows = Math.max(5, Math.min(120, dims.rows));
+    if (attempt.lastSentSize?.cols === cols && attempt.lastSentSize.rows === rows) return;
+    attempt.lastSentSize = { cols, rows };
+    if (cols === this.term.cols && rows === this.term.rows) return;
+    attempt.ws.send(JSON.stringify({ type: "resize", cols, rows }));
+  },
+
+  setStatus(text) {
+    this.statusText = text;
+    const badge = document.querySelector(`[data-pane-status="${this.blockId}"]`);
+    if (badge) badge.textContent = text;
+  },
+
+  setSize(cols, rows) {
+    const badge = document.querySelector(`[data-pane-size="${this.blockId}"]`);
+    if (badge) badge.textContent = `${cols}×${rows}`;
+  },
+
+  updateHistoryBadge() {
+    const badge = document.querySelector(`[data-pane-history="${this.blockId}"]`);
+    if (badge && this.term) {
+      const limit = this.term.options.scrollback;
+      const scrollbackLines = Math.max(0, this.term.buffer.normal.length - this.term.rows);
+      badge.hidden = limit === 0 || scrollbackLines < limit;
+    }
+  },
+
+  updatePermissionBadge() {
+    const badge = document.querySelector(`[data-pane-ro="${this.blockId}"]`);
+    if (badge) {
+      badge.hidden = this.phase !== "live" || this.attempt?.exited || this.attempt?.writable !== false;
+    }
+  },
+};

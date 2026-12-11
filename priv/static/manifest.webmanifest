@@ -1,0 +1,17 @@
+{
+  "name": "RexWeb",
+  "short_name": "RexWeb",
+  "description": "Self-hosted browser client for Rex terminal workspaces",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "icons": [
+    {
+      "src": "/images/logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

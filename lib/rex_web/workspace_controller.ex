@@ -1,0 +1,1005 @@
+defmodule RexWeb.WorkspaceController do
+  @moduledoc """
+  Per-LiveView control-plane GenServer owning a dedicated `RexEx` control
+  client, session event subscription, watermark tracking, and authoritative
+  workspace mutations.
+
+  Design invariants:
+  - Subscribes to `RexEx.Events.subscribe_session/3` atomically with the
+    initial `session.view` snapshot and watermark (`event_seq`).
+  - Treats the Rex server as the single source of truth; reconciles mutations
+    and external events via authoritative snapshots, and resyncs on gaps.
+  - Monitors the owning LiveView process and cleans up subscriptions and the
+    dedicated `RexEx` client on exit without ever destroying borrowed sessions.
+  """
+
+  use GenServer
+
+  alias RexWeb.{Config, HostRegistry, Layout}
+
+  defstruct [
+    :backend,
+    :owner_pid,
+    :owner_mon,
+    :host_id,
+    :client,
+    :client_mon,
+    :reconnect_timer,
+    :server_version,
+    :sessions,
+    :selected_session_id,
+    :selection_notice,
+    :view,
+    :event_ref,
+    :event_seq,
+    host_generation: 0,
+    reconnect_attempt: 0,
+    program_statuses: %{},
+    connection_status: :connecting,
+    connection_error: nil,
+    stale?: false
+  ]
+
+  def start_link(opts) do
+    GenServer.start_link(__MODULE__, opts)
+  end
+
+  def refresh(ctrl), do: GenServer.call(ctrl, :refresh, 10_000)
+
+  def select_host(ctrl, host_id, selected_session_id \\ nil),
+    do: GenServer.call(ctrl, {:select_host, host_id, selected_session_id}, 10_000)
+
+  def select_session(ctrl, session_id),
+    do: GenServer.call(ctrl, {:select_session, session_id}, 10_000)
+
+  def create_session(ctrl, label \\ nil),
+    do: GenServer.call(ctrl, {:create_session, label}, 10_000)
+
+  def rename_session(ctrl, session_id, label),
+    do: GenServer.call(ctrl, {:rename_session, session_id, label}, 10_000)
+
+  def destroy_session(ctrl, session_id),
+    do: GenServer.call(ctrl, {:destroy_session, session_id}, 10_000)
+
+  def create_window(ctrl, label \\ nil), do: GenServer.call(ctrl, {:create_window, label}, 10_000)
+  def focus_window(ctrl, window_id), do: GenServer.call(ctrl, {:focus_window, window_id}, 10_000)
+
+  def rename_window(ctrl, window_id, label),
+    do: GenServer.call(ctrl, {:rename_window, window_id, label}, 10_000)
+
+  def close_window(ctrl, window_id), do: GenServer.call(ctrl, {:close_window, window_id}, 10_000)
+
+  def move_window(ctrl, window_id, before_window_id),
+    do: GenServer.call(ctrl, {:move_window, window_id, before_window_id}, 10_000)
+
+  def transfer_window(ctrl, window_id, destination_session_id),
+    do: GenServer.call(ctrl, {:transfer_window, window_id, destination_session_id}, 10_000)
+
+  def split_block(ctrl, block_id, direction),
+    do: GenServer.call(ctrl, {:split_block, block_id, direction}, 10_000)
+
+  def focus_block(ctrl, block_id), do: GenServer.call(ctrl, {:focus_block, block_id}, 10_000)
+
+  def rename_block(ctrl, block_id, label),
+    do: GenServer.call(ctrl, {:rename_block, block_id, label}, 10_000)
+
+  def swap_blocks(ctrl, first_block_id, other_block_id),
+    do: GenServer.call(ctrl, {:swap_blocks, first_block_id, other_block_id}, 10_000)
+
+  def move_block(ctrl, block_id, anchor_block_id, opts \\ []),
+    do: GenServer.call(ctrl, {:move_block, block_id, anchor_block_id, opts}, 10_000)
+
+  def float_block(ctrl, block_id, bounds \\ {0.15, 0.12, 0.65, 0.65}),
+    do: GenServer.call(ctrl, {:float_block, block_id, bounds}, 10_000)
+
+  def set_layer_state(ctrl, layer_id, mode),
+    do: GenServer.call(ctrl, {:set_layer_state, layer_id, mode}, 10_000)
+
+  def raise_layer(ctrl, layer_id),
+    do: GenServer.call(ctrl, {:raise_layer, layer_id}, 10_000)
+
+  def lower_layer(ctrl, layer_id),
+    do: GenServer.call(ctrl, {:lower_layer, layer_id}, 10_000)
+
+  def close_layer(ctrl, layer_id),
+    do: GenServer.call(ctrl, {:close_layer, layer_id}, 10_000)
+
+  def zoom_block(ctrl, block_id, zoom \\ :toggle),
+    do: GenServer.call(ctrl, {:zoom_block, block_id, zoom}, 10_000)
+
+  def close_block(ctrl, block_id), do: GenServer.call(ctrl, {:close_block, block_id}, 10_000)
+
+  def resize_split(ctrl, first_block_id, second_block_id, direction, ratio) do
+    GenServer.call(
+      ctrl,
+      {:resize_split, first_block_id, second_block_id, direction, ratio},
+      10_000
+    )
+  end
+
+  def undo_close(ctrl), do: GenServer.call(ctrl, :undo_close, 10_000)
+
+  def terminal_ports(ctrl, block_id) when is_binary(block_id),
+    do: GenServer.call(ctrl, {:terminal_ports, block_id}, 5_000)
+
+  def reply_client_event(ctrl, call_id, opts, fence \\ [])
+      when is_binary(call_id) and is_list(opts) and is_list(fence),
+      do: GenServer.call(ctrl, {:reply_client_event, call_id, opts, fence}, 5_000)
+
+  @impl true
+  def init(opts) do
+    Process.flag(:trap_exit, true)
+    owner_pid = Keyword.fetch!(opts, :owner_pid)
+    owner_mon = Process.monitor(owner_pid)
+
+    state = %__MODULE__{
+      backend: Keyword.get(opts, :backend, Config.rex_backend()),
+      owner_pid: owner_pid,
+      owner_mon: owner_mon,
+      host_id: Keyword.get(opts, :host_id, "local"),
+      selected_session_id: Keyword.get(opts, :selected_session_id),
+      sessions: []
+    }
+
+    {:ok, state, {:continue, :connect}}
+  end
+
+  @impl true
+  def handle_continue(:connect, state) do
+    state = connect_and_retry(state)
+    notify_owner(state)
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_call(:refresh, _from, state) do
+    state =
+      case ensure_client(state) do
+        {:ok, _client} ->
+          state |> refresh_sessions() |> maybe_refresh_selected_view()
+
+        {:error, _} ->
+          state |> disconnect_client() |> Map.put(:reconnect_attempt, 0) |> connect_and_retry()
+      end
+
+    notify_owner(state)
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:select_host, host_id, selected_session_id}, _from, state)
+      when is_binary(host_id) do
+    next_gen = state.host_generation + 1
+
+    state =
+      state
+      |> disconnect_client()
+      |> Map.merge(%{
+        host_id: host_id,
+        host_generation: next_gen,
+        selected_session_id: selected_session_id,
+        selection_notice: nil,
+        sessions: [],
+        view: nil,
+        program_statuses: %{},
+        reconnect_attempt: 0,
+        connection_status: :connecting,
+        connection_error: nil,
+        stale?: false
+      })
+      |> connect_and_retry()
+
+    notify_owner(state)
+    {:reply, {:ok, next_gen}, state}
+  end
+
+  def handle_call({:select_session, session_id}, _from, state) when is_binary(session_id) do
+    if match?({:ok, _}, ensure_client(state)) and
+         Enum.any?(state.sessions, &(&1.id == session_id)) do
+      state = subscribe_and_load_session(%{state | selection_notice: nil}, session_id)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:reply, {:error, "session_unavailable"}, state}
+    end
+  end
+
+  def handle_call({:create_session, label}, _from, state) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, created} <- state.backend.create_session(client, label: label) do
+      new_id = Map.fetch!(created, "session_id")
+
+      state =
+        state
+        |> refresh_sessions()
+        |> subscribe_and_load_session(new_id)
+
+      notify_owner(state)
+      {:reply, {:ok, new_id}, state}
+    else
+      {:error, reason} ->
+        {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:rename_session, session_id, label}, _from, state) do
+    with {:ok, client} <- ensure_client(state),
+         :ok <- state.backend.rename_session(client, session_id, label) do
+      state =
+        state
+        |> refresh_sessions()
+        |> maybe_refresh_selected_view()
+
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:destroy_session, session_id}, _from, state) do
+    with {:ok, client} <- ensure_client(state),
+         :ok <- state.backend.destroy_session(client, session_id) do
+      state =
+        if state.selected_session_id == session_id do
+          state
+          |> unsubscribe_current()
+          |> Map.merge(%{
+            selected_session_id: nil,
+            view: nil,
+            selection_notice: nil
+          })
+        else
+          state
+        end
+        |> refresh_sessions()
+        |> auto_select_first_session()
+
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:create_window, label}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, _win} <- state.backend.create_window(client, sid, label: label, focus: true) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:focus_window, window_id}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(window_id) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, _} <- state.backend.focus_window(client, sid, window_id) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:rename_window, window_id, label}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(window_id) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, _} <- state.backend.rename_window(client, sid, window_id, label) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:close_window, window_id}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(window_id) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, _} <- state.backend.close_window(client, sid, window_id) do
+      state =
+        state
+        |> refresh_sessions()
+        |> maybe_refresh_selected_view()
+
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:split_block, block_id, direction}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and direction in [:horizontal, :vertical] do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, target} <- state.backend.bind_target(client, sid, block_id),
+         {:ok, _res} <- state.backend.split_block(client, target, direction, focus: true) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:focus_block, block_id}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(block_id) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, target} <- state.backend.bind_target(client, sid, block_id),
+         {:ok, _} <- state.backend.focus_block(client, target) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:close_block, block_id}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(block_id) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, target} <- state.backend.bind_target(client, sid, block_id),
+         {:ok, _} <- state.backend.close_block(client, target) do
+      state =
+        state
+        |> refresh_sessions()
+        |> maybe_refresh_selected_view()
+
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call(
+        {:resize_split, first_id, second_id, direction, ratio},
+        _from,
+        %{selected_session_id: sid} = state
+      )
+      when is_binary(sid) and direction in [:horizontal, :vertical] and is_float(ratio) do
+    clamped = ratio |> max(0.1) |> min(0.9)
+
+    with {:ok, client} <- ensure_client(state),
+         {:ok, first} <- state.backend.bind_target(client, sid, first_id),
+         {:ok, second} <- state.backend.bind_target(client, sid, second_id),
+         {:ok, _} <- state.backend.resize_split(client, first, second, direction, clamped) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:zoom_block, block_id, zoom}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(block_id) and (is_boolean(zoom) or zoom == :toggle) do
+    zoom = resolve_zoom(state.view, block_id, zoom)
+
+    with {:ok, client} <- ensure_client(state),
+         {:ok, target} <- state.backend.bind_target(client, sid, block_id),
+         {:ok, _} <- state.backend.zoom_block(client, target, zoom) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call(
+        {:move_window, window_id, before_id},
+        _from,
+        %{selected_session_id: sid} = state
+      )
+      when is_binary(sid) and is_binary(window_id) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, _} <- state.backend.move_window(client, sid, window_id, before_id) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call(
+        {:transfer_window, window_id, dest_sid},
+        _from,
+        %{selected_session_id: sid} = state
+      )
+      when is_binary(sid) and is_binary(window_id) and is_binary(dest_sid) and sid != dest_sid do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, _} <- state.backend.transfer_window(client, sid, window_id, dest_sid, focus: true) do
+      state =
+        state
+        |> refresh_sessions()
+        |> subscribe_and_load_session(dest_sid)
+
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:rename_block, block_id, label}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(block_id) and is_binary(label) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, target} <- state.backend.bind_target(client, sid, block_id),
+         {:ok, _} <- state.backend.rename_block(client, target, label) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:swap_blocks, first_id, other_id}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(first_id) and is_binary(other_id) and first_id != other_id do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, first} <- state.backend.bind_target(client, sid, first_id),
+         {:ok, other} <- state.backend.bind_target(client, sid, other_id),
+         {:ok, _} <- state.backend.swap_blocks(client, first, other) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call(
+        {:move_block, block_id, anchor_id, opts},
+        _from,
+        %{selected_session_id: sid} = state
+      )
+      when is_binary(sid) and is_binary(block_id) and is_binary(anchor_id) and
+             block_id != anchor_id do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, target} <- state.backend.bind_target(client, sid, block_id),
+         {:ok, anchor} <- state.backend.bind_target(client, sid, anchor_id),
+         {:ok, _} <- state.backend.move_block(client, target, anchor, opts) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:float_block, block_id, bounds}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(block_id) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, target} <- state.backend.bind_target(client, sid, block_id),
+         {:ok, _} <- state.backend.float_block(client, target, bounds) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:set_layer_state, layer_id, mode}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(layer_id) and mode in [:normal, :minimized] do
+    opts = if mode == :normal, do: [focus: true], else: []
+
+    with {:ok, client} <- ensure_client(state),
+         {:ok, _} <- state.backend.set_layer_state(client, sid, layer_id, mode, opts) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:raise_layer, layer_id}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(layer_id) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, _} <- state.backend.raise_layer(client, sid, layer_id, nil) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:lower_layer, layer_id}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(layer_id) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, _} <- state.backend.lower_layer(client, sid, layer_id, nil) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:close_layer, layer_id}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(layer_id) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, _} <- state.backend.close_layer(client, sid, layer_id) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call(:undo_close, _from, state) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, reopened} <- state.backend.undo_close(client) do
+      state = refresh_sessions(state)
+
+      state =
+        case Map.get(reopened, "session_id") do
+          sid when is_binary(sid) and sid != "" ->
+            subscribe_and_load_session(state, sid)
+
+          _ ->
+            maybe_refresh_selected_view(state)
+        end
+
+      notify_owner(state)
+      {:reply, {:ok, reopened}, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:terminal_ports, block_id}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(block_id) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, target} <- state.backend.bind_target(client, sid, block_id),
+         {:ok, %{"ports" => ports} = raw} when is_list(ports) <-
+           state.backend.terminal_ports(client, target) do
+      procs =
+        Map.get(raw, "processes", [])
+        |> Enum.reduce(%{}, fn p, acc ->
+          case p do
+            %{"pid" => pid, "name" => name} -> Map.put(acc, pid, name)
+            _ -> acc
+          end
+        end)
+
+      normalized =
+        ports
+        |> Enum.flat_map(fn entry ->
+          port = Map.get(entry, "port")
+          addr = Map.get(entry, "address") || Map.get(entry, "host") || "127.0.0.1"
+          pid = Map.get(entry, "pid")
+
+          if is_integer(port) and port in 1..65_535 do
+            [%{port: port, address: addr, process: Map.get(procs, pid)}]
+          else
+            []
+          end
+        end)
+        |> Enum.uniq_by(& &1.port)
+        |> Enum.sort_by(& &1.port)
+
+      {:reply, {:ok, normalized}, state}
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+      _ -> {:reply, {:ok, []}, state}
+    end
+  end
+
+  def handle_call({:reply_client_event, call_id, opts, fence}, _from, state) do
+    expected_host = Keyword.get(fence, :host_id, state.host_id)
+    expected_gen = Keyword.get(fence, :host_generation, state.host_generation)
+    expected_client = Keyword.get(fence, :client, state.client)
+
+    cond do
+      state.host_id != expected_host or state.host_generation != expected_gen or
+          state.client != expected_client ->
+        {:reply, {:error, "stale_host_context"}, state}
+
+      true ->
+        with {:ok, client} <- ensure_client(state),
+             :ok <- state.backend.reply_client_event(client, call_id, opts) do
+          {:reply, :ok, state}
+        else
+          {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+        end
+    end
+  end
+
+  def handle_call(_other, _from, state) do
+    {:reply, {:error, "no_active_session"}, state}
+  end
+
+  # --- Upstream Rex Events ---
+
+  @impl true
+  def handle_info({:rex_ex, ref, {:event, event}}, %{event_ref: ref} = state) do
+    if state.client, do: _ = state.backend.ack_event(state.client, ref, 1)
+
+    seq = Map.get(event, :seq) || Map.get(event, "seq")
+
+    if is_integer(seq) and is_integer(state.event_seq) and seq <= state.event_seq do
+      {:noreply, state}
+    else
+      state =
+        %{state | event_seq: seq || state.event_seq, stale?: false}
+        |> apply_program_status_event(event)
+        |> refresh_sessions()
+        |> maybe_refresh_selected_view()
+
+      if state.stale? do
+        recover_workspace(state)
+      else
+        maybe_forward_client_action(state, event)
+        notify_owner(state)
+        {:noreply, state}
+      end
+    end
+  end
+
+  def handle_info({:rex_ex, ref, {tag, _}}, %{event_ref: ref} = state)
+      when tag in [:gap, :error, :closed] and is_reference(ref),
+      do: recover_workspace(state)
+
+  def handle_info({:rex_ex, ref, :closed}, %{event_ref: ref} = state)
+      when is_reference(ref),
+      do: recover_workspace(state)
+
+  def handle_info({:DOWN, mon, :process, _pid, _reason}, %{client_mon: mon} = state),
+    do: recover_workspace(state)
+
+  def handle_info({:timeout, timer, :reconnect}, %{reconnect_timer: timer} = state) do
+    state = connect_and_retry(%{state | reconnect_timer: nil})
+    notify_owner(state)
+    {:noreply, state}
+  end
+
+  def handle_info({:DOWN, mon, :process, _pid, _reason}, %{owner_mon: mon} = state) do
+    {:stop, :normal, state}
+  end
+
+  def handle_info(_other, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state) do
+    _ = disconnect_client(state)
+    :ok
+  end
+
+  # --- Internal Helpers ---
+
+  defp recover_workspace(state) do
+    state =
+      state
+      |> disconnect_client()
+      |> Map.merge(%{
+        connection_status: :disconnected,
+        connection_error: "Reconnecting to Rex",
+        stale?: true
+      })
+      |> schedule_reconnect()
+
+    notify_owner(state)
+    {:noreply, state}
+  end
+
+  defp connect_and_retry(%{client: client} = state) when is_pid(client), do: discover(state)
+
+  defp connect_and_retry(state) do
+    with {:ok, client_opts} <- HostRegistry.client_opts(state.host_id),
+         {:ok, client} <- state.backend.start_client(client_opts) do
+      state = %{state | client: client, client_mon: Process.monitor(client)}
+      discover(state)
+    else
+      {:error, reason} ->
+        connection_failed(state, reason)
+    end
+  end
+
+  defp discover(%{client: client, backend: backend} = state) do
+    with :ok <- backend.await_ready(client, timeout: 5_000),
+         {:ok, version} <- backend.server_version(client) do
+      state =
+        %{
+          state
+          | server_version: version,
+            connection_status: :connected,
+            connection_error: nil,
+            stale?: false
+        }
+        |> refresh_sessions()
+
+      if state.connection_error do
+        connection_failed(state, :session_list_unavailable)
+      else
+        select_after_reconnect(state)
+      end
+    else
+      {:error, reason} -> connection_failed(state, reason)
+    end
+  end
+
+  defp select_after_reconnect(
+         %{selected_session_id: id, sessions: [], reconnect_attempt: attempt} = state
+       )
+       when is_binary(id) and attempt < 6 do
+    # A restarted server may accept connections before the first workspace exists.
+    state
+    |> Map.merge(%{
+      view: nil,
+      program_statuses: %{},
+      selection_notice: "Previously selected Rex session is unavailable"
+    })
+    |> schedule_reconnect()
+  end
+
+  defp select_after_reconnect(state) do
+    previous_id = state.selected_session_id
+    previous_exists? = Enum.any?(state.sessions, &(&1.id == previous_id))
+
+    state =
+      if previous_exists? do
+        subscribe_and_load_session(%{state | selection_notice: nil}, previous_id)
+      else
+        %{state | selected_session_id: nil, view: nil, program_statuses: %{}}
+        |> auto_select_first_session()
+      end
+
+    cond do
+      state.connection_error ->
+        connection_failed(%{state | selected_session_id: previous_id}, :session_view_unavailable)
+
+      previous_id && not previous_exists? ->
+        %{
+          state
+          | reconnect_attempt: 0,
+            selection_notice: "Previously selected Rex session is unavailable"
+        }
+
+      true ->
+        %{state | reconnect_attempt: 0}
+    end
+  end
+
+  defp connection_failed(state, reason) do
+    state
+    |> disconnect_client()
+    |> Map.merge(%{
+      connection_status: :disconnected,
+      connection_error: "Rex unavailable: #{format_reason(reason)}",
+      stale?: true
+    })
+    |> schedule_reconnect()
+  end
+
+  defp schedule_reconnect(%{reconnect_attempt: attempt} = state) when attempt < 6 do
+    delay = min(5_000, 250 * Integer.pow(2, attempt))
+    timer = :erlang.start_timer(delay + :rand.uniform(150), self(), :reconnect)
+    %{state | reconnect_timer: timer, reconnect_attempt: attempt + 1}
+  end
+
+  defp schedule_reconnect(state), do: state
+
+  defp disconnect_client(state) do
+    if state.reconnect_timer, do: Process.cancel_timer(state.reconnect_timer)
+    state = unsubscribe_current(state)
+    if state.client_mon, do: Process.demonitor(state.client_mon, [:flush])
+    if is_pid(state.client), do: state.backend.stop_client(state.client)
+    %{state | client: nil, client_mon: nil, reconnect_timer: nil}
+  end
+
+  defp refresh_sessions(%{client: client} = state) when is_pid(client) do
+    case state.backend.list_sessions(client) do
+      {:ok, raw_sessions} ->
+        sessions =
+          Enum.map(raw_sessions, fn s ->
+            sid = Map.get(s, "session_id") || Map.get(s, :id)
+            label = Map.get(s, "label")
+            %{id: sid, label: if(is_binary(label) and label != "", do: label, else: sid)}
+          end)
+
+        %{state | sessions: sessions, connection_error: nil}
+
+      {:error, reason} ->
+        %{state | connection_error: "Failed to list sessions: #{format_reason(reason)}"}
+    end
+  end
+
+  defp refresh_sessions(state), do: state
+
+  defp auto_select_first_session(%{selected_session_id: nil, sessions: [first | _]} = state) do
+    subscribe_and_load_session(state, first.id)
+  end
+
+  defp auto_select_first_session(state), do: state
+
+  defp subscribe_and_load_session(%{client: client} = state, session_id) when is_pid(client) do
+    state = unsubscribe_current(state)
+
+    case state.backend.subscribe_session(client, session_id, []) do
+      {:ok, ref, %{view: raw_view} = meta} ->
+        view = Layout.project_view(raw_view)
+
+        %{
+          state
+          | selected_session_id: session_id,
+            event_ref: ref,
+            event_seq: Map.get(meta, :event_seq, 0),
+            view: view,
+            program_statuses: fetch_program_statuses(state.backend, client, session_id, view),
+            stale?: false,
+            connection_error: nil
+        }
+
+      {:error, reason} ->
+        %{
+          state
+          | selected_session_id: nil,
+            view: nil,
+            connection_error: "Failed to open session: #{format_reason(reason)}"
+        }
+    end
+  end
+
+  defp subscribe_and_load_session(state, _session_id), do: state
+
+  defp maybe_refresh_selected_view(%{client: client, selected_session_id: sid} = state)
+       when is_pid(client) and is_binary(sid) do
+    case state.backend.session_view(client, sid) do
+      {:ok, raw_view} ->
+        case Layout.project_view(raw_view) do
+          %{revision: rev} = view ->
+            if state.view && state.view.revision > rev do
+              state
+            else
+              %{state | view: view, stale?: false}
+            end
+
+          nil ->
+            %{state | stale?: true}
+        end
+
+      {:error, %{kind: :session_not_found}} ->
+        state
+        |> unsubscribe_current()
+        |> Map.merge(%{
+          selected_session_id: nil,
+          view: nil,
+          selection_notice: "Previously selected Rex session is unavailable"
+        })
+        |> auto_select_first_session()
+
+      {:error, _reason} ->
+        %{state | stale?: true}
+    end
+  end
+
+  defp maybe_refresh_selected_view(state), do: state
+
+  defp unsubscribe_current(%{client: client, event_ref: ref} = state)
+       when is_pid(client) and is_reference(ref) do
+    try do
+      state.backend.unsubscribe_events(client, ref)
+    catch
+      _, _ -> :ok
+    end
+
+    %{state | event_ref: nil}
+  end
+
+  defp unsubscribe_current(state), do: %{state | event_ref: nil}
+
+  defp ensure_client(%{client: client, connection_status: :connected, stale?: false})
+       when is_pid(client) do
+    if Process.alive?(client), do: {:ok, client}, else: {:error, :not_connected}
+  end
+
+  defp ensure_client(_), do: {:error, :not_connected}
+
+  defp notify_owner(state) do
+    send(
+      state.owner_pid,
+      {:workspace_state,
+       %{
+         host_id: state.host_id,
+         host_generation: state.host_generation,
+         connection_status: state.connection_status,
+         connection_error: state.connection_error,
+         server_version: state.server_version,
+         sessions: state.sessions,
+         selected_session_id: state.selected_session_id,
+         selection_notice: state.selection_notice,
+         view: state.view,
+         program_statuses: summarize_program_statuses(state.program_statuses),
+         stale?: state.stale?
+       }}
+    )
+  end
+
+  defp fetch_program_statuses(backend, client, session_id, %{windows: windows}) do
+    windows
+    |> Enum.flat_map(& &1.terminal_ids)
+    |> Enum.uniq()
+    |> Enum.reduce(%{}, fn block_id, acc ->
+      with {:ok, target} <- backend.bind_target(client, session_id, block_id),
+           {:ok, records} when is_map(records) <- backend.program_status(client, target) do
+        Map.put(acc, block_id, records)
+      else
+        _ -> acc
+      end
+    end)
+  end
+
+  defp fetch_program_statuses(_, _, _, _), do: %{}
+
+  defp apply_program_status_event(state, event) do
+    block_id = Map.get(event, :block_id) || get_in(Map.get(event, :data, %{}), ["block_id"])
+
+    if is_binary(block_id) and match?(%RexEx.Event{}, event) do
+      current = Map.get(state.program_statuses, block_id, %{})
+      updated = RexEx.ProgramStatus.apply_event(current, event)
+      %{state | program_statuses: Map.put(state.program_statuses, block_id, updated)}
+    else
+      state
+    end
+  end
+
+  defp summarize_program_statuses(statuses) do
+    Map.new(statuses, fn {block_id, records} ->
+      root = Map.get(records, "") || records |> Map.values() |> List.first()
+
+      summary =
+        case root do
+          %{state: s} when is_binary(s) -> %{state: s, label: Map.get(root, :summary)}
+          %{"state" => s} when is_binary(s) -> %{state: s, label: Map.get(root, "summary")}
+          _ -> nil
+        end
+
+      {block_id, summary}
+    end)
+    |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+    |> Map.new()
+  end
+
+  defp resolve_zoom(%{windows: windows}, block_id, :toggle) do
+    not Enum.any?(windows, &(&1.tiled_zoomed_block_id == block_id))
+  end
+
+  defp resolve_zoom(nil, _block_id, :toggle), do: true
+  defp resolve_zoom(_view, _block_id, zoom), do: zoom
+
+  defp format_reason(%{outcome: :outcome_unknown}), do: :outcome_unknown
+  defp format_reason(:outcome_unknown), do: :outcome_unknown
+  defp format_reason(%{kind: kind}), do: to_string(kind)
+  defp format_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp format_reason(reason) when is_binary(reason), do: reason
+  defp format_reason(reason), do: inspect(reason)
+
+  defp maybe_forward_client_action(state, event) do
+    kind = Map.get(event, :kind) || Map.get(event, :type) || Map.get(event, "type")
+    data = Map.get(event, :data) || Map.get(event, "data") || %{}
+
+    if kind in [:client_perform_requested, "client_perform_requested"] and is_map(data) do
+      send(
+        state.owner_pid,
+        {:upstream_client_action,
+         %{
+           host_id: state.host_id,
+           host_generation: state.host_generation,
+           client: state.client,
+           session_id: state.selected_session_id,
+           data: data
+         }}
+      )
+    end
+  end
+end
