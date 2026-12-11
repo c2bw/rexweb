@@ -53,7 +53,7 @@ jobs:
         run: |
           # These fresh runners need only Ubuntu packages for Playwright.
           for source in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
-            if [[ -f "$source" ]] && rg -q 'https?://packages\.microsoft\.com/' "$source"; then
+            if [[ -f "$source" ]] && grep -Eq 'https?://packages\.microsoft\.com/' "$source"; then
               sudo mv "$source" "$source.disabled"
             fi
           done

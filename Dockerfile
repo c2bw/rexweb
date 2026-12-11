@@ -49,12 +49,6 @@ RUN node -e 'import("./scripts/ghostty-wasm.mjs").then((m) => m.verifyWasm())' &
 
 FROM ${RUNTIME_IMAGE} AS runtime
 
-ARG REXWEB_VERSION=0.1.0
-ARG REXWEB_REVISION
-LABEL org.opencontainers.image.source="https://github.com/c2bw/rexweb" \
-      org.opencontainers.image.version="${REXWEB_VERSION}" \
-      org.opencontainers.image.revision="${REXWEB_REVISION}"
-
 ENV LANG=C.UTF-8 \
     PHX_SERVER=true \
     PORT=4000 \
@@ -85,6 +79,12 @@ RUN apt-get update -y && \
 WORKDIR /app
 
 COPY --from=builder --chown=10001:10001 /build/_build/prod/rel/rex_web ./
+
+ARG REXWEB_VERSION=0.1.0
+ARG REXWEB_REVISION
+LABEL org.opencontainers.image.source="https://github.com/c2bw/rexweb" \
+      org.opencontainers.image.version="${REXWEB_VERSION}" \
+      org.opencontainers.image.revision="${REXWEB_REVISION}"
 
 USER 10001:10001
 
