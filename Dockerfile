@@ -1,6 +1,6 @@
-ARG ELIXIR_IMAGE=mirror.gcr.io/hexpm/elixir:1.20.2-erlang-29.0.4-debian-trixie-20260713-slim
-ARG NODE_IMAGE=mirror.gcr.io/library/node:22-trixie-slim
-ARG RUNTIME_IMAGE=mirror.gcr.io/library/debian:trixie-20260713-slim
+ARG ELIXIR_IMAGE=hexpm/elixir:1.20.2-erlang-29.0.4-debian-trixie-20260713-slim
+ARG NODE_IMAGE=node:22-trixie-slim
+ARG RUNTIME_IMAGE=debian:trixie-20260713-slim
 
 FROM ${NODE_IMAGE} AS node-toolchain
 
