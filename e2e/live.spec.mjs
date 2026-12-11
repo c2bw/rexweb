@@ -219,10 +219,12 @@ test("keeps live Rex size ownership with the writer until the viewer takes over"
 
   const viewer = await context.newPage();
   const wire = observeWire(viewer, "M7_TAKEOVER");
+  const sessionId = await host(page).getAttribute("data-session-id");
   await viewer.setViewportSize({ width: 900, height: 630 });
+  // Start directly in the writer's session so the wire counts describe this lease.
+  await viewer.addInitScript((id) => sessionStorage.setItem("rexweb:workspace_session", id), sessionId);
   await viewer.goto("/");
-  await viewer.getByTestId("mobile-nav-btn").click();
-  await selectFixture(viewer, "lease");
+  await expect(host(viewer)).toHaveAttribute("data-session-id", sessionId);
   await connected(viewer);
   await expect(viewer.getByRole("button", { name: "Take over" })).toBeVisible();
   expect(wire.writable).toBe(false);
