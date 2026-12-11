@@ -1,20 +1,14 @@
 name: Release Container (GHCR)
 
 on:
-  push:
-    tags:
-      - "v*"
-  workflow_dispatch:
+  workflow_call:
 
-permissions:
-  contents: read
-  packages: write
-  attestations: write
-  id-token: write
+concurrency:
+  group: ghcr-main
 
 jobs:
   build:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
@@ -39,14 +33,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Check release version
+      - name: Read application version
         id: repo
         shell: bash
         run: |
           set -euo pipefail
-          version=${GITHUB_REF_NAME#v}
+          version=$(sed -nE 's/^[[:space:]]*version: "([^"]+)",$/\1/p' mix.exs)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          grep -Fq "version: \"$version\"" mix.exs
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "name=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
@@ -90,67 +83,61 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
+      - name: Check whether this run is still at the tip of main
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          echo "sha=$tip" >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@v4
+        if: steps.tip.outputs.sha == github.sha
         with:
           path: /tmp/digests
           pattern: digests-*
           merge-multiple: true
 
       - name: Log in to GHCR
+        if: steps.tip.outputs.sha == github.sha
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Compute image tags
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,prefix=sha-
-            type=raw,value=latest,enable={{is_default_branch}}
-
-      - name: Create and push multi-arch manifest list
+      - name: Create and push multi-arch manifest
+        if: steps.tip.outputs.sha == github.sha
         working-directory: /tmp/digests
         shell: bash
-        env:
-          TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          version="${GITHUB_REF_NAME#v}"
-          args=()
-          while IFS= read -r tag; do
-            args+=(-t "$tag")
-          done <<< "$TAGS"
           refs=()
           for digest in *; do
             refs+=("$image@sha256:$digest")
           done
           test "${#refs[@]}" = 2
-          docker buildx imagetools create "${args[@]}" "${refs[@]}"
-          docker buildx imagetools inspect "$image:$version" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker buildx imagetools create -t "$image:main" -t "$image:sha-$GITHUB_SHA" "${refs[@]}"
+          docker buildx imagetools inspect "$image:sha-$GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker buildx imagetools inspect --raw "$image:sha-$GITHUB_SHA" |
+            jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]'
 
-      - name: Verify anonymous pulls and OCI labels
+      - name: Check anonymous package access
+        if: steps.tip.outputs.sha == github.sha
         shell: bash
         run: |
           set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:sha-$GITHUB_SHA"
           export DOCKER_CONFIG
           DOCKER_CONFIG=$(mktemp -d)
           trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          # A new GHCR package is private until a package admin changes its visibility.
           for platform in linux/amd64 linux/arm64; do
-            for delay in 1 4 10; do
-              if docker pull --platform "$platform" "$image"; then break; fi
-              sleep "$delay"
-            done
-            docker image inspect --platform "$platform" "$image" --format '{{json .Config.Labels}}' |
-              jq -e --arg version "${GITHUB_REF_NAME#v}" --arg sha "$GITHUB_SHA" '
-                .["org.opencontainers.image.version"] == $version and
-                .["org.opencontainers.image.revision"] == $sha
-              '
+            if ! docker pull --platform "$platform" "$image"; then
+              echo "::warning::Anonymous GHCR pull failed for $platform. Check package visibility."
+              echo "Anonymous GHCR pull failed for $platform. Check package visibility." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           done
+          echo "Anonymous GHCR pulls verified for linux/amd64 and linux/arm64." >> "$GITHUB_STEP_SUMMARY"

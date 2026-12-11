@@ -27,12 +27,15 @@ Use a Linux host with rootful Docker Engine, Docker Compose v2 or newer, Bash, G
 
 ```bash
 mkdir rexweb && cd rexweb
-curl -fLO https://raw.githubusercontent.com/c2bw/rexweb/v0.1.0/setup.sh
-curl -fL https://raw.githubusercontent.com/c2bw/rexweb/v0.1.0/deploy/docker-compose.remote.yml -o compose.yml
+curl -fLO https://raw.githubusercontent.com/c2bw/rexweb/main/setup.sh
+curl -fL https://raw.githubusercontent.com/c2bw/rexweb/main/deploy/docker-compose.remote.yml -o compose.yml
+export REXWEB_IMAGE=ghcr.io/c2bw/rexweb:main
 docker compose pull
 bash setup.sh
 docker compose up -d
 ```
+
+The `:main` image follows successful builds of `main`. Keep the `REXWEB_IMAGE` setting in your Compose `.env` file if you run Compose from another shell. For a fixed build, use its `:sha-<full-commit-sha>` tag and download the setup and Compose files from that same commit.
 
 Open [RexWeb on loopback](http://127.0.0.1:4000/login) and sign in as `operator` with the password you entered during setup. In **Hosts & Activity**, add an SSH profile. Mount an SSH key first using the instructions below. Test the connection, compare the SSH host key fingerprint with a trusted source, and approve it. Test again, confirm the observed Rex host ID against the intended server, and pin the identity. Click **Connect**, choose **Select** on the host and open an existing session.
 
