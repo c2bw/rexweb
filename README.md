@@ -13,67 +13,30 @@ A fast, self-hosted browser client for [Rex](https://www.superlogical.com/rex/do
 - **Port forwards, downloads & activity:** One-click IPv4 loopback port forwards (`127.0.0.1` only) with auto-detected listening ports, staged Linux single-file downloads, and a non-blocking global Activity Center.
 - **Mobile-friendly & safe by default:** Keyboard-aware responsive layout, touch-swipe canvas scrolling, 40px modifier/Copy toolbar, PBKDF2-SHA256 operator login, strict Host/Origin/CSP checks, server-enforced destructive confirmations, and borrowed-session ownership (closing RexWeb never kills your Rex sessions).
 
+## Screenshots
+
+[Sign-in](docs/screenshots/login.png) · [SSH host settings](docs/screenshots/hosts.png)
+
+![RexWeb workspace with a live terminal connected to an isolated Rex server over SSH](docs/screenshots/workspace.png)
+
 ## Quick Start
 
 ### Option 1: Docker Compose (Recommended)
 
-Save [docker-compose.yml](docker-compose.yml) (or use [deploy/docker-compose.remote.yml](deploy/docker-compose.remote.yml) if connecting only to remote SSH/bridge hosts with no local Rex server):
-
-```yaml
-services:
-  rexweb:
-    image: ghcr.io/c2bw/rexweb:latest
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:4000:4000"
-    environment:
-      PHX_HOST: "127.0.0.1"
-      REXWEB_ALLOWED_ORIGINS: "http://127.0.0.1:4000"
-      REXWEB_ALLOWED_HOSTS: "127.0.0.1,localhost"
-      REXWEB_OPERATOR_USERNAME: "operator"
-      SECRET_KEY_BASE_FILE: "/run/secrets/secret_key_base"
-      REXWEB_OPERATOR_PASSWORD_HASH_FILE: "/run/secrets/operator_password_hash"
-      REXWEB_REX_SOCKET: "/run/rex/rex.sock"
-      REXWEB_DATA_DIR: "/var/lib/rexweb"
-    volumes:
-      - rexweb_data:/var/lib/rexweb
-      - ${XDG_RUNTIME_DIR:-/run/user/1000}/rex/rex.sock:/run/rex/rex.sock
-    secrets:
-      - secret_key_base
-      - operator_password_hash
-    read_only: true
-    tmpfs:
-      - /tmp:noexec,nosuid,size=64m
-      - /run/rexweb:mode=0700,uid=10001,gid=10001,size=16m
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-
-volumes:
-  rexweb_data:
-
-secrets:
-  secret_key_base:
-    file: ./secrets/secret_key_base
-  operator_password_hash:
-    file: ./secrets/operator_password_hash
-```
-
-Generate the two secret files and start RexWeb:
+Use a Linux host with rootful Docker Engine, Docker Compose v2 or newer, Bash, GNU coreutils, Python 3, and curl. Your Docker user needs permission to run containers. The remote-only setup does not require Rex on the Docker host.
 
 ```bash
-mkdir -p secrets && chmod 700 secrets
-openssl rand -hex 64 > secrets/secret_key_base
-docker compose run --rm --entrypoint /app/bin/rex_web rexweb \
-  eval 'IO.puts(RexWeb.Auth.hash_password("your-strong-password"))' \
-  > secrets/operator_password_hash
-chmod 600 secrets/*
-
+mkdir rexweb && cd rexweb
+curl -fLO https://raw.githubusercontent.com/c2bw/rexweb/v0.1.0/setup.sh
+curl -fL https://raw.githubusercontent.com/c2bw/rexweb/v0.1.0/deploy/docker-compose.remote.yml -o compose.yml
+docker compose pull
+bash setup.sh
 docker compose up -d
 ```
 
-See [docs/container-deployment.md](docs/container-deployment.md) for UID/GID socket mounts, declarative `hosts.json`, and private HTTPS setup (Caddy / Nginx / Tailscale Serve).
+Open [RexWeb on loopback](http://127.0.0.1:4000/login) and sign in as `operator` with the password you entered during setup. In **Hosts & Activity**, add an SSH profile. Mount an SSH key first using the instructions below. Test the connection, compare the SSH host key fingerprint with a trusted source, and approve it. Test again, confirm the observed Rex host ID against the intended server, and pin the identity. Click **Connect**, choose **Select** on the host and open an existing session.
+
+The [container deployment guide](docs/container-deployment.md) covers [mounting a dedicated SSH key](docs/container-deployment.md#remote-ssh-key), [using a local Rex socket](docs/container-deployment.md#local-rex-socket), declarative configuration, and private HTTPS.
 
 ### Option 2: Native Elixir / Phoenix
 
@@ -120,7 +83,7 @@ Intentionally gated or unavailable in `v0.1.0`:
 - **Native `https://` / Tailscale Rex transport:** Use local Unix sockets, `:bridge` endpoints, or managed `:ssh` tunnels instead.
 - **Fresh mid-TUI primary-screen history:** Reattaching fresh while Vim/htop is open restores the active alternate screen and cursor, but prior primary-screen scrollback after exiting is not yet exposed by the snapshot-to-VT adapter (keeping an existing attachment open preserves it). See [Terminal Fidelity Roadmap](docs/terminal-fidelity-roadmap.md).
 - **Multi-user / public-internet SaaS hosting:** Single-operator self-hosted use only.
-- **Platform matrix:** Automated verification covers Linux `amd64` and `arm64` containers and Chromium/Firefox/WebKit; physical iOS/Android/macOS Safari/Edge devices remain community test targets.
+- **Platform matrix:** The CI matrix targets Linux `amd64` and `arm64` containers and Chromium/Firefox/WebKit; physical iOS/Android/macOS Safari/Edge devices remain community test targets.
 
 ## Documentation
 

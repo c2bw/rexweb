@@ -1,8 +1,6 @@
-# syntax=docker/dockerfile:1.7
-
-ARG ELIXIR_IMAGE=elixir:1.18.4-otp-27-slim
-ARG NODE_IMAGE=node:22-bookworm-slim
-ARG RUNTIME_IMAGE=debian:bookworm-slim
+ARG ELIXIR_IMAGE=mirror.gcr.io/hexpm/elixir:1.20.2-erlang-29.0.4-debian-trixie-20260713-slim
+ARG NODE_IMAGE=mirror.gcr.io/library/node:22-trixie-slim
+ARG RUNTIME_IMAGE=mirror.gcr.io/library/debian:trixie-20260713-slim
 
 FROM ${NODE_IMAGE} AS node-toolchain
 
@@ -19,7 +17,7 @@ RUN apt-get update -y && \
       curl && \
     rm -rf /var/lib/apt/lists/*
 
-# Bring in Node.js 22 + npm from the official Bookworm image for asset & WASM verification
+# Bring in Node.js 22 + npm from the official Trixie image for asset & WASM verification
 COPY --from=node-toolchain /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-toolchain /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
@@ -51,6 +49,12 @@ RUN node -e 'import("./scripts/ghostty-wasm.mjs").then((m) => m.verifyWasm())' &
 
 FROM ${RUNTIME_IMAGE} AS runtime
 
+ARG REXWEB_VERSION=0.1.0
+ARG REXWEB_REVISION
+LABEL org.opencontainers.image.source="https://github.com/c2bw/rexweb" \
+      org.opencontainers.image.version="${REXWEB_VERSION}" \
+      org.opencontainers.image.revision="${REXWEB_REVISION}"
+
 ENV LANG=C.UTF-8 \
     PHX_SERVER=true \
     PORT=4000 \
@@ -73,6 +77,10 @@ RUN apt-get update -y && \
     mkdir -p /app /var/lib/rexweb /run/rexweb && \
     chown -R 10001:10001 /app /var/lib/rexweb /run/rexweb && \
     chmod 0700 /var/lib/rexweb /run/rexweb
+
+RUN apt-get update -y && \
+    apt-get install -y --no-install-recommends procps libsctp1 && \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 

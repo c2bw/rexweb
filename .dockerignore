@@ -14,3 +14,7 @@ doc
 erl_crash.dump
 secrets
 deploy/secrets
+
+/data/
+/deploy/data/
+.rexweb-secrets.*

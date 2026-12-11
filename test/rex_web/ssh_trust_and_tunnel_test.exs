@@ -83,4 +83,72 @@ defmodule RexWeb.SSHTrustAndTunnelTest do
     assert :ok == Trust.approve_host_key(key_b, kh_path)
     assert [key_b.entry_line] == Trust.lookup_known_keys("build.internal", 2222, kh_path)
   end
+
+  test "an obsolete SSH key or Rex identity cannot be approved after credentials change" do
+    registry =
+      start_supervised!({RexWeb.HostRegistry, name: :revision_test_registry, profiles: []})
+
+    dir = Path.join(System.tmp_dir!(), "rexweb-revision-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+    path = Path.join(dir, "known_hosts")
+
+    attrs = %{
+      id: "ssh",
+      name: "SSH",
+      kind: :ssh,
+      ssh_host: "localhost",
+      ssh_user: "operator",
+      identity_file: "/keys/a",
+      known_hosts_path: path
+    }
+
+    assert {:ok, profile} = RexWeb.HostRegistry.put_profile(attrs, registry)
+
+    assert {:ok, %{revision: same}} =
+             RexWeb.HostRegistry.put_profile(%{attrs | name: "Renamed"}, registry)
+
+    assert same == profile.revision
+
+    key = %{
+      host: "localhost",
+      port: 22,
+      revision: profile.revision,
+      entry_line: "localhost ssh-ed25519 YWJj"
+    }
+
+    assert {:ok, changed} =
+             RexWeb.HostRegistry.put_profile(%{attrs | identity_file: "/keys/b"}, registry)
+
+    refute changed.revision == profile.revision
+
+    assert {:error, :host_reconfigured} =
+             RexWeb.SSH.Manager.approve_host_key("ssh", key, registry: registry)
+
+    assert {:error, :host_reconfigured} =
+             RexWeb.HostRegistry.put_profile_if_current(
+               Map.put(attrs, :expected_host_id, "stale"),
+               profile.revision,
+               registry
+             )
+
+    refute File.exists?(path)
+  end
+
+  test "SSH commands enforce an elapsed deadline and cancel the subprocess" do
+    assert {:error, :ssh_command_timeout} =
+             RexWeb.SSH.Command.run(System.find_executable("sleep"), ["30"], 75)
+
+    parent = self()
+
+    {pid, monitor} =
+      spawn_monitor(fn ->
+        result = RexWeb.SSH.Command.run(System.find_executable("sleep"), ["30"], 10_000)
+        send(parent, {:result, result})
+      end)
+
+    send(pid, :cancel_ssh_command)
+    assert_receive {:result, {:error, :ssh_command_cancelled}}, 2_000
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+  end
 end

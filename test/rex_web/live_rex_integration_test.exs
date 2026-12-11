@@ -727,6 +727,8 @@ defmodule RexWeb.LiveRexIntegrationTest do
       assert is_binary(real_host_id) and byte_size(real_host_id) > 0
 
       # 3. Pin Rex host_id independently of SSH host key
+      assert {:ok, previous_socket} = RexWeb.SSH.Manager.local_socket("live-ssh-1")
+
       {:ok, _} =
         HostRegistry.put_profile(%{
           id: "live-ssh-1",
@@ -741,6 +743,11 @@ defmodule RexWeb.LiveRexIntegrationTest do
           expected_host_id: real_host_id,
           use_ssh_agent: false
         })
+
+      assert {:error, reason} = RexWeb.SSH.Manager.local_socket("live-ssh-1")
+      assert reason in [:ssh_tunnel_not_started, :host_reconfigured]
+      assert {:ok, current_socket} = RexWeb.SSH.Manager.ensure_tunnel("live-ssh-1")
+      refute previous_socket == current_socket
 
       # 4. Stream real GHOSTSNP snapshot over the verified OpenSSH bridge & survive tunnel disconnect/reconnect
       assert {:ok, [endpoint: _] = ssh_client_opts} = HostRegistry.client_opts("live-ssh-1")

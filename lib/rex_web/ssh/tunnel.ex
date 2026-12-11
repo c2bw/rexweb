@@ -133,7 +133,8 @@ defmodule RexWeb.SSH.Tunnel do
     connect_timeout_ms = Keyword.get(opts, :connect_timeout_ms, @default_connect_timeout_ms)
     ssh_bin = Keyword.get(opts, :ssh_bin) || System.find_executable("ssh")
 
-    local_sock = Path.join(runtime_dir, "bridge-#{profile.id}.sock")
+    socket_id = profile.revision || System.unique_integer([:positive, :monotonic])
+    local_sock = Path.join(runtime_dir, "bridge-#{socket_id}.sock")
     known_hosts = Trust.known_hosts_path(profile.known_hosts_path)
 
     state = %{
@@ -142,6 +143,8 @@ defmodule RexWeb.SSH.Tunnel do
       local_sock: local_sock,
       known_hosts: known_hosts,
       ssh_bin: ssh_bin,
+      keyscan_bin: opts[:keyscan_bin],
+      setup_worker: nil,
       connect_timeout_ms: connect_timeout_ms,
       port: nil,
       os_pid: nil,
@@ -162,6 +165,7 @@ defmodule RexWeb.SSH.Tunnel do
 
   @impl true
   def terminate(_reason, state) do
+    cancel_setup(state)
     cleanup_port(state)
     _ = File.rm(state.local_sock)
     :ok
@@ -195,6 +199,7 @@ defmodule RexWeb.SSH.Tunnel do
   @impl true
   def handle_cast(:retry, state) do
     state = cancel_timers(state)
+    cancel_setup(state)
     cleanup_port(state)
     _ = File.rm(state.local_sock)
     send(self(), :start_tunnel)
@@ -202,7 +207,8 @@ defmodule RexWeb.SSH.Tunnel do
     {:noreply,
      %{
        state
-       | port: nil,
+       | setup_worker: nil,
+         port: nil,
          os_pid: nil,
          status: :connecting,
          error: nil,
@@ -211,41 +217,46 @@ defmodule RexWeb.SSH.Tunnel do
   end
 
   @impl true
-  def handle_info(:start_tunnel, state) do
+  def handle_info(:start_tunnel, %{setup_worker: nil, port: nil} = state) do
     state = cancel_timers(state)
-    cleanup_port(state)
     _ = File.rm(state.local_sock)
 
-    cond do
-      is_nil(state.ssh_bin) ->
-        {:noreply, fail_terminal(state, :ssh_binary_not_found)}
+    if state.ssh_bin do
+      owner = self()
 
-      true ->
-        case Trust.verify_or_probe(
-               state.profile.ssh_host,
-               state.profile.ssh_port,
-               state.known_hosts
-             ) do
-          {:trusted, _info} ->
-            launch_trusted_tunnel(state)
+      {pid, monitor} =
+        spawn_monitor(fn ->
+          owner_monitor = Process.monitor(owner)
+          send(owner, {:setup_result, self(), prepare_tunnel(state, owner_monitor)})
+        end)
 
-          {:pending_approval, key_info} ->
-            Logger.info("SSH host key pending operator approval for host=#{state.profile.id}")
-            {:noreply, fail_terminal(%{state | pending_host_key: key_info}, :host_key_untrusted)}
-
-          {:error, {:host_key_changed, details}} ->
-            Logger.warning("SSH host key CHANGED for host=#{state.profile.id}; failing closed")
-
-            {:noreply,
-             fail_terminal(
-               %{state | pending_host_key: details.actual},
-               {:host_key_changed, details}
-             )}
-
-          {:error, reason} ->
-            {:noreply, schedule_reconnect(state, reason)}
-        end
+      {:noreply, %{state | status: :connecting, setup_worker: {pid, monitor}}}
+    else
+      {:noreply, fail_terminal(state, :ssh_binary_not_found)}
     end
+  end
+
+  def handle_info({:setup_result, pid, result}, %{setup_worker: {pid, monitor}} = state) do
+    Process.demonitor(monitor, [:flush])
+    state = %{state | setup_worker: nil}
+
+    case result do
+      {:ok, remote_sock} ->
+        launch_trusted_tunnel(state, remote_sock)
+
+      {:pending_approval, key_info} ->
+        {:noreply, fail_terminal(%{state | pending_host_key: key_info}, :host_key_untrusted)}
+
+      {:error, {:host_key_changed, details} = reason} ->
+        {:noreply, fail_terminal(%{state | pending_host_key: details.actual}, reason)}
+
+      {:error, reason} ->
+        {:noreply, schedule_reconnect(state, reason)}
+    end
+  end
+
+  def handle_info({:DOWN, monitor, :process, pid, _}, %{setup_worker: {pid, monitor}} = state) do
+    {:noreply, schedule_reconnect(%{state | setup_worker: nil}, :ssh_setup_failed)}
   end
 
   def handle_info(:poll_socket, %{status: :connecting} = state) do
@@ -285,6 +296,7 @@ defmodule RexWeb.SSH.Tunnel do
   end
 
   def handle_info({port, {:exit_status, code}}, %{port: port} = state) do
+    state = cancel_timers(state)
     _ = File.rm(state.local_sock)
     reason = classify_ssh_exit(code, state.stderr_tail)
 
@@ -305,9 +317,8 @@ defmodule RexWeb.SSH.Tunnel do
 
   # --- Helpers ---
 
-  defp launch_trusted_tunnel(state) do
-    with :ok <- File.mkdir_p(state.runtime_dir),
-         {:ok, remote_sock} <- resolve_remote_socket(state) do
+  defp launch_trusted_tunnel(state, remote_sock) do
+    with :ok <- File.mkdir_p(state.runtime_dir) do
       args = build_ssh_args(state.profile, state.local_sock, remote_sock, state.known_hosts)
       env = ssh_port_env(state.profile)
 
@@ -347,17 +358,33 @@ defmodule RexWeb.SSH.Tunnel do
     end
   end
 
-  defp resolve_remote_socket(%{profile: %{remote_socket_path: path}})
+  defp prepare_tunnel(state, owner_monitor) do
+    with {:trusted, _} <-
+           Trust.verify_or_probe(
+             state.profile.ssh_host,
+             state.profile.ssh_port,
+             state.known_hosts,
+             keyscan_bin: state.keyscan_bin,
+             owner_monitor: owner_monitor,
+             timeout_ms: min(state.connect_timeout_ms, 5_000)
+           ) do
+      resolve_remote_socket(state, owner_monitor)
+    end
+  end
+
+  defp resolve_remote_socket(%{profile: %{remote_socket_path: path}}, _owner_monitor)
        when is_binary(path) and byte_size(path) > 0 do
     {:ok, path}
   end
 
-  defp resolve_remote_socket(state) do
+  defp resolve_remote_socket(state, owner_monitor) do
     args = build_discovery_args(state.profile, state.known_hosts)
-    env = ssh_cmd_env(state.profile)
 
-    case System.cmd(state.ssh_bin, args, stderr_to_stdout: true, env: env) do
-      {output, 0} ->
+    case RexWeb.SSH.Command.run(state.ssh_bin, args, min(state.connect_timeout_ms, 8_000),
+           env: ssh_port_env(state.profile),
+           owner_monitor: owner_monitor
+         ) do
+      {:ok, output, 0} ->
         case Jason.decode(String.trim(output)) do
           {:ok, %{"socket_path" => path}} when is_binary(path) and byte_size(path) > 0 ->
             {:ok, path}
@@ -369,16 +396,26 @@ defmodule RexWeb.SSH.Tunnel do
             {:error, :remote_socket_discovery_failed}
         end
 
-      {output, code} ->
+      {:ok, output, code} ->
         {:error, classify_ssh_exit(code, output)}
+
+      {:error, _} = error ->
+        error
     end
   end
 
   defp ssh_port_env(%HostProfile{use_ssh_agent: true}), do: []
   defp ssh_port_env(%HostProfile{use_ssh_agent: false}), do: [{~c"SSH_AUTH_SOCK", false}]
 
-  defp ssh_cmd_env(%HostProfile{use_ssh_agent: true}), do: []
-  defp ssh_cmd_env(%HostProfile{use_ssh_agent: false}), do: [{"SSH_AUTH_SOCK", nil}]
+  defp cancel_setup(%{setup_worker: nil}), do: :ok
+
+  defp cancel_setup(%{setup_worker: {pid, monitor}}) do
+    send(pid, :cancel_ssh_command)
+
+    receive do
+      {:DOWN, ^monitor, :process, ^pid, _} -> :ok
+    end
+  end
 
   defp socket_ready?(path) do
     case File.stat(path) do
@@ -440,15 +477,15 @@ defmodule RexWeb.SSH.Tunnel do
 
   defp cleanup_port(%{port: port, os_pid: os_pid}) do
     if is_port(port) and Port.info(port) != nil do
+      if is_integer(os_pid) do
+        _ = System.cmd("kill", ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
+      end
+
       try do
         Port.close(port)
       catch
         _, _ -> :ok
       end
-    end
-
-    if is_integer(os_pid) do
-      _ = System.cmd("kill", ["-TERM", Integer.to_string(os_pid)], stderr_to_stdout: true)
     end
 
     :ok

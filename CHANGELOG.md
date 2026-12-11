@@ -4,6 +4,13 @@ All notable changes to RexWeb are documented in this file.
 
 ## v0.1.0 (Initial Public Release)
 
+### Installation and verification
+
+- Generate the Phoenix signing secret and operator password hash with `setup.sh`. The remote Compose deployment boots without a local Rex server or a declarative hosts file.
+- The Compose examples use read-only secret mounts. Local Rex uses a dedicated directory mount so Phoenix resolves the replacement socket after Rex restarts.
+- SSH tunnels and trust approvals track the host profile revision. Connection edits retire old tunnels, terminal grants, and dependent resources. SSH discovery and host-key probes have hard deadlines.
+- Images target Linux amd64 and arm64. See the [installation instructions](README.md#quick-start) and [verification guide](e2e/README.md).
+
 ### Core Terminal & Workspace
 - **Ghostty WASM renderer (`ghostty-web 0.4.0`, [ADR 0006](docs/adr/0006-ghostty-web-renderer.md)):** Self-hosted, SRI + SHA-256-verified `libghostty-vt` WASM renderer paired with `ghostty-vt-small.wasm` for deterministic `GHOSTSNP` v1 snapshot hydration on localhost, HTTPS, and plain-HTTP LAN origins (`crypto.subtle` optional).
 - **Dedicated binary WebSocket data plane (`/ws/terminal`, `rexweb.terminal.v1`):** Isolates high-frequency terminal bytes from LiveView with renderer-driven `RexEx.Terminals.ack_stream/2` backpressure, bounded queues, zero-dependency `BufferSearch`, SGR mouse click/drag/wheel, and drained `processTerminalResponses` to keep Rex as the single authoritative PTY query responder.
@@ -11,7 +18,7 @@ All notable changes to RexWeb are documented in this file.
 - **Command Palette, interactive Shortcut Editor & Web Copy Mode:** Fuzzy-searchable Command Palette (`Ctrl+Shift+P`), interactive Keyboard Shortcut Editor with browser-reserved shortcut guards and prefix mode (`Ctrl+Shift+X`), IME/password guards, Web Copy Mode (`Alt+Shift+C`), curated themes, and inert Ghostty theme import.
 
 ### Multi-Host, Remote SSH & Containerization
-- **Production Docker container & Compose examples:** Multi-stage `Dockerfile` (`elixir:1.18.4-otp-27-slim` + `node:22-bookworm-slim` → `debian:bookworm-slim`), unprivileged `rexweb` user (`10001:10001`), configurable `REXWEB_BIND_IP` (native default remains `127.0.0.1`), mounted secret files (`SECRET_KEY_BASE_FILE`, `REXWEB_OPERATOR_PASSWORD_HASH_FILE`), graceful `SIGTERM` shutdown, `/healthz` vs `/readyz` probes, and [docs/container-deployment.md](docs/container-deployment.md).
+- **Production Docker container & Compose examples:** Multi-stage `Dockerfile` (Elixir 1.20/OTP 29, Node.js 22, Debian Trixie), unprivileged `rexweb` user (`10001:10001`), configurable `REXWEB_BIND_IP` (native default remains `127.0.0.1`), mounted secret files (`SECRET_KEY_BASE_FILE`, `REXWEB_OPERATOR_PASSWORD_HASH_FILE`), graceful `SIGTERM` shutdown, `/healthz` vs `/readyz` probes, and [docs/container-deployment.md](docs/container-deployment.md).
 - **Persistent SQLite host configuration (`RexWeb.Store` / `HostRegistry`):** WAL-mode SQLite persistence (`$REXWEB_DATA_DIR/rexweb.db`, `0700`/`0600`) for `:local_unix`, `:bridge`, and `:ssh` host profiles, default host selection, operator preferences, validated declarative config (`REXWEB_HOSTS_CONFIG` / `REXWEB_HOSTS_JSON`), and no-local-Rex mode (`REXWEB_NO_LOCAL_HOST=1`).
 - **Settings → Hosts UI & Managed OpenSSH bridges (`RexWeb.SSH.Manager` / `Tunnel` / `Trust`):** Add/edit/remove/test/default/connect/disconnect hosts, supervised OpenSSH Unix-to-Unix socket forwarding via `RexEx.Endpoint.bridge/3` (`data: true`) with structured args (`StrictHostKeyChecking=yes`, `BatchMode=yes`, `ExitOnForwardFailure=yes`, `IdentitiesOnly=yes`), explicit first-connection SHA-256 host-key approval, independent Rex `host_id` pinning, fail-closed changed-key/identity-mismatch handling, and actionable trust reset.
 - **Global activity center, loopback forwards & staged file downloads:** Non-blocking bounded `RexWeb.Activity.Service` with fair round-robin rotation beyond session/block caps and mid-poll host fencing; supervised IPv4 loopback forwards (`RexEx.Forwards.open/close`) with one-click detected listening ports (`RexEx.Terminals.ports/2`); bounded `RexEx.Files.download/5` into private `0700` staging directories with single-use `/downloads/:token` redemption and TTL cleanup.

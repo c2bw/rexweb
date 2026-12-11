@@ -151,14 +151,14 @@ try {
       }
       for (const fixture of ["shell", "vim", "htop", "tmux", "workspace", "input", "history", "lease", "download", "forward", "undo", "ports"]) {
         await run(rex, [...client, "new", `${label}-${project}-${fixture}`, "--cwd", directory,
-          "--shell=none", "--", "/bin/bash", "--noprofile", "--norc"], { env: rexEnv });
+          "--shell=none", "--", "/bin/bash", "--noprofile", "--norc"], { env: rexEnv, stdio: ["ignore", "ignore", "inherit"] });
       }
     }
     restartRex = async () => {
       await stop(server);
       server = await startRex();
       await run(rex, [...client, "new", `${label}-replacement`, "--cwd", directory,
-        "--shell=none", "--", "/bin/bash", "--noprofile", "--norc"], { env: rexEnv });
+        "--shell=none", "--", "/bin/bash", "--noprofile", "--norc"], { env: rexEnv, stdio: ["ignore", "ignore", "inherit"] });
     };
     await writeFile(join(directory, "owned"), label, { mode: 0o600 });
     await run("mix", ["test", "--only", "live"], { env: { ...env, PHX_SERVER: undefined }, stdio: "inherit" });

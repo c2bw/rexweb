@@ -21,4 +21,4 @@ In `rex_ex` 0.1.0, `RexEx.Terminals.subscribe_stream/3` shares one Rex data conn
 - Global socket count is bounded by `max_terminal_sockets` (default 32) to cap per-bridge `RexEx` client connections.
 - Reconnect defaults to fresh resnapshot (new generation token) rather than experimental byte-offset resume.
 
-M7 adds bounded reconnect with a fresh terminal attachment and a fresh control client after a workspace event gap. The browser retains the selected session in per-tab session storage and Rex supplies the active window and focused pane on attachment. A missing session falls back to an available session with a visible notice. [M7 verification](../m7-verification.md)
+M7 adds bounded reconnect with a fresh terminal attachment and a fresh control client after a workspace event gap. The browser retains the selected session in per-tab session storage and Rex supplies the active window and focused pane on attachment. A missing session falls back to an available session with a visible notice. [browser and isolated Rex test guide](../../e2e/README.md)

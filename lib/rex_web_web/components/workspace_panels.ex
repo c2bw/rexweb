@@ -579,6 +579,9 @@ defmodule RexWebWeb.WorkspacePanels do
                       res.observed_host_id && host.kind == :ssh &&
                         not Map.get(host, :has_expected_host_id, false)
                     }>
+                      <div class="font-mono break-all" data-testid={"observed-rex-id-#{host.id}"}>
+                        {res.observed_host_id}
+                      </div>
                       <button
                         type="button"
                         phx-click="pin_rex_host_id"

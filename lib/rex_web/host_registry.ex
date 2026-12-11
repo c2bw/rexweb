@@ -55,42 +55,63 @@ defmodule RexWeb.HostRegistry do
   """
   @spec client_opts(String.t(), GenServer.server()) :: {:ok, keyword()} | {:error, term()}
   def client_opts(host_id, server \\ __MODULE__) when is_binary(host_id) do
-    case fetch_enabled(host_id, server) do
-      {:ok, %HostProfile{kind: :bridge, socket_path: path, expected_host_id: host_id_ref}} ->
-        case RexEx.Endpoint.bridge(path, host_id_ref, data: true) do
-          {:ok, endpoint} -> {:ok, [endpoint: endpoint]}
-          {:error, reason} -> {:error, reason}
-        end
+    with {:ok, opts, _revision} <- connection_opts(host_id, server), do: {:ok, opts}
+  end
 
-      {:ok, %HostProfile{kind: :ssh, expected_host_id: nil}} ->
-        {:error, :rex_host_identity_unpinned}
-
-      {:ok, %HostProfile{kind: :ssh, expected_host_id: host_id_ref}} ->
-        case resolve_ssh_socket(host_id) do
-          {:ok, local_sock} ->
-            case RexEx.Endpoint.bridge(local_sock, host_id_ref, data: true) do
-              {:ok, endpoint} -> {:ok, [endpoint: endpoint]}
-              {:error, reason} -> {:error, reason}
-            end
-
-          {:error, reason} ->
-            {:error, reason}
-        end
-
-      {:ok, %HostProfile{kind: :local_unix, socket_path: nil}} ->
-        {:ok, []}
-
-      {:ok, %HostProfile{kind: :local_unix, socket_path: socket}} ->
-        {:ok, [socket: socket]}
-
-      {:error, reason} ->
-        {:error, reason}
+  @doc false
+  def connection_opts(host_id, server \\ __MODULE__) do
+    with {:ok, profile} <- fetch_enabled(host_id, server),
+         {:ok, opts} <- profile_client_opts(profile) do
+      {:ok, opts, profile.revision}
     end
+  end
+
+  @doc false
+  def current?(host_id, revision) do
+    match?({:ok, %{revision: ^revision}}, fetch_enabled(host_id))
+  end
+
+  defp profile_client_opts(%HostProfile{kind: :bridge, socket_path: path, expected_host_id: id}) do
+    with {:ok, endpoint} <- RexEx.Endpoint.bridge(path, id, data: true),
+         do: {:ok, [endpoint: endpoint]}
+  end
+
+  defp profile_client_opts(%HostProfile{kind: :ssh, expected_host_id: nil}),
+    do: {:error, :rex_host_identity_unpinned}
+
+  defp profile_client_opts(%HostProfile{kind: :ssh} = profile) do
+    with {:ok, socket} <- resolve_ssh_socket(profile.id, profile.revision),
+         {:ok, endpoint} <- RexEx.Endpoint.bridge(socket, profile.expected_host_id, data: true) do
+      {:ok, [endpoint: endpoint]}
+    end
+  end
+
+  defp profile_client_opts(%HostProfile{kind: :local_unix, socket_path: nil}), do: {:ok, []}
+
+  defp profile_client_opts(%HostProfile{kind: :local_unix, socket_path: socket}),
+    do: {:ok, [socket: socket]}
+
+  @doc false
+  def subscribe, do: Phoenix.PubSub.subscribe(RexWeb.PubSub, "host_profiles")
+
+  @doc false
+  def approve_ssh_key(host_id, revision, key_info, server) do
+    GenServer.call(server, {:approve_ssh_key, host_id, revision, key_info})
+  end
+
+  @doc false
+  def reset_ssh_key(host_id, server) do
+    GenServer.call(server, {:reset_ssh_key, host_id})
+  end
+
+  @doc false
+  def put_profile_if_current(attrs, revision, server \\ __MODULE__) do
+    GenServer.call(server, {:put_profile, attrs, revision})
   end
 
   @spec put_profile(map(), GenServer.server()) :: {:ok, HostProfile.t()} | {:error, atom()}
   def put_profile(attrs, server \\ __MODULE__) when is_map(attrs) do
-    GenServer.call(server, {:put_profile, attrs})
+    GenServer.call(server, {:put_profile, attrs, nil})
   end
 
   @spec remove_profile(String.t(), GenServer.server()) :: :ok | {:error, atom()}
@@ -164,6 +185,7 @@ defmodule RexWeb.HostRegistry do
         |> merge_profiles(decl_profiles)
         |> merge_profiles(explicit_profiles)
         |> maybe_seed_local(no_local_host?, Keyword.has_key?(opts, :profiles))
+        |> Map.new(fn {id, profile} -> {id, revise(profile)} end)
 
       persist_declarative(store, decl_profiles)
 
@@ -241,37 +263,76 @@ defmodule RexWeb.HostRegistry do
     end
   end
 
-  def handle_call({:put_profile, attrs}, _from, state) do
-    case HostProfile.new(attrs) do
-      {:ok, profile} ->
-        case persist_profile(state.store, profile) do
-          :ok ->
-            next_profiles = Map.put(state.profiles, profile.id, profile)
+  def handle_call({:approve_ssh_key, host_id, revision, key_info}, _from, state) do
+    result =
+      case Map.get(state.profiles, host_id) do
+        %HostProfile{
+          kind: :ssh,
+          enabled?: true,
+          revision: ^revision,
+          ssh_host: host,
+          ssh_port: port
+        } = profile
+        when key_info.host == host and key_info.port == port ->
+          RexWeb.SSH.Trust.approve_host_key(
+            key_info,
+            RexWeb.SSH.Trust.known_hosts_path(profile.known_hosts_path)
+          )
 
-            next_default =
-              cond do
-                is_nil(state.default_host_id) and profile.enabled? ->
-                  _ = persist_default(state.store, profile.id)
-                  profile.id
+        _ ->
+          {:error, :host_reconfigured}
+      end
 
-                state.default_host_id == profile.id and not profile.enabled? ->
-                  fallback = first_enabled_id(next_profiles)
-                  _ = persist_default(state.store, fallback)
-                  fallback
+    {:reply, result, state}
+  end
 
-                true ->
-                  state.default_host_id
-              end
+  def handle_call({:reset_ssh_key, host_id}, _from, state) do
+    with %HostProfile{kind: :ssh} = profile <- Map.get(state.profiles, host_id),
+         path = RexWeb.SSH.Trust.known_hosts_path(profile.known_hosts_path),
+         :ok <- RexWeb.SSH.Trust.reset_host_key(profile.ssh_host, profile.ssh_port, path) do
+      notify_change(profile)
+      {:reply, :ok, put_in(state.profiles[host_id], revise(profile))}
+    else
+      {:error, _} = error -> {:reply, error, state}
+      _ -> {:reply, {:error, :not_an_ssh_host}, state}
+    end
+  end
 
-            {:reply, {:ok, profile},
-             %{state | profiles: next_profiles, default_host_id: next_default}}
+  def handle_call({:put_profile, attrs, expected_revision}, _from, state) do
+    with {:ok, profile} <- HostProfile.new(attrs),
+         previous = Map.get(state.profiles, profile.id),
+         :ok <- check_revision(previous, expected_revision) do
+      profile = retain_or_revise(profile, previous)
 
-          {:error, reason} ->
-            {:reply, {:error, reason}, state}
-        end
+      case persist_profile(state.store, profile) do
+        :ok ->
+          next_profiles = Map.put(state.profiles, profile.id, profile)
 
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
+          next_default =
+            cond do
+              is_nil(state.default_host_id) and profile.enabled? ->
+                _ = persist_default(state.store, profile.id)
+                profile.id
+
+              state.default_host_id == profile.id and not profile.enabled? ->
+                fallback = first_enabled_id(next_profiles)
+                _ = persist_default(state.store, fallback)
+                fallback
+
+              true ->
+                state.default_host_id
+            end
+
+          if previous && previous.revision != profile.revision, do: notify_change(previous)
+
+          {:reply, {:ok, profile},
+           %{state | profiles: next_profiles, default_host_id: next_default}}
+
+        {:error, reason} ->
+          {:reply, {:error, reason}, state}
+      end
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
@@ -282,7 +343,7 @@ defmodule RexWeb.HostRegistry do
   def handle_call({:remove_profile, host_id}, _from, state) do
     case delete_persisted_profile(state.store, host_id) do
       :ok ->
-        maybe_disconnect_ssh_tunnel(host_id)
+        if profile = state.profiles[host_id], do: notify_change(profile)
         {:reply, :ok, %{state | profiles: Map.delete(state.profiles, host_id)}}
 
       {:error, reason} ->
@@ -433,19 +494,36 @@ defmodule RexWeb.HostRegistry do
   defp persist_preference(nil, _key, _value), do: :ok
   defp persist_preference(store, key, value), do: Store.put_preference(store, key, value)
 
-  defp resolve_ssh_socket(host_id) do
+  defp resolve_ssh_socket(host_id, revision) do
     if Process.whereis(RexWeb.SSH.Manager) do
-      RexWeb.SSH.Manager.local_socket(host_id)
+      RexWeb.SSH.Manager.local_socket(host_id, revision: revision)
     else
       {:error, :ssh_tunnel_not_started}
     end
   end
 
-  defp maybe_disconnect_ssh_tunnel(host_id) do
-    if Process.whereis(RexWeb.SSH.Manager) do
-      _ = RexWeb.SSH.Manager.disconnect(host_id)
-    end
+  defp revise(profile), do: %{profile | revision: System.unique_integer([:positive, :monotonic])}
 
-    :ok
+  defp retain_or_revise(profile, nil), do: revise(profile)
+
+  defp retain_or_revise(profile, previous) do
+    # Compare connection settings while allowing cosmetic edits to keep a connection.
+    if Map.drop(profile, [:name, :revision]) == Map.drop(previous, [:name, :revision]) do
+      %{profile | revision: previous.revision}
+    else
+      revise(profile)
+    end
+  end
+
+  defp check_revision(_, nil), do: :ok
+  defp check_revision(%HostProfile{revision: revision}, revision), do: :ok
+  defp check_revision(_, _), do: {:error, :host_reconfigured}
+
+  defp notify_change(profile) do
+    Phoenix.PubSub.broadcast(
+      RexWeb.PubSub,
+      "host_profiles",
+      {:host_profile_changed, profile.id, profile.revision}
+    )
   end
 end

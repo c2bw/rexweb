@@ -25,6 +25,7 @@ defmodule RexWeb.TerminalBridge do
     :socket_pid,
     :socket_mon,
     :host_id,
+    :host_revision,
     :rex_session_id,
     :block_id,
     :writable,
@@ -75,12 +76,14 @@ defmodule RexWeb.TerminalBridge do
     Process.flag(:trap_exit, true)
     socket_pid = Keyword.fetch!(opts, :socket_pid)
     socket_mon = Process.monitor(socket_pid)
+    :ok = HostRegistry.subscribe()
 
     state = %__MODULE__{
       backend: Keyword.get(opts, :backend, Config.rex_backend()),
       socket_pid: socket_pid,
       socket_mon: socket_mon,
       host_id: Keyword.get(opts, :host_id, "local"),
+      host_revision: opts[:host_revision],
       rex_session_id: Keyword.fetch!(opts, :rex_session_id),
       block_id: Keyword.fetch!(opts, :block_id),
       writable: Keyword.get(opts, :writable, true),
@@ -93,15 +96,27 @@ defmodule RexWeb.TerminalBridge do
 
   @impl true
   def handle_continue(:connect, state) do
-    case HostRegistry.client_opts(state.host_id) do
-      {:ok, client_opts} ->
+    case HostRegistry.connection_opts(state.host_id) do
+      {:ok, client_opts, revision}
+      when is_nil(state.host_revision) or revision == state.host_revision ->
         case state.backend.start_client(client_opts) do
-          {:ok, client} -> connect(%{state | client: client, client_mon: Process.monitor(client)})
-          {:error, reason} -> connect_failed(state, reason)
+          {:ok, client} ->
+            connect(%{
+              state
+              | client: client,
+                client_mon: Process.monitor(client),
+                host_revision: revision
+            })
+
+          {:error, reason} ->
+            connect_failed(state, reason)
         end
 
       {:error, reason} ->
         connect_failed(state, reason)
+
+      {:ok, _, _} ->
+        connect_failed(state, :host_reconfigured)
     end
   end
 
@@ -353,6 +368,14 @@ defmodule RexWeb.TerminalBridge do
 
   @impl true
   def handle_info({:DOWN, mon, :process, _pid, _reason}, %{socket_mon: mon} = state) do
+    {:stop, :normal, state}
+  end
+
+  def handle_info(
+        {:host_profile_changed, id, revision},
+        %{host_id: id, host_revision: revision} = state
+      ) do
+    send(state.socket_pid, {:bridge_control, %{type: "gap", reason: "host_reconfigured"}})
     {:stop, :normal, state}
   end
 

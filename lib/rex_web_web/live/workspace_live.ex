@@ -61,6 +61,7 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:active_panel, nil)
       |> assign(:selected_host_id, default_host)
       |> assign(:host_generation, 0)
+      |> assign(:host_revision, nil)
       |> assign(:pending_focus_block, nil)
       |> assign(:hosts, HostRegistry.list_public())
       |> assign(:activity_index, ActivityService.snapshot())
@@ -106,7 +107,7 @@ defmodule RexWebWeb.WorkspaceLive do
 
   @impl true
   def handle_params(params, _uri, socket) do
-    host_id = Map.get(params, "host_id", "local")
+    host_id = Map.get(params, "host_id", HostRegistry.default_host_id() || "local")
     session_id = Map.get(params, "session_id")
     window_id = Map.get(params, "window_id")
     block_id = Map.get(params, "block_id")
@@ -209,6 +210,7 @@ defmodule RexWebWeb.WorkspaceLive do
       socket =
         socket
         |> assign(:host_generation, incoming_gen)
+        |> assign(:host_revision, Map.get(ws_state, :host_revision))
         |> assign(:selected_host_id, incoming_host)
         |> assign(:connection_status, ws_state.connection_status)
         |> assign(:connection_error, ws_state.connection_error)
@@ -343,6 +345,7 @@ defmodule RexWebWeb.WorkspaceLive do
           Layout.has_terminal?(socket.assigns.view, block_id) ->
         case Auth.issue_grant(socket.assigns.session_token, %{
                host_id: socket.assigns.selected_host_id,
+               host_revision: Map.get(socket.assigns, :host_revision),
                rex_session_id: session_id,
                block_id: block_id,
                writable: true,
@@ -951,6 +954,7 @@ defmodule RexWebWeb.WorkspaceLive do
          |> assign(:host_form_open, false)
          |> assign(:host_form_editing_id, nil)
          |> assign(:panel_error, nil)
+         |> assign(:host_test_results, Map.delete(socket.assigns.host_test_results, profile.id))
          |> assign(:panel_notice, "Saved host '#{profile.name}'.")}
 
       {:error, reason} ->
@@ -1052,9 +1056,9 @@ defmodule RexWebWeb.WorkspaceLive do
         %{"host_id" => host_id, "observed_host_id" => observed_id},
         socket
       ) do
-    with %{status: :ok, observed_host_id: ^observed_id} <-
+    with %{status: :ok, observed_host_id: ^observed_id, revision: revision} <-
            Map.get(socket.assigns.host_test_results, host_id),
-         {:ok, existing} <- HostRegistry.fetch(host_id),
+         {:ok, %{revision: ^revision} = existing} <- HostRegistry.fetch(host_id),
          updated <-
            existing
            |> RexWeb.HostProfile.to_storage_map()
@@ -1067,11 +1071,12 @@ defmodule RexWebWeb.WorkspaceLive do
                "expected_host_id" => observed_id
              })
            end),
-         {:ok, _} <- HostRegistry.put_profile(updated) do
+         {:ok, _} <- HostRegistry.put_profile_if_current(updated, revision) do
       {:noreply,
        socket
        |> assign(:hosts, HostRegistry.list_public())
        |> assign(:panel_error, nil)
+       |> assign(:host_test_results, Map.delete(socket.assigns.host_test_results, host_id))
        |> assign(:panel_notice, "Pinned Rex host identity for '#{host_id}'.")}
     else
       _ ->
@@ -1102,6 +1107,10 @@ defmodule RexWebWeb.WorkspaceLive do
   def handle_event("connect_ssh_host", %{"host_id" => host_id}, socket) do
     case SSHManager.ensure_tunnel(host_id) do
       {:ok, _local_sock} ->
+        if socket.assigns.selected_host_id == host_id && socket.assigns.controller do
+          _ = WorkspaceController.refresh(socket.assigns.controller)
+        end
+
         {:noreply,
          socket
          |> assign(:ssh_statuses, safe_ssh_statuses())
@@ -2389,6 +2398,7 @@ defmodule RexWebWeb.WorkspaceLive do
     socket
     |> assign(:selected_host_id, host_id)
     |> assign(:host_generation, next_gen)
+    |> assign(:host_revision, nil)
     |> assign(:selected_session_id, target_session_id)
     |> assign(:sessions, [])
     |> assign(:view, nil)
@@ -2514,6 +2524,12 @@ defmodule RexWebWeb.WorkspaceLive do
 
   defp format_host_error(:cannot_remove_default_host),
     do: "Cannot remove the current default host. Set another host as default first."
+
+  defp format_host_error(:host_reconfigured),
+    do: "This profile changed. Test the connection again before approving trust."
+
+  defp format_host_error(:ssh_command_timeout),
+    do: "SSH discovery or host-key scanning exceeded its time limit."
 
   defp format_host_error(:host_key_untrusted),
     do: "SSH host key is not trusted yet. Click Test to inspect and approve the host fingerprint."

@@ -1,6 +1,6 @@
 # Container Deployment & Persistent Host Configuration (M26–M27)
 
-RexWeb ships a multi-stage `Dockerfile` that builds the Phoenix production release and verified `ghostty-web` / `libghostty-vt` WASM assets into a minimal `debian:bookworm-slim` runtime image running as unprivileged user `rexweb` (`10001:10001`).
+RexWeb ships a multi-stage `Dockerfile` that builds the Phoenix production release and verified `ghostty-web` / `libghostty-vt` WASM assets into a minimal `Debian Trixie` runtime image running as unprivileged user `rexweb` (`10001:10001`).
 
 ## Security Defaults
 
@@ -68,11 +68,60 @@ docker build -t rexweb:dev .
 
 See [deploy/docker-compose.local.yml](../deploy/docker-compose.local.yml) and [deploy/docker-compose.remote.yml](../deploy/docker-compose.remote.yml) for ready-to-use Compose configurations.
 
-## Linux UID/GID & Socket Mount Requirements (M32)
+## Mounted secret permissions
 
-- The container runs as `10001:10001` (`rexweb`) by default.
-- When mounting a host Rex Unix socket (`$XDG_RUNTIME_DIR/rex/rex.sock`), Rex enforces peer UID credentials (`SO_PEERCRED`). Set `user: "<host-uid>:<host-gid>"` in `docker-compose.local.yml` to match the Linux user running `rex`, and ensure the persistent `/var/lib/rexweb` volume is owned by that same UID/GID (`0700`).
-- Mounted SSH identity keys (`/run/secrets/id_ed25519`) must be readable only by the container UID (`0400` / `0600`) and mounted read-only (`:ro`). Never bake private keys into images or paste them into profile forms.
+The remote Compose service runs as UID and GID `10001`. `setup.sh` creates a private `0700` host directory and sets both mounted files to `0400`, owned by that identity. On rootful Docker, the setup command can use the locally pulled image to set numeric ownership in the staging directory. The credential generator runs on the host and prompts without echo. Keep the two files with the Compose file if you move the installation.
+
+```sh
+docker compose run --rm --entrypoint /bin/sh rexweb -ec '
+  id
+  for file in /run/secrets/secret_key_base /run/secrets/operator_password_hash; do
+    test -r "$file"
+    stat -c "%a %u:%g %n" "$file"
+  done
+'
+```
+
+## Remote SSH key
+
+Create a dedicated client key for RexWeb and authorize its public key for the remote Linux account that owns and runs Rex. Use an account that permits OpenSSH Unix socket forwarding. For unattended connections, the mounted key must be usable in OpenSSH batch mode.
+
+Mount the private key separately with mode `0400` and owner `10001:10001`. For example, on the Docker host make a private copy and add this Compose override next to `compose.yml`:
+
+```sh
+install -m 0400 /path/to/dedicated-client-key secrets/rex_ssh_key
+sudo chown 10001:10001 secrets/rex_ssh_key
+```
+
+```yaml
+# compose.override.yml
+services:
+  rexweb:
+    volumes:
+      - type: bind
+        source: ./secrets/rex_ssh_key
+        target: /run/keys/rex_ssh_key
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+Run `docker compose up -d` again, then enter `/run/keys/rex_ssh_key` as the profile's Identity File. Set the SSH address as reachable from inside Docker. Enter the absolute remote Rex socket path if SSH's noninteractive PATH cannot find Rex. Verify the SSH fingerprint and Rex host identity through a trusted channel before approving either.
+
+## Local Rex socket
+
+Save [deploy/docker-compose.local.yml](../deploy/docker-compose.local.yml) as `compose.yml` instead of the remote example. Rex checks Unix peer credentials. Run Compose with the same numeric UID and GID as the Rex server user and use a dedicated directory containing `rex.sock`.
+
+```sh
+export REXWEB_UID="$(id -u)" REXWEB_GID="$(id -g)"
+export REXWEB_SOCKET_DIR="$XDG_RUNTIME_DIR/rex"
+install -d -m 0700 data
+docker compose pull
+bash setup.sh
+docker compose up -d
+```
+
+Keep the directory mounted across Rex restarts. Rex can recreate `rex.sock` inside it and RexWeb will resolve the new socket inode. If your Rex socket uses a different filename, update `REXWEB_REX_SOCKET` in Compose. For declarative bridge hosts, mount their dedicated socket directories using the same bind mount pattern.
 
 ## Private HTTPS Deployment (Caddy, Nginx, Tailscale Serve)
 

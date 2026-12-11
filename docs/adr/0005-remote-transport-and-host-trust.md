@@ -24,3 +24,10 @@ M14 requires evaluating native remote Rex transport (SSH, Tailscale, device pair
 - `rex_ex 0.1.1` adds opt-in `RexEx.Endpoint.bridge(path, expected_host_id, data: true)`, enabling caller-managed authenticated Unix bridge sockets (such as `ssh -L /private/bridge.sock:/path/to/rex.sock ...`) to carry both control and data channels (terminal streams, downloads, and loopback forwards) after verifying `expected_host_id` on the control channel.
 - RexWeb now supports `:bridge` host profiles (`kind: :bridge`, requiring both `socket_path` and `expected_host_id`) via `RexWeb.HostProfile` and `RexWeb.HostRegistry.client_opts/1`, verified live against isolated Rex `1.0.1` (including fail-closed rejection on host-ID mismatch).
 - Unmanaged network schemes (`ssh://`, `https://`, native Tailscale/pairing) remain rejected until natively supported by `rex_ex`.
+
+Each profile has an in-memory revision. Connection settings and trust resets
+advance it. SSH tunnels, terminal grants, and pending approvals use the revision
+that issued them. Rex identity pinning checks the revision in the same registry
+operation that saves the pin. A changed profile retires the old tunnel socket
+and dependent resources. SSH key scans and socket discovery use hard subprocess
+deadlines and cancel the subprocess group when setup is interrupted.

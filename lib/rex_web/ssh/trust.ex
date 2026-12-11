@@ -7,7 +7,7 @@ defmodule RexWeb.SSH.Trust do
   - Never disables `StrictHostKeyChecking`.
   - Never auto-approves unknown host keys; operators must explicitly approve the
     observed SHA-256 fingerprint before a tunnel is permitted to connect.
-  - Uses structured `System.cmd/3` arguments exclusively (zero shell interpolation).
+  - Uses structured subprocess arguments exclusively.
   - Maintains `0600` permissions on the `known_hosts` file.
   """
 
@@ -112,15 +112,16 @@ defmodule RexWeb.SSH.Trust do
           {:ok, [fingerprint_info()]} | {:error, term()}
   def probe_host_keys(host, port, opts \\ []) do
     keyscan_bin = Keyword.get(opts, :keyscan_bin) || System.find_executable("ssh-keyscan")
-    timeout_s = Keyword.get(opts, :timeout_s, 5) |> to_string()
+    timeout_s = Keyword.get(opts, :timeout_s, 5)
+    timeout_ms = Keyword.get(opts, :timeout_ms, timeout_s * 1000)
 
     if is_nil(keyscan_bin) do
       {:error, :ssh_keyscan_not_found}
     else
-      args = ["-T", timeout_s, "-p", to_string(port), "-t", "ed25519,ecdsa,rsa", host]
+      args = ["-T", to_string(timeout_s), "-p", to_string(port), "-t", "ed25519,ecdsa,rsa", host]
 
-      case System.cmd(keyscan_bin, args, stderr_to_stdout: true) do
-        {output, 0} ->
+      case RexWeb.SSH.Command.run(keyscan_bin, args, timeout_ms, opts) do
+        {:ok, output, 0} ->
           entries =
             output
             |> String.split("\n", trim: true)
@@ -132,8 +133,11 @@ defmodule RexWeb.SSH.Trust do
             [] -> {:error, :no_host_key_returned}
           end
 
-        {output, _code} ->
-          {:error, {:ssh_keyscan_failed, String.trim(output)}}
+        {:ok, _output, _code} ->
+          {:error, :ssh_keyscan_failed}
+
+        {:error, _} = error ->
+          error
       end
     end
   end

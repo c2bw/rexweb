@@ -58,6 +58,7 @@ defmodule RexWebWeb.Sockets.TerminalSocket do
             case TerminalSupervisor.start_bridge(
                    socket_pid: self(),
                    host_id: grant.host_id,
+                   host_revision: grant.host_revision,
                    rex_session_id: grant.rex_session_id,
                    block_id: grant.block_id,
                    writable: grant.writable,

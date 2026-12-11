@@ -26,9 +26,9 @@ Adopt **`@xterm/xterm@6.0.0`** (with `@xterm/addon-fit`) as the browser terminal
 
 ## Consequences
 
-- Primary shell and alternate-screen reattachment are covered by the [M6 verification suite](../m6-verification.md). Full scrollback, every terminal mode, and primary-screen restoration require broader coverage.
+- Primary shell and alternate-screen reattachment are covered by the [browser and isolated Rex test guide](../../e2e/README.md). Full scrollback, every terminal mode, and primary-screen restoration require broader coverage.
 - The [WASM provenance record](../ghostty-wasm.md) pins the source revision, artifact digest and license notices. The browser verifies the same hash before instantiating the decoder.
 - Self-hosted asset bundle with strict CSP (`script-src 'self' 'wasm-unsafe-eval'`).
 - Re-evaluating a direct `libghostty-vt` browser renderer remains possible in future versions without changing the server or `rexweb.terminal.v1` wire protocol, because the server transmits raw `GHOSTSNP` bytes on `0x01` frames.
 
-M7 uses the pinned formatter's buffer-size query before allocating up to 32 MiB of VT output. The live suite confirmed active-screen and cursor hydration and identified missing prior primary-screen contents after attaching during Vim. [M7 verification](../m7-verification.md)
+M7 uses the pinned formatter's buffer-size query before allocating up to 32 MiB of VT output. The live suite confirmed active-screen and cursor hydration and identified missing prior primary-screen contents after attaching during Vim. [browser and isolated Rex test guide](../../e2e/README.md)

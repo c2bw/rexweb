@@ -14,6 +14,7 @@ permissions:
 
 jobs:
   build:
+    if: startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix:
@@ -25,8 +26,6 @@ jobs:
             platform: linux/arm64
             arch: arm64
     runs-on: ${{ matrix.runner }}
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
 
@@ -40,9 +39,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Lowercase repository name
+      - name: Check release version
         id: repo
-        run: echo "name=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fq "version: \"$version\"" mix.exs
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "name=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push ${{ matrix.platform }} image by digest
         id: build
@@ -50,9 +56,22 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
+          build-args: |
+            REXWEB_VERSION=${{ steps.repo.outputs.version }}
+            REXWEB_REVISION=${{ github.sha }}
           outputs: type=image,name=ghcr.io/${{ steps.repo.outputs.name }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      - name: Verify the exact platform image with Compose
+        env:
+          IMAGE: ghcr.io/${{ steps.repo.outputs.name }}@${{ steps.build.outputs.digest }}
+          VERSION: ${{ steps.repo.outputs.version }}
+        run: |
+          docker pull "$IMAGE"
+          test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE")" = "$VERSION"
+          test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE")" = "$GITHUB_SHA"
+          scripts/verify-container.sh "$IMAGE"
 
       - name: Upload digest artifact
         run: |
@@ -96,24 +115,42 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Create and push multi-arch manifest list
-        id: merge
         working-directory: /tmp/digests
+        shell: bash
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
         run: |
-          IMAGE="ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
-          TAG_ARGS=""
-          for tag in ${{ steps.meta.outputs.tags }}; do
-            TAG_ARGS="$TAG_ARGS -t $tag"
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          version="${GITHUB_REF_NAME#v}"
+          args=()
+          while IFS= read -r tag; do
+            args+=(-t "$tag")
+          done <<< "$TAGS"
+          refs=()
+          for digest in *; do
+            refs+=("$image@sha256:$digest")
           done
-          DIGEST_REFS=""
-          for f in *; do
-            DIGEST_REFS="$DIGEST_REFS ${IMAGE}@sha256:${f}"
-          done
-          docker buildx imagetools create $TAG_ARGS $DIGEST_REFS
-          MANIFEST_DIGEST=$(docker buildx imagetools inspect "${IMAGE}:$(echo '${{ steps.meta.outputs.tags }}' | head -n1 | awk -F: '{print $NF}')" --format '{{json .Manifest.Digest}}' | tr -d '"')
-          echo "digest=${MANIFEST_DIGEST}" >> "$GITHUB_OUTPUT"
-          echo "### Published Multi-Arch Container (`linux/amd64` + `linux/arm64`)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Digest: \`${MANIFEST_DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Tags:" >> "$GITHUB_STEP_SUMMARY"
-          for tag in ${{ steps.meta.outputs.tags }}; do
-            echo "  - \`${tag}\`" >> "$GITHUB_STEP_SUMMARY"
+          test "${#refs[@]}" = 2
+          docker buildx imagetools create "${args[@]}" "${refs[@]}"
+          docker buildx imagetools inspect "$image:$version" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify anonymous pulls and OCI labels
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}"
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          for platform in linux/amd64 linux/arm64; do
+            for delay in 1 4 10; do
+              if docker pull --platform "$platform" "$image"; then break; fi
+              sleep "$delay"
+            done
+            docker image inspect --platform "$platform" "$image" --format '{{json .Config.Labels}}' |
+              jq -e --arg version "${GITHUB_REF_NAME#v}" --arg sha "$GITHUB_SHA" '
+                .["org.opencontainers.image.version"] == $version and
+                .["org.opencontainers.image.revision"] == $sha
+              '
           done

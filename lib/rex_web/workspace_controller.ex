@@ -22,6 +22,7 @@ defmodule RexWeb.WorkspaceController do
     :owner_pid,
     :owner_mon,
     :host_id,
+    :host_revision,
     :client,
     :client_mon,
     :reconnect_timer,
@@ -131,6 +132,7 @@ defmodule RexWeb.WorkspaceController do
     Process.flag(:trap_exit, true)
     owner_pid = Keyword.fetch!(opts, :owner_pid)
     owner_mon = Process.monitor(owner_pid)
+    :ok = HostRegistry.subscribe()
 
     state = %__MODULE__{
       backend: Keyword.get(opts, :backend, Config.rex_backend()),
@@ -667,6 +669,28 @@ defmodule RexWeb.WorkspaceController do
     {:stop, :normal, state}
   end
 
+  def handle_info(
+        {:host_profile_changed, id, revision},
+        %{host_id: id, host_revision: revision} = state
+      ) do
+    state =
+      state
+      |> disconnect_client()
+      |> Map.merge(%{
+        host_revision: nil,
+        host_generation: state.host_generation + 1,
+        reconnect_attempt: 0,
+        selected_session_id: nil,
+        view: nil,
+        sessions: [],
+        program_statuses: %{}
+      })
+      |> connect_and_retry()
+
+    notify_owner(state)
+    {:noreply, state}
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
 
   @impl true
@@ -695,9 +719,15 @@ defmodule RexWeb.WorkspaceController do
   defp connect_and_retry(%{client: client} = state) when is_pid(client), do: discover(state)
 
   defp connect_and_retry(state) do
-    with {:ok, client_opts} <- HostRegistry.client_opts(state.host_id),
+    with {:ok, client_opts, revision} <- HostRegistry.connection_opts(state.host_id),
          {:ok, client} <- state.backend.start_client(client_opts) do
-      state = %{state | client: client, client_mon: Process.monitor(client)}
+      state = %{
+        state
+        | client: client,
+          client_mon: Process.monitor(client),
+          host_revision: revision
+      }
+
       discover(state)
     else
       {:error, reason} ->
@@ -898,9 +928,11 @@ defmodule RexWeb.WorkspaceController do
 
   defp unsubscribe_current(state), do: %{state | event_ref: nil}
 
-  defp ensure_client(%{client: client, connection_status: :connected, stale?: false})
+  defp ensure_client(%{client: client, connection_status: :connected, stale?: false} = state)
        when is_pid(client) do
-    if Process.alive?(client), do: {:ok, client}, else: {:error, :not_connected}
+    if Process.alive?(client) and HostRegistry.current?(state.host_id, state.host_revision),
+      do: {:ok, client},
+      else: {:error, :not_connected}
   end
 
   defp ensure_client(_), do: {:error, :not_connected}
@@ -912,6 +944,7 @@ defmodule RexWeb.WorkspaceController do
        %{
          host_id: state.host_id,
          host_generation: state.host_generation,
+         host_revision: state.host_revision,
          connection_status: state.connection_status,
          connection_error: state.connection_error,
          server_version: state.server_version,

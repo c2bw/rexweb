@@ -2,7 +2,7 @@
 # For remote-only SSH/bridge deployments (no local Rex required), see deploy/docker-compose.remote.yml.
 services:
   rexweb:
-    image: ghcr.io/c2bw/rexweb:latest
+    image: ${REXWEB_IMAGE:-ghcr.io/c2bw/rexweb:0.1.0}
     restart: unless-stopped
     ports:
       - "127.0.0.1:4000:4000"
@@ -17,25 +17,30 @@ services:
       REXWEB_OPERATOR_PASSWORD_HASH_FILE: "/run/secrets/operator_password_hash"
       REXWEB_REX_SOCKET: "/run/rex/rex.sock"
       REXWEB_DATA_DIR: "/var/lib/rexweb"
-    # Match the Linux UID:GID that owns your local Rex Unix socket:
-    # user: "1000:1000"
+    user: "${REXWEB_UID:?Set REXWEB_UID}:${REXWEB_GID:?Set REXWEB_GID}"
     volumes:
-      - rexweb_data:/var/lib/rexweb
-      - ${XDG_RUNTIME_DIR:-/run/user/1000}/rex/rex.sock:/run/rex/rex.sock
+      - type: bind
+        source: ./data
+        target: /var/lib/rexweb
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${REXWEB_SOCKET_DIR:?Set REXWEB_SOCKET_DIR}
+        target: /run/rex
+        read_only: true
+        bind:
+          create_host_path: false
     secrets:
       - secret_key_base
       - operator_password_hash
     read_only: true
     tmpfs:
       - /tmp:noexec,nosuid,size=64m
-      - /run/rexweb:mode=0700,uid=10001,gid=10001,size=16m
+      - /run/rexweb:mode=0700,uid=${REXWEB_UID},gid=${REXWEB_GID},size=16m
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
-
-volumes:
-  rexweb_data:
 
 secrets:
   secret_key_base:

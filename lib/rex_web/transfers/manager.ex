@@ -120,6 +120,7 @@ defmodule RexWeb.Transfers.Manager do
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
+    :ok = HostRegistry.subscribe()
 
     {:ok,
      %{
@@ -160,7 +161,7 @@ defmodule RexWeb.Transfers.Manager do
     backend = Keyword.get(opts, :backend) || state.default_backend || Config.rex_backend()
 
     with {:ok, valid_path} <- validate_remote_path(remote_path),
-         {:ok, client_opts} <- HostRegistry.client_opts(host_id),
+         {:ok, client_opts, revision} <- HostRegistry.connection_opts(host_id),
          true <-
            is_binary(session_id) and session_id != "" and is_binary(block_id) and block_id != "",
          true <- active_transfer_count(state) < @max_active do
@@ -193,6 +194,7 @@ defmodule RexWeb.Transfers.Manager do
         id: id,
         session_token: session_token,
         host_id: host_id,
+        host_revision: revision,
         session_id: session_id,
         block_id: block_id,
         filename: filename,
@@ -236,27 +238,7 @@ defmodule RexWeb.Transfers.Manager do
   def handle_call({:cancel_transfer, session_token, transfer_id}, _from, state) do
     case Map.get(state.transfers, transfer_id) do
       %{session_token: ^session_token} = tr ->
-        if is_pid(tr.worker_pid) and Process.alive?(tr.worker_pid) do
-          Process.exit(tr.worker_pid, :kill)
-        end
-
-        state =
-          if tr.download_token do
-            remove_token(state, tr.download_token)
-          else
-            cleanup_files(tr.staged_path, tr.staging_dir)
-            state
-          end
-
-        updated = %{tr | status: :cancelled, worker_pid: nil, download_token: nil}
-        notify_subscriber(updated)
-
-        transfers =
-          state.transfers
-          |> Map.put(transfer_id, updated)
-          |> prune_history()
-
-        {:reply, :ok, %{state | transfers: transfers}}
+        {:reply, :ok, cancel_transfer_record(state, tr)}
 
       nil ->
         {:reply, {:error, :not_found}, state}
@@ -296,7 +278,8 @@ defmodule RexWeb.Transfers.Manager do
 
       {%{session_token: expected} = entry, rest} ->
         if byte_size(expected) == byte_size(session_token) and
-             Plug.Crypto.secure_compare(expected, session_token) do
+             Plug.Crypto.secure_compare(expected, session_token) and
+             current_transfer?(state, entry) do
           if entry.timer_ref, do: Process.cancel_timer(entry.timer_ref)
 
           transfers =
@@ -347,6 +330,21 @@ defmodule RexWeb.Transfers.Manager do
     end)
 
     {:reply, :ok, %{state | tokens: Map.new(kept_tokens), transfers: Map.new(kept_transfers)}}
+  end
+
+  @impl true
+  def handle_info({:host_profile_changed, id, revision}, state) do
+    state =
+      Enum.reduce(state.transfers, state, fn
+        {_, %{host_id: ^id, host_revision: ^revision, status: status} = tr}, acc
+        when status in [:downloading, :ready] ->
+          cancel_transfer_record(acc, tr)
+
+        _, acc ->
+          acc
+      end)
+
+    {:noreply, state}
   end
 
   @impl true
@@ -511,6 +509,31 @@ defmodule RexWeb.Transfers.Manager do
     }
 
     {token, %{state | tokens: Map.put(state.tokens, token, entry)}}
+  end
+
+  defp current_transfer?(_state, %{transfer_id: nil}), do: true
+
+  defp current_transfer?(state, %{transfer_id: id}) do
+    case state.transfers[id] do
+      %{host_id: host_id, host_revision: revision} -> HostRegistry.current?(host_id, revision)
+      _ -> false
+    end
+  end
+
+  defp cancel_transfer_record(state, tr) do
+    if is_pid(tr.worker_pid), do: Process.exit(tr.worker_pid, :kill)
+
+    state =
+      if tr.download_token do
+        remove_token(state, tr.download_token)
+      else
+        cleanup_files(tr.staged_path, tr.staging_dir)
+        state
+      end
+
+    updated = %{tr | status: :cancelled, worker_pid: nil, download_token: nil}
+    notify_subscriber(updated)
+    %{state | transfers: state.transfers |> Map.put(tr.id, updated) |> prune_history()}
   end
 
   defp remove_token(state, token) do

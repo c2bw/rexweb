@@ -39,4 +39,4 @@
 
 ## Verification Reports
 
-See [M6 verification](m6-verification.md), [M7 verification](m7-verification.md), [Conformance Report](m8-m25-conformance-report.md), [Native Client Parity Inventory](native-client-parity.md), and [Pinned Ghostty Artifact](ghostty-wasm.md).
+See the [browser and isolated Rex test guide](../e2e/README.md), [Native Client Parity Inventory](native-client-parity.md), and [Pinned Ghostty Artifact](ghostty-wasm.md).

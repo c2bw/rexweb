@@ -25,15 +25,26 @@ defmodule RexWeb.SSH.Manager do
     server = Keyword.get(opts, :server, __MODULE__)
     timeout = Keyword.get(opts, :timeout, 15_000)
 
-    case GenServer.call(server, {:ensure_tunnel, host_id, opts}, timeout) do
-      {:ok, pid} -> Tunnel.await_connected(pid, timeout)
-      {:error, reason} -> {:error, reason}
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    with {:ok, pid, revision} <- GenServer.call(server, {:ensure_tunnel, host_id, opts}, timeout),
+         {:ok, socket} <-
+           Tunnel.await_connected(pid, max(deadline - System.monotonic_time(:millisecond), 1)),
+         {:ok, ^socket} <- local_socket(host_id, revision: revision, server: server) do
+      {:ok, socket}
     end
+  catch
+    :exit, {:timeout, _} -> {:error, :connect_timeout}
+    :exit, {:noproc, _} -> {:error, :host_reconfigured}
+    :exit, {:shutdown, _} -> {:error, :host_reconfigured}
   end
 
-  @spec local_socket(String.t(), GenServer.server()) :: {:ok, String.t()} | {:error, term()}
-  def local_socket(host_id, server \\ __MODULE__) when is_binary(host_id) do
-    GenServer.call(server, {:local_socket, host_id})
+  @spec local_socket(String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def local_socket(host_id, opts \\ []) when is_binary(host_id) do
+    GenServer.call(
+      Keyword.get(opts, :server, __MODULE__),
+      {:local_socket, host_id, opts[:revision]}
+    )
   end
 
   @spec disconnect(String.t(), GenServer.server()) :: :ok
@@ -68,13 +79,16 @@ defmodule RexWeb.SSH.Manager do
     manager = Keyword.get(opts, :manager, __MODULE__)
     backend = Keyword.get(opts, :backend, Config.rex_backend())
 
-    with {:ok, profile} <- HostRegistry.fetch(host_id, registry) do
-      case profile.kind do
-        :ssh ->
-          test_ssh_host(profile, manager, backend, opts)
+    with {:ok, profile} <- HostRegistry.fetch_enabled(host_id, registry) do
+      result =
+        case profile.kind do
+          :ssh -> test_ssh_host(profile, manager, backend, opts)
+          _ -> probe_rex_backend(host_id, profile, registry, backend)
+        end
 
-        _ ->
-          probe_rex_backend(host_id, profile, registry, backend)
+      case HostRegistry.fetch_enabled(host_id, registry) do
+        {:ok, %{revision: revision}} when revision == profile.revision -> result
+        _ -> {:error, :host_reconfigured}
       end
     end
   end
@@ -88,25 +102,16 @@ defmodule RexWeb.SSH.Manager do
       when is_binary(host_id) and is_map(key_info) do
     registry = Keyword.get(opts, :registry, HostRegistry)
 
-    with {:ok, %HostProfile{kind: :ssh} = profile} <- HostRegistry.fetch(host_id, registry) do
-      path = Trust.known_hosts_path(profile.known_hosts_path)
-      Trust.approve_host_key(key_info, path)
+    case key_info do
+      %{revision: revision} -> HostRegistry.approve_ssh_key(host_id, revision, key_info, registry)
+      _ -> {:error, :host_reconfigured}
     end
   end
 
-  @doc """
-  Resets stored SSH `known_hosts` trust for `host_id` and disconnects any active tunnel.
-  """
+  @doc "Resets stored SSH trust and invalidates the current profile revision."
   @spec reset_host_trust(String.t(), keyword()) :: :ok | {:error, term()}
   def reset_host_trust(host_id, opts \\ []) when is_binary(host_id) do
-    registry = Keyword.get(opts, :registry, HostRegistry)
-    manager = Keyword.get(opts, :manager, __MODULE__)
-
-    with {:ok, %HostProfile{kind: :ssh} = profile} <- HostRegistry.fetch(host_id, registry) do
-      _ = disconnect(host_id, manager)
-      path = Trust.known_hosts_path(profile.known_hosts_path)
-      Trust.reset_host_key(profile.ssh_host, profile.ssh_port, path)
-    end
+    HostRegistry.reset_ssh_key(host_id, Keyword.get(opts, :registry, HostRegistry))
   end
 
   # --- GenServer Callbacks ---
@@ -114,6 +119,7 @@ defmodule RexWeb.SSH.Manager do
   @impl true
   def init(opts) do
     {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one)
+    :ok = HostRegistry.subscribe()
 
     runtime_dir =
       Keyword.get_lazy(opts, :runtime_dir, fn ->
@@ -139,40 +145,45 @@ defmodule RexWeb.SSH.Manager do
   def handle_call({:ensure_tunnel, host_id, opts}, _from, state) do
     registry = Keyword.get(opts, :registry, state.registry)
 
-    case Map.get(state.tunnels, host_id) do
-      %{pid: pid} when is_pid(pid) ->
-        if Process.alive?(pid) do
-          {:reply, {:ok, pid}, state}
-        else
-          start_new_tunnel(host_id, registry, opts, state)
-        end
+    with {:ok, %HostProfile{kind: :ssh} = profile} <-
+           HostRegistry.fetch_enabled(host_id, registry),
+         true <- Keyword.get(opts, :revision, profile.revision) == profile.revision do
+      case state.tunnels[host_id] do
+        %{pid: pid, revision: revision} when revision == profile.revision ->
+          if Process.alive?(pid) do
+            {:reply, {:ok, pid, revision}, state}
+          else
+            start_new_tunnel(profile, opts, stop_tunnel(host_id, state))
+          end
 
-      nil ->
-        start_new_tunnel(host_id, registry, opts, state)
+        _ ->
+          start_new_tunnel(profile, opts, stop_tunnel(host_id, state))
+      end
+    else
+      {:ok, _} -> {:reply, {:error, :not_an_ssh_host}, state}
+      false -> {:reply, {:error, :host_reconfigured}, state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
-  def handle_call({:local_socket, host_id}, _from, state) do
-    case Map.get(state.tunnels, host_id) do
-      %{pid: pid} ->
-        if Process.alive?(pid) do
-          case Tunnel.status(pid) do
-            %{status: :connected, local_socket: sock} when is_binary(sock) ->
-              {:reply, {:ok, sock}, state}
-
-            %{status: :error, error: err} ->
-              {:reply, {:error, err}, state}
-
-            %{status: other} ->
-              {:reply, {:error, {:ssh_tunnel_not_ready, other}}, state}
-          end
-        else
-          {:reply, {:error, :ssh_tunnel_not_started}, state}
+  def handle_call({:local_socket, host_id, expected}, _from, state) do
+    result =
+      with %{pid: pid, revision: revision} <- state.tunnels[host_id],
+           {:ok, %{revision: ^revision}} <- HostRegistry.fetch_enabled(host_id, state.registry),
+           true <- is_nil(expected) or expected == revision do
+        case Tunnel.status(pid) do
+          %{status: :connected, local_socket: sock} -> {:ok, sock}
+          %{status: :error, error: err} -> {:error, err}
+          %{status: status} -> {:error, {:ssh_tunnel_not_ready, status}}
         end
+      else
+        nil -> {:error, :ssh_tunnel_not_started}
+        _ -> {:error, :host_reconfigured}
+      end
 
-      nil ->
-        {:reply, {:error, :ssh_tunnel_not_started}, state}
-    end
+    {:reply, result, state}
+  catch
+    :exit, _ -> {:reply, {:error, :ssh_tunnel_not_started}, state}
   end
 
   def handle_call({:disconnect, host_id}, _from, state) do
@@ -219,6 +230,13 @@ defmodule RexWeb.SSH.Manager do
   end
 
   @impl true
+  def handle_info({:host_profile_changed, host_id, revision}, state) do
+    case state.tunnels[host_id] do
+      %{revision: ^revision} -> {:noreply, stop_tunnel(host_id, state)}
+      _ -> {:noreply, state}
+    end
+  end
+
   def handle_info({:DOWN, mon, :process, pid, _reason}, state) do
     next_tunnels =
       Map.reject(state.tunnels, fn {_id, entry} -> entry.mon == mon and entry.pid == pid end)
@@ -228,27 +246,15 @@ defmodule RexWeb.SSH.Manager do
 
   # --- Helpers ---
 
-  defp start_new_tunnel(host_id, registry, opts, state) do
-    case HostRegistry.fetch_enabled(host_id, registry) do
-      {:ok, %HostProfile{kind: :ssh} = profile} ->
-        child_opts =
-          [
-            profile: profile,
-            runtime_dir: state.runtime_dir
-          ] ++ Keyword.take(opts, [:connect_timeout_ms, :ssh_bin])
+  defp start_new_tunnel(profile, opts, state) do
+    child_opts =
+      [profile: profile, runtime_dir: state.runtime_dir] ++
+        Keyword.take(opts, [:connect_timeout_ms, :ssh_bin, :keyscan_bin])
 
-        case DynamicSupervisor.start_child(state.sup, {Tunnel, child_opts}) do
-          {:ok, pid} ->
-            mon = Process.monitor(pid)
-            next = Map.put(state.tunnels, host_id, %{pid: pid, mon: mon})
-            {:reply, {:ok, pid}, %{state | tunnels: next}}
-
-          {:error, reason} ->
-            {:reply, {:error, reason}, state}
-        end
-
-      {:ok, _other_kind} ->
-        {:reply, {:error, :not_an_ssh_host}, state}
+    case DynamicSupervisor.start_child(state.sup, {Tunnel, child_opts}) do
+      {:ok, pid} ->
+        entry = %{pid: pid, mon: Process.monitor(pid), revision: profile.revision}
+        {:reply, {:ok, pid, profile.revision}, put_in(state.tunnels[profile.id], entry)}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
@@ -270,21 +276,62 @@ defmodule RexWeb.SSH.Manager do
   defp test_ssh_host(%HostProfile{kind: :ssh} = profile, manager, backend, opts) do
     known_hosts = Trust.known_hosts_path(profile.known_hosts_path)
 
-    case Trust.verify_or_probe(profile.ssh_host, profile.ssh_port, known_hosts) do
+    case probe_key(profile, known_hosts, opts) do
       {:pending_approval, key_info} ->
-        {:pending_host_key, key_info}
+        {:pending_host_key, Map.put(key_info, :revision, profile.revision)}
 
       {:error, reason} ->
         {:error, reason}
 
       {:trusted, _key_info} ->
-        case ensure_tunnel(profile.id, Keyword.put(opts, :server, manager)) do
+        case ensure_tunnel(
+               profile.id,
+               Keyword.merge(opts, server: manager, revision: profile.revision)
+             ) do
           {:ok, local_sock} ->
             probe_bridge_socket(local_sock, profile, backend)
 
           {:error, reason} ->
             {:error, reason}
         end
+    end
+  end
+
+  defp probe_key(profile, known_hosts, opts) do
+    caller = self()
+    registry = Keyword.get(opts, :registry, HostRegistry)
+
+    {pid, monitor} =
+      spawn_monitor(fn ->
+        :ok = HostRegistry.subscribe()
+        owner_monitor = Process.monitor(caller)
+
+        result =
+          with {:ok, %{revision: revision}} when revision == profile.revision <-
+                 HostRegistry.fetch_enabled(profile.id, registry) do
+            Trust.verify_or_probe(
+              profile.ssh_host,
+              profile.ssh_port,
+              known_hosts,
+              Keyword.merge(Keyword.take(opts, [:keyscan_bin, :timeout_ms]),
+                owner_monitor: owner_monitor,
+                host_revision: profile.revision
+              )
+            )
+          else
+            _ -> {:error, :host_reconfigured}
+          end
+
+        send(caller, {:ssh_key_result, self(), result})
+      end)
+
+    receive do
+      {:ssh_key_result, ^pid, result} ->
+        Process.demonitor(monitor, [:flush])
+        result
+
+      {:DOWN, ^monitor, :process, ^pid, _} ->
+        {:error, :ssh_keyscan_failed}
     end
   end
 
@@ -325,6 +372,7 @@ defmodule RexWeb.SSH.Manager do
             {:ok,
              %{
                host_id: profile.id,
+               revision: profile.revision,
                rex_version: Map.get(version, "rex_version"),
                api_revision: Map.get(version, "api_revision"),
                observed_host_id: observed_host_id,

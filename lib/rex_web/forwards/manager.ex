@@ -108,6 +108,7 @@ defmodule RexWeb.Forwards.Manager do
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
+    :ok = HostRegistry.subscribe()
 
     {:ok,
      %{
@@ -120,7 +121,7 @@ defmodule RexWeb.Forwards.Manager do
   @impl true
   def handle_call({:open, session_token, attrs, opts}, _from, state) do
     with {:ok, spec} <- validate_loopback_spec(attrs),
-         {:ok, _host} <- HostRegistry.fetch_enabled(spec.host_id),
+         {:ok, %{revision: revision}} <- HostRegistry.fetch_enabled(spec.host_id),
          true <- active_count(state.forwards) < @max_forwards do
       id = "fwd-" <> Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
       backend = Keyword.get(opts, :backend) || state.default_backend || Config.rex_backend()
@@ -133,6 +134,7 @@ defmodule RexWeb.Forwards.Manager do
             Map.merge(spec, %{
               id: id,
               session_token: session_token,
+              host_revision: revision,
               worker_pid: worker_pid,
               listen_host: info.listen_host,
               listen_port: info.listen_port,
@@ -204,6 +206,17 @@ defmodule RexWeb.Forwards.Manager do
 
     Enum.each(to_close, fn {_id, rec} -> _ = stop_forward_record(rec) end)
     {:reply, :ok, %{state | forwards: Map.new(kept)}}
+  end
+
+  @impl true
+  def handle_info({:host_profile_changed, id, revision}, state) do
+    {obsolete, kept} =
+      Enum.split_with(state.forwards, fn {_id, forward} ->
+        forward.host_id == id and forward.host_revision == revision
+      end)
+
+    Enum.each(obsolete, fn {_id, forward} -> stop_forward_record(forward) end)
+    {:noreply, %{state | forwards: Map.new(kept)}}
   end
 
   @impl true
@@ -309,7 +322,7 @@ defmodule RexWeb.Forwards.Manager do
 
   defp public_record(rec) do
     rec
-    |> Map.drop([:session_token, :close_fn, :worker_pid])
+    |> Map.drop([:session_token, :close_fn, :worker_pid, :host_revision])
     |> Map.put(:instructions, tunnel_instructions(rec))
   end
 end

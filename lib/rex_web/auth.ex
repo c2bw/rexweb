@@ -218,6 +218,7 @@ defmodule RexWeb.Auth do
         grant = %{
           session_token: session_token,
           host_id: Map.get(attrs, :host_id, "local"),
+          host_revision: attrs[:host_revision],
           rex_session_id: Map.fetch!(attrs, :rex_session_id),
           block_id: Map.fetch!(attrs, :block_id),
           writable: Map.get(attrs, :writable, true),
@@ -252,7 +253,9 @@ defmodule RexWeb.Auth do
             {:reply, {:error, :invalid_grant}, state}
 
           {grant, remaining_grants} ->
-            if grant.session_token == session_token and grant.expires_at > now do
+            if grant.session_token == session_token and grant.expires_at > now and
+                 (is_nil(grant.host_revision) or
+                    RexWeb.HostRegistry.current?(grant.host_id, grant.host_revision)) do
               ref = Process.monitor(socket_pid)
               lease_key = {grant.host_id, grant.rex_session_id, grant.block_id}
               existing_writer = Map.get(state.writer_leases, lease_key)

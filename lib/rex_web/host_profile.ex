@@ -32,6 +32,7 @@ defmodule RexWeb.HostProfile do
 
   @enforce_keys [:id, :name, :kind]
   defstruct [
+    :revision,
     :id,
     :name,
     :kind,

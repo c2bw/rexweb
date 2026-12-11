@@ -1,8 +1,8 @@
 # RexWeb remote-only deployment (M26/M27) — no local Rex server required.
-# Uses declarative hosts configuration + persistent SQLite volume.
+# Uses persistent SQLite; add your first host in Settings.
 services:
   rexweb:
-    image: ghcr.io/c2bw/rexweb:0.1.0
+    image: ${REXWEB_IMAGE:-ghcr.io/c2bw/rexweb:0.1.0}
     restart: unless-stopped
     ports:
       - "127.0.0.1:4000:4000"
@@ -17,10 +17,8 @@ services:
       REXWEB_OPERATOR_PASSWORD_HASH_FILE: "/run/secrets/operator_password_hash"
       REXWEB_DATA_DIR: "/var/lib/rexweb"
       REXWEB_NO_LOCAL_HOST: "1"
-      REXWEB_HOSTS_CONFIG: "/etc/rexweb/hosts.json"
     volumes:
       - rexweb_data:/var/lib/rexweb
-      - ./hosts.json:/etc/rexweb/hosts.json:ro
     secrets:
       - secret_key_base
       - operator_password_hash

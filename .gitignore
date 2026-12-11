@@ -39,3 +39,7 @@ npm-debug.log
 /secrets/
 /deploy/secrets/
 
+
+/data/
+/deploy/data/
+.rexweb-secrets.*

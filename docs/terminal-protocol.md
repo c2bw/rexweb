@@ -100,8 +100,8 @@ All live captures were collected from an isolated temporary Rex 1.0.1 server (`-
 
 ## M6 reproducible checks
 
-The [browser and isolated Rex test guide](../e2e/README.md) replaces the historical one-off browser script above with checked-in commands. The [M6 verification report](m6-verification.md) records the current browser and server results. The [WASM provenance record](ghostty-wasm.md) identifies the exact Ghostty artifact and hash gates.
+The [browser and isolated Rex test guide](../e2e/README.md) documents the checked-in browser and server tests. The [WASM provenance record](ghostty-wasm.md) identifies the exact Ghostty artifact and hash gates.
 
 ## M7 recovery and fidelity evidence
 
-The [M7 report](m7-verification.md) records real restart, input, renderer, and capacity checks. Browser retention defaults to 5,000 scrollback lines and can be set with `REXWEB_SCROLLBACK_LINES`. The indicator marks when the browser's history limit is reached. The pinned Ghostty formatter formats the active screen, so prior contents of an inactive screen are outside the verified restore contract. [Pinned formatter API](https://github.com/ghostty-org/ghostty/blob/90c60853de95b1131cb560f443e429b22950bf1f/include/ghostty/vt/formatter.h)
+The browser suite includes restart, input, renderer, and capacity checks. Browser retention defaults to 5,000 scrollback lines and can be set with `REXWEB_SCROLLBACK_LINES`. The indicator marks when the browser's history limit is reached. The pinned Ghostty formatter formats the active screen, so prior contents of an inactive screen are outside the verified restore contract. [Pinned formatter API](https://github.com/ghostty-org/ghostty/blob/90c60853de95b1131cb560f443e429b22950bf1f/include/ghostty/vt/formatter.h)
