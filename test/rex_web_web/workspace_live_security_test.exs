@@ -747,4 +747,30 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
     render_hook(view, "remove_host_profile", %{"host_id" => "ui-ssh-1"})
     refute has_element?(view, "[data-testid='host-item-ui-ssh-1']")
   end
+
+  test "workspace chrome supports collapsible sidebar, zen focus mode, and sidebar host switcher",
+       %{conn: conn, password: password} do
+    {view, _conn} = mount_workspace(conn, password)
+
+    assert has_element?(view, "[data-testid='sidebar-host-switcher']")
+    assert has_element?(view, "[data-testid='toggle-sidebar-btn'][aria-pressed='true']")
+
+    # Collapse and re-expand desktop sidebar
+    view |> element("[data-testid='toggle-sidebar-btn']") |> render_click()
+    assert has_element?(view, "[data-testid='toggle-sidebar-btn'][aria-pressed='false']")
+    assert :sys.get_state(view.pid).socket.assigns.sidebar_collapsed == true
+
+    view |> element("[data-testid='toggle-sidebar-btn']") |> render_click()
+    assert :sys.get_state(view.pid).socket.assigns.sidebar_collapsed == false
+
+    # Enter and exit Zen Focus Mode
+    view |> element("[data-testid='toggle-zen-btn']") |> render_click()
+    assert :sys.get_state(view.pid).socket.assigns.zen_mode == true
+    refute has_element?(view, "[data-testid='toggle-sidebar-btn']")
+    assert has_element?(view, "[data-testid='exit-zen-btn']")
+
+    view |> element("[data-testid='exit-zen-btn']") |> render_click()
+    assert :sys.get_state(view.pid).socket.assigns.zen_mode == false
+    assert has_element?(view, "[data-testid='toggle-sidebar-btn']")
+  end
 end

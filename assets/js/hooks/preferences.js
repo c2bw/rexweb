@@ -9,6 +9,34 @@ const THEME_LABELS = {
   custom: "Custom",
 };
 
+const CHROME_THEME_COLORS = {
+  dark: "#0b0f11",
+  light: "#eef2f1",
+  nordic: "#1e232d",
+  "high-contrast": "#000000",
+  custom: "#0b0f11",
+};
+
+export function applyChromeTheme(themeName) {
+  let theme = themeName;
+  if (!theme) {
+    try {
+      theme = localStorage.getItem("rexweb:theme") || "dark";
+    } catch {
+      theme = "dark";
+    }
+  }
+  const normalized = Object.hasOwn(THEME_LABELS, theme) ? theme : "dark";
+  if (typeof document !== "undefined") {
+    document.documentElement.dataset.rexTheme = normalized;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta && Object.hasOwn(CHROME_THEME_COLORS, normalized)) {
+      meta.setAttribute("content", CHROME_THEME_COLORS[normalized]);
+    }
+  }
+  return normalized;
+}
+
 export const PreferencesHook = {
   mounted() {
     this.syncButtons();
@@ -71,6 +99,7 @@ export const PreferencesHook = {
   syncButtons() {
     const theme = this.getTheme();
     const size = this.getFontSize();
+    applyChromeTheme(theme);
     const themeLabel = this.el.querySelector("[data-pref-theme-label]");
     if (themeLabel) themeLabel.textContent = Object.hasOwn(THEME_LABELS, theme) ? THEME_LABELS[theme] : "Dark";
     const sizeLabel = this.el.querySelector("[data-pref-size-label]");
@@ -142,7 +171,9 @@ export const AppearanceControlsHook = {
       }
     };
     const themeSel = this.el.querySelector('[data-pref-select="theme"]');
-    if (themeSel) themeSel.value = read("theme", "dark");
+    const theme = read("theme", "dark");
+    if (themeSel) themeSel.value = theme;
+    applyChromeTheme(theme);
     const fontSel = this.el.querySelector('[data-pref-select="font_family"]');
     if (fontSel) fontSel.value = read("font_family", "monospace");
     const cursorSel = this.el.querySelector('[data-pref-select="cursor_style"]');

@@ -398,6 +398,22 @@ defmodule RexWeb.Actions.Registry do
         validate_args: &no_args/2
       },
       %Action{
+        id: "workspace.toggle_sidebar",
+        group: :workspace,
+        title: "Toggle Sessions Sidebar",
+        description: "Collapse or expand the desktop sessions sidebar",
+        availability: fn _ctx -> :available end,
+        validate_args: &no_args/2
+      },
+      %Action{
+        id: "workspace.toggle_zen",
+        group: :workspace,
+        title: "Toggle Zen Focus Mode",
+        description: "Hide workspace chrome to maximize terminal space",
+        availability: fn _ctx -> :available end,
+        validate_args: &no_args/2
+      },
+      %Action{
         id: "workspace.forwards",
         group: :workspace,
         title: "Open Port Forwards & File Downloads",

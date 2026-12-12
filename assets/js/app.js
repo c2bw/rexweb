@@ -25,11 +25,14 @@ import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/rex_web"
 import {TerminalHook} from "./terminal/terminal_hook"
 import {SplitPaneHook} from "./hooks/split_pane"
-import {PreferencesHook, AppearanceControlsHook} from "./hooks/preferences"
+import {PreferencesHook, AppearanceControlsHook, applyChromeTheme} from "./hooks/preferences"
 import {CommandPaletteHook} from "./hooks/command_palette"
 import {KeymapHook} from "./hooks/keymap"
 import {MobileToolbarHook} from "./hooks/mobile_keyboard"
 import {TabDragHook} from "./hooks/tab_drag"
+
+applyChromeTheme()
+window.addEventListener("rexweb:prefs-changed", () => applyChromeTheme())
 
 const selectionKey = "rexweb:workspace_session"
 const WorkspaceSelection = {

@@ -13,6 +13,7 @@ defmodule RexWebWeb.WorkspaceLive do
   import RexWebWeb.WorkspaceComponents
   import RexWebWeb.CommandPalette
   import RexWebWeb.WorkspacePanels
+  import RexWebWeb.Icons
 
   alias RexWeb.Actions.{Context, Dispatcher, Keymap, Registry, RexBridge}
   alias RexWeb.Activity.Reducer, as: ActivityReducer
@@ -58,6 +59,8 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:session_filter, "")
       |> assign(:mobile_nav_open, false)
       |> assign(:mobile_tiled_view, false)
+      |> assign(:sidebar_collapsed, false)
+      |> assign(:zen_mode, false)
       |> assign(:active_panel, nil)
       |> assign(:selected_host_id, default_host)
       |> assign(:host_generation, 0)
@@ -1447,13 +1450,39 @@ defmodule RexWebWeb.WorkspaceLive do
   end
 
   @impl true
+  def handle_event("toggle_sidebar", _params, socket) do
+    {:noreply, assign(socket, :sidebar_collapsed, not socket.assigns.sidebar_collapsed)}
+  end
+
+  @impl true
+  def handle_event("toggle_zen_mode", _params, socket) do
+    {:noreply, assign(socket, :zen_mode, not socket.assigns.zen_mode)}
+  end
+
+  @impl true
+  def handle_event("open_activity_filtered", %{"group" => group}, socket)
+      when group in ["all", "working", "attention", "finished"] do
+    socket =
+      socket
+      |> assign(:activity_filter, group)
+      |> open_panel(:activity)
+
+    {:noreply, socket}
+  end
+
+  @impl true
   def render(assigns) do
+    activity_counts = ActivityReducer.counts(assigns.activity_index)
+    enabled_hosts = Enum.filter(assigns.hosts, & &1.enabled?)
+
     assigns =
       assign(assigns,
         overlay_id: workspace_overlay(assigns),
         pane_statuses: if(assigns.stale?, do: %{}, else: assigns.program_statuses),
         visible_sessions: filter_sessions(assigns.sessions, assigns.session_filter),
-        selected_host: Enum.find(assigns.hosts, &(&1.id == assigns.selected_host_id))
+        selected_host: Enum.find(assigns.hosts, &(&1.id == assigns.selected_host_id)),
+        enabled_hosts: enabled_hosts,
+        activity_counts: activity_counts
       )
 
     ~H"""
@@ -1462,10 +1491,14 @@ defmodule RexWebWeb.WorkspaceLive do
       phx-hook="WorkspaceSelection"
       data-session-id={@selected_session_id}
       data-overlay={@overlay_id}
-      class="rex-workspace h-dvh w-full text-zinc-100 flex flex-col overflow-hidden font-sans"
+      data-zen={to_string(@zen_mode)}
+      class="rex-workspace h-dvh w-full flex flex-col overflow-hidden font-sans"
     >
-      <header class="rex-topbar h-[3.25rem] shrink-0 border-b px-2.5 lg:px-4 flex items-center justify-between text-xs gap-2 lg:gap-4">
-        <div class="flex items-center gap-2 lg:gap-3 min-w-0">
+      <header
+        :if={not @zen_mode}
+        class="rex-topbar h-11 shrink-0 border-b px-2.5 lg:px-3.5 flex items-center justify-between text-xs gap-2 lg:gap-3"
+      >
+        <div class="flex items-center gap-1.5 lg:gap-2.5 min-w-0">
           <button
             type="button"
             phx-click="toggle_mobile_nav"
@@ -1473,30 +1506,42 @@ defmodule RexWebWeb.WorkspaceLive do
             aria-expanded={to_string(@mobile_nav_open)}
             aria-controls="workspace-sessions"
             data-testid="mobile-nav-btn"
-            class="rex-control lg:hidden inline-flex size-10 items-center justify-center rounded-lg text-base"
+            class="rex-control lg:hidden inline-flex size-9 items-center justify-center rounded-lg"
           >
-            <span aria-hidden="true">☰</span>
+            <.ui_icon name={:menu} class="size-4" />
           </button>
-          <div class="flex shrink-0 items-center gap-1.5 lg:gap-2">
-            <img src={~p"/images/rexweb-192.png"} alt="" width="28" height="28" class="rounded-md" />
-            <span class="text-sm font-semibold tracking-tight text-zinc-100">RexWeb</span>
+          <button
+            type="button"
+            phx-click="toggle_sidebar"
+            aria-label="Toggle sessions sidebar"
+            aria-pressed={to_string(not @sidebar_collapsed)}
+            aria-controls="workspace-sessions"
+            data-testid="toggle-sidebar-btn"
+            title={if @sidebar_collapsed, do: "Show sidebar", else: "Collapse sidebar"}
+            class="rex-quiet-control hidden lg:inline-flex size-7 items-center justify-center rounded-md"
+          >
+            <.ui_icon name={:sidebar} class="size-4" />
+          </button>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <img src={~p"/images/rexweb-192.png"} alt="" width="24" height="24" class="rounded-md" />
+            <span class="text-sm font-semibold tracking-tight">RexWeb</span>
           </div>
           <span
             :if={@view}
-            class="lg:hidden text-zinc-400 truncate max-w-[120px]"
+            class="lg:hidden rex-text-muted truncate max-w-[120px]"
           >
             {@view.label}
           </span>
           <span
             :if={@server_version}
-            class="hidden lg:inline truncate border-l border-zinc-700/70 pl-3 font-mono text-[11px] text-zinc-400"
+            class="hidden xl:inline truncate border-l rex-border pl-2.5 font-mono text-[11px] rex-text-muted"
             data-testid="server-version"
           >
             Rex {@server_version["rex_version"]} (API rev {@server_version["api_revision"]})
           </span>
           <span
             :if={@connection_error}
-            class="text-red-400 truncate"
+            class="text-rose-400 truncate"
             data-testid="connection-error"
           >
             {@connection_error}
@@ -1505,7 +1550,7 @@ defmodule RexWebWeb.WorkspaceLive do
             :if={@selection_notice}
             role="status"
             data-testid="selection-notice"
-            class="min-w-0 truncate text-amber-300"
+            class="min-w-0 truncate text-amber-400"
           >
             {@selection_notice}
           </span>
@@ -1524,50 +1569,46 @@ defmodule RexWebWeb.WorkspaceLive do
           </span>
         </div>
 
-        <div class="flex items-center gap-1.5 lg:gap-2 shrink-0">
+        <div class="flex items-center gap-1 lg:gap-1.5 shrink-0">
           <div
-            id="rexweb-prefs-bar"
-            phx-hook="PreferencesHook"
-            phx-update="ignore"
-            class="hidden lg:flex items-center gap-1 border-r border-zinc-800 pr-2 mr-1"
+            :if={@activity_counts.attention > 0 || @activity_counts.working > 0}
+            data-testid="topbar-activity-pill"
+            class="hidden sm:flex items-center gap-1 mr-0.5"
           >
             <button
+              :if={@activity_counts.attention > 0}
               type="button"
-              data-pref-action="font-dec"
-              title="Decrease terminal font size"
-              class="rex-control min-h-7 rounded px-1.5"
+              phx-click="open_activity_filtered"
+              phx-value-group="attention"
+              title="View panes needing attention"
+              class="inline-flex items-center gap-1 rounded-full border border-amber-600/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/25 transition-colors"
             >
-              A-
-            </button>
-            <span data-pref-size-label class="text-[11px] text-zinc-400 font-mono w-8 text-center">
-              14px
-            </span>
-            <button
-              type="button"
-              data-pref-action="font-inc"
-              title="Increase terminal font size"
-              class="rex-control min-h-7 rounded px-1.5"
-            >
-              A+
+              <span class="size-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+              {@activity_counts.attention} attention
             </button>
             <button
+              :if={@activity_counts.working > 0}
               type="button"
-              data-pref-action="toggle-theme"
-              title="Toggle terminal dark/light theme"
-              class="rex-control ml-1 min-h-7 rounded px-2"
+              phx-click="open_activity_filtered"
+              phx-value-group="working"
+              title="View working agents"
+              class="inline-flex items-center gap-1 rounded-full border border-sky-600/60 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25 transition-colors"
             >
-              <span data-pref-theme-label>Dark</span>
+              <span class="size-1.5 rounded-full bg-sky-400" aria-hidden="true" />
+              {@activity_counts.working} working
             </button>
           </div>
+
           <button
             type="button"
             phx-click="open_panel"
             phx-value-panel="appearance"
             data-testid="open-appearance-btn"
             title="Appearance & Theme Settings"
-            class="rex-quiet-control hidden lg:inline-flex items-center rounded-md px-2 py-1.5"
+            class="rex-quiet-control hidden lg:inline-flex items-center gap-1.5 rounded-md px-2 py-1"
           >
-            Theme
+            <.ui_icon name={:theme} class="size-3.5" />
+            <span>Theme</span>
           </button>
           <button
             type="button"
@@ -1575,9 +1616,10 @@ defmodule RexWebWeb.WorkspaceLive do
             phx-value-panel="activity"
             data-testid="open-activity-btn"
             title="Hosts & Activity Center"
-            class="rex-quiet-control hidden lg:inline-flex items-center rounded-md px-2 py-1.5"
+            class="rex-quiet-control hidden lg:inline-flex items-center gap-1.5 rounded-md px-2 py-1"
           >
-            Hosts &amp; Activity
+            <.ui_icon name={:server} class="size-3.5" />
+            <span>Hosts</span>
           </button>
           <button
             type="button"
@@ -1585,9 +1627,10 @@ defmodule RexWebWeb.WorkspaceLive do
             phx-value-panel="forwards"
             data-testid="open-forwards-btn"
             title="Port Forwards & Downloads"
-            class="rex-quiet-control hidden lg:inline-flex items-center rounded-md px-2 py-1.5"
+            class="rex-quiet-control hidden lg:inline-flex items-center gap-1.5 rounded-md px-2 py-1"
           >
-            Forwards
+            <.ui_icon name={:forwards} class="size-3.5" />
+            <span>Forwards</span>
           </button>
           <button
             type="button"
@@ -1595,28 +1638,34 @@ defmodule RexWebWeb.WorkspaceLive do
             id="workspace-palette-button"
             data-testid="open-palette-btn"
             title="Open Command Palette (Ctrl+Shift+P)"
-            class="rex-control flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 lg:min-h-8"
+            class="rex-control flex min-h-8 items-center gap-1.5 rounded-md px-2.5 lg:min-h-7"
           >
+            <.ui_icon name={:command} class="size-3.5" />
             <span>Palette</span>
-            <kbd class="hidden sm:inline rounded bg-zinc-900 px-1 text-[10px] text-zinc-400">
+            <kbd class="rex-kbd hidden sm:inline rounded px-1 text-[10px]">
               Ctrl ⇧ P
             </kbd>
           </button>
           <button
             type="button"
-            phx-click="refresh_workspace"
-            class="rex-quiet-control hidden lg:inline-flex items-center rounded-md px-2 py-1.5"
+            phx-click="toggle_zen_mode"
+            data-testid="toggle-zen-btn"
+            title="Zen Focus Mode (hide chrome)"
+            aria-label="Enter Zen Focus Mode"
+            class="rex-quiet-control hidden lg:inline-flex size-7 items-center justify-center rounded-md"
           >
-            Refresh
+            <.ui_icon name={:zen} class="size-3.5" />
           </button>
           <form action="/logout" method="post" class="inline">
             <input type="hidden" name="_csrf_token" value={Plug.CSRFProtection.get_csrf_token()} />
             <button
               type="submit"
               data-testid="logout-btn"
-              class="rex-quiet-control min-h-9 rounded-md px-2 lg:min-h-8 hover:text-red-200"
+              title="Sign out"
+              class="rex-quiet-control inline-flex items-center gap-1 min-h-8 rounded-md px-2 lg:min-h-7 hover:text-rose-300"
             >
-              Sign out
+              <.ui_icon name={:logout} class="size-3.5" />
+              <span class="hidden sm:inline">Sign out</span>
             </button>
           </form>
         </div>
@@ -1656,38 +1705,125 @@ defmodule RexWebWeb.WorkspaceLive do
           data-testid="sessions-sidebar"
           class={[
             "rex-sidebar shrink-0 border-r flex-col min-h-0",
-            if(@mobile_nav_open,
-              do:
-                "fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] shadow-2xl lg:static lg:w-56 lg:shadow-none",
-              else: "hidden lg:flex lg:w-56"
-            )
+            cond do
+              @zen_mode ->
+                "hidden"
+
+              @mobile_nav_open ->
+                "fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] shadow-2xl lg:static lg:w-56 lg:shadow-none"
+
+              @sidebar_collapsed ->
+                "hidden"
+
+              true ->
+                "hidden lg:flex lg:w-56"
+            end
           ]}
         >
-          <div class="rex-sidebar-heading flex items-center justify-between gap-2 px-3 pt-3 pb-2">
-            <h2 class="text-sm font-semibold tracking-tight text-zinc-100">Sessions</h2>
-            <div class="flex items-center gap-1.5">
-              <button
-                :if={@connection_status == :connected}
-                type="button"
-                phx-click="create_session"
-                data-testid="new-session-btn"
-                class="rex-primary min-h-8 rounded-md px-2.5 text-xs"
-              >
-                + New
-              </button>
-              <button
-                type="button"
-                phx-click="close_mobile_nav"
-                aria-label="Close sessions drawer"
-                data-overlay-focus
-                class="rex-control lg:hidden size-9 rounded-md text-lg"
-              >
-                ×
-              </button>
+          <div
+            data-testid="sidebar-host-switcher"
+            class="rex-sidebar-heading border-b rex-border px-2.5 pb-2.5 space-y-1.5"
+          >
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[10px] font-semibold uppercase tracking-wider rex-text-muted">
+                Host
+              </span>
+              <div class="flex items-center gap-1">
+                <button
+                  type="button"
+                  phx-click="open_panel"
+                  phx-value-panel="activity"
+                  title="Manage hosts & activity"
+                  class="rex-quiet-control rounded px-1.5 py-0.5 text-[10px]"
+                >
+                  Manage
+                </button>
+                <button
+                  type="button"
+                  phx-click="close_mobile_nav"
+                  aria-label="Close sessions drawer"
+                  data-overlay-focus
+                  class="rex-control lg:hidden inline-flex size-8 items-center justify-center rounded-md"
+                >
+                  <.ui_icon name={:close} class="size-4" />
+                </button>
+              </div>
             </div>
+
+            <div :if={length(@enabled_hosts) > 1} class="flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                class={[
+                  "rex-status-dot shrink-0",
+                  cond do
+                    @connection_status == :connected -> "rex-status-online"
+                    @connection_status == :connecting -> "rex-status-connecting"
+                    true -> nil
+                  end
+                ]}
+              />
+              <form id="sidebar-host-form" phx-change="select_host" class="min-w-0 flex-1">
+                <select
+                  name="host_id"
+                  aria-label="Active Rex host"
+                  data-testid="sidebar-host-select"
+                  class="rex-input w-full rounded-md px-2 py-1 text-xs font-medium truncate"
+                >
+                  <option
+                    :for={h <- @enabled_hosts}
+                    value={h.id}
+                    selected={h.id == @selected_host_id}
+                  >
+                    {h.name}
+                  </option>
+                </select>
+              </form>
+            </div>
+
+            <button
+              :if={length(@enabled_hosts) <= 1}
+              type="button"
+              phx-click="open_panel"
+              phx-value-panel="activity"
+              class="rex-control w-full flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs"
+            >
+              <span class="flex min-w-0 items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  class={[
+                    "rex-status-dot shrink-0",
+                    cond do
+                      @connection_status == :connected -> "rex-status-online"
+                      @connection_status == :connecting -> "rex-status-connecting"
+                      true -> nil
+                    end
+                  ]}
+                />
+                <span class="truncate font-medium">
+                  {if @selected_host, do: @selected_host.name, else: "Add a Rex host…"}
+                </span>
+              </span>
+              <.ui_icon name={:chevron_down} class="size-3.5 shrink-0 rex-text-muted" />
+            </button>
           </div>
 
-          <div class="px-3 pb-3">
+          <div class="flex items-center justify-between gap-2 px-3 pt-2.5 pb-2">
+            <h2 class="text-[11px] font-semibold uppercase tracking-wider rex-text-muted">
+              Sessions
+            </h2>
+            <button
+              :if={@connection_status == :connected}
+              type="button"
+              phx-click="create_session"
+              data-testid="new-session-btn"
+              class="rex-primary inline-flex items-center gap-1 min-h-7 rounded-md px-2 text-xs"
+            >
+              <.ui_icon name={:plus} class="size-3" />
+              <span>New</span>
+            </button>
+          </div>
+
+          <div class="px-2.5 pb-2.5">
             <form id="session-filter-form" phx-change="filter_sessions" role="search">
               <input
                 type="search"
@@ -1696,13 +1832,13 @@ defmodule RexWebWeb.WorkspaceLive do
                 placeholder="Filter sessions…"
                 aria-label="Filter sessions"
                 data-testid="session-filter-input"
-                class="rex-filter w-full rounded-md px-2.5 py-1.5 text-base lg:text-xs"
+                class="rex-filter w-full rounded-md px-2.5 py-1 text-base lg:text-xs"
               />
             </form>
           </div>
 
-          <div class="flex-1 overflow-y-auto p-2 space-y-1">
-            <p :if={@visible_sessions == []} role="status" class="px-2 py-3 text-xs text-zinc-400">
+          <div class="flex-1 overflow-y-auto px-2 pb-2 space-y-1">
+            <p :if={@visible_sessions == []} role="status" class="px-2 py-3 text-xs rex-text-muted">
               {cond do
                 @connection_status != :connected -> "Connect to a Rex host to see its sessions."
                 @sessions == [] -> "No Rex sessions yet."
@@ -1714,10 +1850,7 @@ defmodule RexWebWeb.WorkspaceLive do
               :for={session <- @visible_sessions}
               class={[
                 "rex-session group flex min-w-0 items-center gap-1 rounded-lg px-2 py-1 text-xs",
-                if(@selected_session_id == session.id,
-                  do: "rex-session-selected",
-                  else: "text-zinc-300"
-                )
+                if(@selected_session_id == session.id, do: "rex-session-selected")
               ]}
             >
               <form
@@ -1733,16 +1866,16 @@ defmodule RexWebWeb.WorkspaceLive do
                   value={session.label}
                   autofocus
                   aria-label="Session name"
-                  class="rex-filter w-full min-w-0 rounded px-1.5 py-0.5 text-base text-zinc-100 lg:text-xs"
+                  class="rex-filter w-full min-w-0 rounded px-1.5 py-0.5 text-base lg:text-xs"
                 />
                 <button
                   type="button"
                   phx-click="cancel_rename"
                   data-escape-dismiss
                   aria-label="Cancel rename"
-                  class="text-zinc-400 hover:text-white"
+                  class="rex-quiet-control inline-flex size-6 items-center justify-center rounded"
                 >
-                  ×
+                  <.ui_icon name={:close} class="size-3.5" />
                 </button>
               </form>
               <button
@@ -1753,10 +1886,16 @@ defmodule RexWebWeb.WorkspaceLive do
                 id={"session-item-#{session.id}"}
                 data-testid={"session-item-#{session.id}"}
                 aria-current={if @selected_session_id == session.id, do: "true"}
-                class="flex-1 min-w-0 truncate py-2 text-left lg:py-1"
+                class="flex-1 min-w-0 flex items-center justify-between gap-1.5 py-1.5 text-left lg:py-1"
                 title={session.id}
               >
-                {session.label}
+                <span class="truncate">{session.label}</span>
+                <span
+                  :if={@selected_session_id == session.id && @view && length(@view.windows) > 1}
+                  class="shrink-0 rounded px-1 py-0.25 text-[10px] font-mono opacity-75"
+                >
+                  {length(@view.windows)}
+                </span>
               </button>
               <button
                 :if={@renaming_session_id != session.id}
@@ -1765,9 +1904,9 @@ defmodule RexWebWeb.WorkspaceLive do
                 phx-value-session_id={session.id}
                 title="Rename session"
                 aria-label="Rename session"
-                class="rex-quiet-control size-7 shrink-0 rounded lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
+                class="rex-quiet-control inline-flex size-6 shrink-0 items-center justify-center rounded lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
               >
-                ✎
+                <.ui_icon name={:edit} class="size-3" />
               </button>
               <button
                 type="button"
@@ -1775,9 +1914,9 @@ defmodule RexWebWeb.WorkspaceLive do
                 phx-value-session_id={session.id}
                 title="Destroy session"
                 aria-label="Destroy session"
-                class="rex-quiet-control size-7 shrink-0 rounded hover:text-red-200 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
+                class="rex-quiet-control inline-flex size-6 shrink-0 items-center justify-center rounded hover:text-rose-300 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
               >
-                ×
+                <.ui_icon name={:close} class="size-3.5" />
               </button>
             </div>
           </div>
@@ -1787,130 +1926,157 @@ defmodule RexWebWeb.WorkspaceLive do
               type="button"
               phx-click="open_panel"
               phx-value-panel="appearance"
-              class="rex-control min-h-10 rounded-md px-2"
+              class="rex-control inline-flex items-center justify-center gap-1.5 min-h-10 rounded-md px-2"
             >
-              Theme
+              <.ui_icon name={:theme} class="size-3.5" />
+              <span>Theme</span>
             </button>
             <button
               type="button"
               phx-click="open_panel"
               phx-value-panel="activity"
-              class="rex-control min-h-10 rounded-md px-2"
+              class="rex-control inline-flex items-center justify-center gap-1.5 min-h-10 rounded-md px-2"
             >
-              Hosts &amp; Activity
+              <.ui_icon name={:server} class="size-3.5" />
+              <span>Hosts</span>
             </button>
             <button
               type="button"
               phx-click="open_panel"
               phx-value-panel="forwards"
-              class="rex-control min-h-10 rounded-md px-2"
+              class="rex-control inline-flex items-center justify-center gap-1.5 min-h-10 rounded-md px-2"
             >
-              Forwards
+              <.ui_icon name={:forwards} class="size-3.5" />
+              <span>Forwards</span>
             </button>
             <button
               type="button"
               phx-click="refresh_workspace"
-              class="rex-control min-h-10 rounded-md px-2"
+              class="rex-control inline-flex items-center justify-center gap-1.5 min-h-10 rounded-md px-2"
             >
-              Refresh
+              <.ui_icon name={:refresh} class="size-3.5" />
+              <span>Refresh</span>
             </button>
           </div>
         </aside>
 
-        <section class="flex-1 flex flex-col min-w-0 min-h-0 bg-zinc-950">
+        <section class="rex-workspace-stage flex-1 flex flex-col min-w-0 min-h-0">
           <div
             :if={@view}
             id="workspace-tab-bar"
             phx-hook="TabDragHook"
-            class="rex-tab-bar min-w-0 shrink-0 border-b px-2 flex items-center gap-1 overflow-x-auto rex-no-scrollbar text-xs"
+            class="rex-tab-bar min-w-0 shrink-0 border-b px-2 flex items-center justify-between gap-2 text-xs"
           >
-            <div
-              :for={win <- @view.windows}
-              draggable="true"
-              data-window-id={win.id}
-              class={[
-                "rex-tab group flex h-9 items-center gap-1 rounded-md border px-2 shrink-0 cursor-grab active:cursor-grabbing",
-                if(@active_window && @active_window.id == win.id,
-                  do: "rex-tab-selected",
-                  else: "text-zinc-400"
-                )
-              ]}
-            >
-              <form
-                :if={@renaming_window_id == win.id}
-                phx-submit="submit_rename_window"
-                data-escape-scope
-                class="flex items-center gap-1"
+            <div class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rex-no-scrollbar">
+              <div
+                :for={win <- @view.windows}
+                draggable="true"
+                data-window-id={win.id}
+                class={[
+                  "rex-tab group flex h-7 items-center gap-1 rounded-md border px-2 shrink-0 cursor-grab active:cursor-grabbing",
+                  if(@active_window && @active_window.id == win.id, do: "rex-tab-selected")
+                ]}
               >
-                <input type="hidden" name="window_id" value={win.id} />
-                <input
-                  type="text"
-                  name="label"
-                  value={win.label}
-                  autofocus
-                  class="w-28 rounded border border-zinc-600 bg-zinc-950 px-1 py-0.5 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                <form
+                  :if={@renaming_window_id == win.id}
+                  phx-submit="submit_rename_window"
+                  data-escape-scope
+                  class="flex items-center gap-1"
+                >
+                  <input type="hidden" name="window_id" value={win.id} />
+                  <input
+                    type="text"
+                    name="label"
+                    value={win.label}
+                    autofocus
+                    class="rex-input w-28 rounded px-1.5 py-0.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    phx-click="cancel_rename"
+                    data-escape-dismiss
+                    aria-label="Cancel rename"
+                    class="rex-quiet-control inline-flex size-5 items-center justify-center rounded"
+                  >
+                    <.ui_icon name={:close} class="size-3" />
+                  </button>
+                </form>
+                <button
+                  :if={@renaming_window_id != win.id}
+                  type="button"
+                  phx-click="select_window"
+                  phx-value-window_id={win.id}
+                  id={"window-tab-#{win.id}"}
+                  data-testid={"window-tab-#{win.id}"}
+                  aria-current={if @active_window && @active_window.id == win.id, do: "true"}
+                  class="max-w-40 truncate py-0.5 text-left font-medium"
+                >
+                  {win.label}
+                </button>
+                <.agent_status
+                  state={
+                    ProgramStatus.highest(Enum.map(win.terminal_ids, &Map.get(@pane_statuses, &1)))
+                  }
+                  test_id={"tab-agent-status-#{win.id}"}
                 />
                 <button
+                  :if={@renaming_window_id != win.id}
                   type="button"
-                  phx-click="cancel_rename"
-                  data-escape-dismiss
-                  aria-label="Cancel rename"
-                  class="text-zinc-400 hover:text-white"
+                  phx-click="start_rename_window"
+                  phx-value-window_id={win.id}
+                  title="Rename tab"
+                  aria-label="Rename tab"
+                  class="rex-quiet-control inline-flex size-5 items-center justify-center rounded lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
                 >
-                  ×
+                  <.ui_icon name={:edit} class="size-3" />
                 </button>
-              </form>
-              <button
-                :if={@renaming_window_id != win.id}
-                type="button"
-                phx-click="select_window"
-                phx-value-window_id={win.id}
-                id={"window-tab-#{win.id}"}
-                data-testid={"window-tab-#{win.id}"}
-                aria-current={if @active_window && @active_window.id == win.id, do: "true"}
-                class="max-w-40 truncate py-1 text-left"
-              >
-                {win.label}
-              </button>
-              <.agent_status
-                state={
-                  ProgramStatus.highest(Enum.map(win.terminal_ids, &Map.get(@pane_statuses, &1)))
-                }
-                test_id={"tab-agent-status-#{win.id}"}
-              />
-              <button
-                :if={@renaming_window_id != win.id}
-                type="button"
-                phx-click="start_rename_window"
-                phx-value-window_id={win.id}
-                title="Rename tab"
-                aria-label="Rename tab"
-                class="rex-quiet-control size-7 rounded lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
-              >
-                ✎
-              </button>
+                <button
+                  type="button"
+                  phx-click="close_window"
+                  phx-value-window_id={win.id}
+                  title="Close tab"
+                  aria-label="Close tab"
+                  class="rex-quiet-control inline-flex size-5 items-center justify-center rounded hover:text-rose-300"
+                >
+                  <.ui_icon name={:close} class="size-3" />
+                </button>
+              </div>
+
               <button
                 type="button"
-                phx-click="close_window"
-                phx-value-window_id={win.id}
-                title="Close tab"
-                aria-label="Close tab"
-                class="rex-quiet-control size-7 rounded hover:text-red-200"
+                phx-click="create_window"
+                data-testid="new-window-btn"
+                title="New tab"
+                class="rex-quiet-control inline-flex items-center gap-1 min-h-7 shrink-0 rounded-md px-2"
               >
-                ×
+                <.ui_icon name={:plus} class="size-3" />
+                <span>Tab</span>
               </button>
             </div>
 
             <button
+              :if={@zen_mode}
               type="button"
-              phx-click="create_window"
-              data-testid="new-window-btn"
-              title="New tab"
-              class="rex-quiet-control min-h-8 shrink-0 rounded-md px-2"
+              phx-click="toggle_zen_mode"
+              data-testid="exit-zen-btn"
+              title="Exit Zen Focus Mode"
+              class="rex-control inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px]"
             >
-              + Tab
+              <.ui_icon name={:zen_exit} class="size-3" />
+              <span>Exit Zen</span>
             </button>
           </div>
+
+          <button
+            :if={@zen_mode && is_nil(@view)}
+            type="button"
+            phx-click="toggle_zen_mode"
+            data-testid="exit-zen-btn"
+            class="rex-control fixed top-3 right-3 z-40 inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs shadow-lg"
+          >
+            <.ui_icon name={:zen_exit} class="size-3.5" />
+            <span>Exit Zen</span>
+          </button>
 
           <div
             :if={@active_window && length(@active_window.terminal_ids) > 1}
@@ -1926,10 +2092,10 @@ defmodule RexWebWeb.WorkspaceLive do
                 data-testid={"mobile-pane-pill-#{bid}"}
                 aria-pressed={to_string(@active_window.focused_block_id == bid)}
                 class={[
-                  "flex min-h-8 shrink-0 items-center gap-1.5 rounded border px-2",
+                  "flex min-h-8 shrink-0 items-center gap-1.5 rounded-md border px-2.5 font-medium transition-colors",
                   if(@active_window.focused_block_id == bid,
-                    do: "border-emerald-500/70 bg-emerald-600/20 text-emerald-200",
-                    else: "border-zinc-700 bg-zinc-800 text-zinc-400"
+                    do: "rex-tab-selected",
+                    else: "rex-control"
                   )
                 ]}
               >
@@ -2036,35 +2202,38 @@ defmodule RexWebWeb.WorkspaceLive do
               style={floating_layer_style(layer.bounds, z_idx)}
               class="absolute rounded-md border border-emerald-600/60 bg-zinc-950/95 shadow-2xl flex flex-col overflow-hidden"
             >
-              <div class="h-6 shrink-0 bg-zinc-900 border-b border-zinc-800 px-2 flex items-center justify-between text-[10px] text-zinc-300">
+              <div class="rex-pane-header h-7 shrink-0 border-b px-2 flex items-center justify-between text-[10px]">
                 <span class="truncate font-mono">Floating · {layer.id}</span>
-                <div class="flex items-center gap-1">
+                <div class="flex items-center gap-0.5">
                   <button
                     type="button"
                     phx-click="layer_raise"
                     phx-value-layer_id={layer.id}
                     title="Raise floating layer"
-                    class="rounded px-1 hover:bg-zinc-800"
+                    aria-label="Raise floating layer"
+                    class="rex-quiet-control inline-flex size-5 items-center justify-center rounded"
                   >
-                    ↑
+                    <.ui_icon name={:arrow_up} class="size-3" />
                   </button>
                   <button
                     type="button"
                     phx-click="layer_minimize"
                     phx-value-layer_id={layer.id}
                     title="Minimize floating layer"
-                    class="rounded px-1 hover:bg-zinc-800"
+                    aria-label="Minimize floating layer"
+                    class="rex-quiet-control inline-flex size-5 items-center justify-center rounded"
                   >
-                    _
+                    <.ui_icon name={:minimize} class="size-3" />
                   </button>
                   <button
                     type="button"
                     phx-click="layer_close"
                     phx-value-layer_id={layer.id}
                     title="Close floating layer"
-                    class="rounded px-1 hover:bg-red-900/70 hover:text-red-200"
+                    aria-label="Close floating layer"
+                    class="rex-quiet-control inline-flex size-5 items-center justify-center rounded hover:text-rose-300"
                   >
-                    ×
+                    <.ui_icon name={:close} class="size-3" />
                   </button>
                 </div>
               </div>
@@ -2084,26 +2253,79 @@ defmodule RexWebWeb.WorkspaceLive do
 
           <.mobile_toolbar :if={@active_window} />
 
-          <footer class="rex-status-bar hidden h-7 shrink-0 items-center justify-between gap-3 border-t px-3 text-[11px] text-zinc-400 lg:flex">
+          <footer
+            :if={not @zen_mode}
+            class="rex-status-bar hidden h-7 shrink-0 items-center justify-between gap-3 border-t px-3 text-[11px] rex-text-muted lg:flex"
+          >
             <div class="flex min-w-0 items-center gap-2.5">
               <span data-testid="connection-status" class="flex shrink-0 items-center gap-1.5">
                 <span
                   aria-hidden="true"
                   class={[
                     "rex-status-dot",
-                    if(@connection_status == :connected, do: "rex-status-online")
+                    cond do
+                      @connection_status == :connected -> "rex-status-online"
+                      @connection_status == :connecting -> "rex-status-connecting"
+                      true -> nil
+                    end
                   ]}
                 />
                 {if @connection_status == :connected, do: "Rex Connected", else: "Disconnected"}
               </span>
-              <span :if={@selected_host} class="truncate border-l border-zinc-700 pl-2.5">
+              <span :if={@selected_host} class="truncate border-l rex-border pl-2.5">
                 {@selected_host.name}
               </span>
+              <span :if={@active_window} class="shrink-0 border-l rex-border pl-2.5 font-mono">
+                {length(@active_window.terminal_ids)}
+                {if length(@active_window.terminal_ids) == 1, do: "pane", else: "panes"}
+              </span>
             </div>
-            <span :if={@active_window} class="shrink-0 font-mono">
-              {length(@active_window.terminal_ids)}
-              {if length(@active_window.terminal_ids) == 1, do: "pane", else: "panes"}
-            </span>
+
+            <div class="flex items-center gap-2 shrink-0">
+              <div
+                id="rexweb-prefs-bar"
+                phx-hook="PreferencesHook"
+                phx-update="ignore"
+                class="flex items-center gap-1"
+              >
+                <button
+                  type="button"
+                  data-pref-action="font-dec"
+                  title="Decrease terminal font size"
+                  class="rex-quiet-control h-5 rounded px-1.5 font-mono text-[10px]"
+                >
+                  A-
+                </button>
+                <span data-pref-size-label class="text-[10px] font-mono w-7 text-center">
+                  14px
+                </span>
+                <button
+                  type="button"
+                  data-pref-action="font-inc"
+                  title="Increase terminal font size"
+                  class="rex-quiet-control h-5 rounded px-1.5 font-mono text-[10px]"
+                >
+                  A+
+                </button>
+                <button
+                  type="button"
+                  data-pref-action="toggle-theme"
+                  title="Toggle terminal dark/light theme"
+                  class="rex-quiet-control ml-1 h-5 rounded px-1.5 text-[10px]"
+                >
+                  <span data-pref-theme-label>Dark</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                phx-click="refresh_workspace"
+                title="Refresh workspace"
+                class="rex-quiet-control inline-flex items-center gap-1 border-l rex-border pl-2 h-5 rounded px-1.5 text-[10px]"
+              >
+                <.ui_icon name={:refresh} class="size-3" />
+                <span>Refresh</span>
+              </button>
+            </div>
           </footer>
         </section>
       </div>
@@ -2116,15 +2338,15 @@ defmodule RexWebWeb.WorkspaceLive do
         aria-modal="true"
         aria-label="Keyboard Shortcuts"
         data-testid="keymap-dialog"
-        class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+        class="rex-backdrop fixed inset-0 z-50 backdrop-blur-[1px] flex items-center justify-center p-4"
       >
-        <div class="w-full max-w-2xl max-h-[80vh] rounded-lg border border-zinc-700 bg-zinc-900 shadow-2xl flex flex-col overflow-hidden text-xs">
-          <div class="px-4 py-3 border-b border-zinc-800 flex items-center justify-between">
+        <div class="rex-panel w-full max-w-2xl max-h-[80vh] rounded-xl border flex flex-col overflow-hidden text-xs">
+          <div class="rex-panel-header px-4 py-3 border-b flex items-center justify-between">
             <div>
-              <h2 class="font-semibold text-zinc-100">Keyboard Shortcuts &amp; Modes</h2>
-              <p class="text-[11px] text-zinc-400">
+              <h2 class="text-sm font-semibold">Keyboard Shortcuts &amp; Modes</h2>
+              <p class="text-[11px] rex-text-muted">
                 Browser-safe defaults. Prefix sequence:
-                <kbd class="font-mono text-zinc-200">Ctrl+Shift+X</kbd>
+                <kbd class="rex-kbd rounded px-1 py-0.5 font-mono text-[10px]">Ctrl+Shift+X</kbd>
                 (2s timeout, Esc cancels).
               </p>
             </div>
@@ -2132,12 +2354,12 @@ defmodule RexWebWeb.WorkspaceLive do
               type="button"
               phx-click="close_keymap"
               data-overlay-focus
-              class="rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-zinc-300 hover:text-white"
+              class="rex-control min-h-7 rounded-md px-2.5"
             >
               Close
             </button>
           </div>
-          <div class="px-4 py-3 border-b border-zinc-800 bg-zinc-950/50 space-y-2">
+          <div class="rex-panel-footer px-4 py-3 border-b space-y-2">
             <div
               :if={@keymap_error}
               role="alert"
@@ -2156,7 +2378,7 @@ defmodule RexWebWeb.WorkspaceLive do
               <select
                 name="action_id"
                 data-testid="keymap-action-select"
-                class="flex-1 min-w-[160px] rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-100 font-mono"
+                class="rex-input flex-1 min-w-[160px] rounded-md px-2 py-1 font-mono"
               >
                 <option
                   :for={b <- Keymap.defaults() |> Enum.uniq_by(& &1.action_id)}
@@ -2171,12 +2393,12 @@ defmodule RexWebWeb.WorkspaceLive do
                 placeholder="e.g. Alt+Shift+U"
                 required
                 data-testid="keymap-combo-input"
-                class="w-40 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-100 font-mono"
+                class="rex-input w-40 rounded-md px-2 py-1 font-mono"
               />
               <button
                 type="submit"
                 data-testid="keymap-save-btn"
-                class="rounded bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-500"
+                class="rex-primary rounded-md px-2.5 py-1"
               >
                 Bind
               </button>
@@ -2184,7 +2406,7 @@ defmodule RexWebWeb.WorkspaceLive do
                 type="button"
                 phx-click="reset_keymap_overrides"
                 data-testid="keymap-reset-btn"
-                class="rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-zinc-300 hover:bg-zinc-700"
+                class="rex-control rounded-md px-2.5 py-1"
               >
                 Reset
               </button>
@@ -2193,9 +2415,9 @@ defmodule RexWebWeb.WorkspaceLive do
           <div class="flex-1 overflow-y-auto p-4 space-y-2">
             <div
               :for={b <- Keymap.defaults()}
-              class="flex items-center justify-between border-b border-zinc-800/60 pb-1.5"
+              class="flex items-center justify-between border-b rex-border pb-1.5"
             >
-              <span class="font-mono text-zinc-200">{b.action_id}</span>
+              <span class="font-mono">{b.action_id}</span>
               <span class="flex items-center gap-2">
                 <span
                   :if={is_nil(b.prefix) && Map.has_key?(@keymap_overrides, b.action_id)}
@@ -2203,8 +2425,8 @@ defmodule RexWebWeb.WorkspaceLive do
                 >
                   {@keymap_overrides[b.action_id]}
                 </span>
-                <span class="text-[10px] uppercase text-zinc-500">{b.context}</span>
-                <kbd class="rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-200">
+                <span class="text-[10px] uppercase rex-text-muted">{b.context}</span>
+                <kbd class="rex-kbd rounded px-1.5 py-0.5 font-mono text-[11px]">
                   {if b.prefix, do: "#{b.prefix} → #{b.combo}", else: b.combo}
                 </kbd>
               </span>
@@ -2224,7 +2446,7 @@ defmodule RexWebWeb.WorkspaceLive do
         hosts={@hosts}
         selected_host_id={@selected_host_id}
         activity_entries={filtered_activity(@activity_index, @activity_filter)}
-        activity_counts={ActivityReducer.counts(@activity_index)}
+        activity_counts={@activity_counts}
         activity_filter={@activity_filter}
         host_form_open={@host_form_open}
         host_form_editing_id={@host_form_editing_id}
@@ -2399,6 +2621,14 @@ defmodule RexWebWeb.WorkspaceLive do
 
   defp apply_ui_effect(socket, {:open_panel, panel}) do
     open_panel(socket, panel)
+  end
+
+  defp apply_ui_effect(socket, :toggle_sidebar) do
+    assign(socket, :sidebar_collapsed, not socket.assigns.sidebar_collapsed)
+  end
+
+  defp apply_ui_effect(socket, :toggle_zen) do
+    assign(socket, :zen_mode, not socket.assigns.zen_mode)
   end
 
   defp apply_ui_effect(socket, {:toggle_search, block_id}) do

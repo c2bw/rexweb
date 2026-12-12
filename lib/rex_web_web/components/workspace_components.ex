@@ -4,6 +4,7 @@ defmodule RexWebWeb.WorkspaceComponents do
   """
 
   use Phoenix.Component
+  import RexWebWeb.Icons
 
   attr :node, :any, required: true
   attr :host_id, :string, default: "local"
@@ -36,18 +37,31 @@ defmodule RexWebWeb.WorkspaceComponents do
       id={"pane-frame-#{@block.id}"}
       data-testid={"pane-#{@block.id}"}
       class={[
-        "rex-pane relative flex-1 flex-col min-w-0 min-h-0 border bg-zinc-950",
+        "rex-pane group/pane relative flex-1 flex-col min-w-0 min-h-0 border",
         if(@mobile_focus_only && not @focused?, do: "hidden lg:flex", else: "flex"),
         if(@focused?, do: "rex-pane-focused")
       ]}
     >
-      <div class="rex-pane-header flex shrink-0 items-center justify-between gap-x-2 border-b px-2.5 text-xs">
+      <div class="rex-pane-header flex shrink-0 items-center justify-between gap-x-2 border-b px-2 text-xs">
         <div class="rex-pane-meta flex min-w-0 items-center gap-2">
-          <span class={[
-            "inline-block w-1.5 h-1.5 rounded-full shrink-0",
-            if(@focused?, do: "bg-emerald-400", else: "bg-zinc-600")
-          ]} />
-          <span class="min-w-0 truncate font-medium text-zinc-200" title={@block.id}>
+          <span
+            :if={@block.terminal?}
+            id={"pane-dot-#{@block.id}"}
+            phx-update="ignore"
+            data-pane-dot={@block.id}
+            data-pane-state="connecting"
+            aria-hidden="true"
+            class="rex-pane-dot shrink-0"
+          />
+          <span
+            :if={!@block.terminal?}
+            aria-hidden="true"
+            class={[
+              "inline-block size-1.5 rounded-full shrink-0",
+              if(@focused?, do: "bg-emerald-400", else: "bg-zinc-600")
+            ]}
+          />
+          <span class="min-w-0 truncate font-medium" title={@block.id}>
             {@block.label}
           </span>
           <.agent_status state={@program_status} test_id={"program-status-#{@block.id}"} />
@@ -74,8 +88,9 @@ defmodule RexWebWeb.WorkspaceComponents do
             id={"pane-status-#{@block.id}"}
             phx-update="ignore"
             data-pane-status={@block.id}
+            data-pane-state="connecting"
             data-testid={"pane-status-#{@block.id}"}
-            class="min-w-0 truncate text-zinc-400"
+            class="rex-pane-status min-w-0 truncate text-[11px] rex-text-muted"
           >
             Connecting…
           </span>
@@ -85,7 +100,7 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-update="ignore"
             data-pane-notice={@block.id}
             role="status"
-            class="text-amber-300 truncate"
+            class="text-amber-300 truncate text-[11px]"
           />
           <span
             :if={@block.terminal?}
@@ -93,7 +108,7 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-update="ignore"
             data-pane-history={@block.id}
             hidden
-            class="text-zinc-400 shrink-0"
+            class="rex-text-muted shrink-0 text-[10px]"
           >
             History limit reached
           </span>
@@ -103,13 +118,18 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-update="ignore"
             data-pane-size={@block.id}
             data-testid={"pane-size-#{@block.id}"}
-            class="rex-pane-size shrink-0 font-mono text-zinc-400"
+            class="rex-pane-size shrink-0 font-mono text-[10px] rex-text-muted"
           >
             --×--
           </span>
         </div>
 
-        <div class="rex-pane-actions rex-no-scrollbar flex shrink-0 items-center gap-0.5">
+        <div class={[
+          "rex-pane-actions rex-no-scrollbar flex shrink-0 items-center gap-0.5 transition-opacity",
+          if(not @focused?,
+            do: "lg:opacity-60 lg:group-hover/pane:opacity-100 lg:group-focus-within/pane:opacity-100"
+          )
+        ]}>
           <button
             :if={@block.terminal?}
             type="button"
@@ -117,9 +137,9 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-value-block_id={@block.id}
             title="Search scrollback"
             aria-label="Search scrollback"
-            class="rex-quiet-control size-7 shrink-0 rounded-md text-sm"
+            class="rex-quiet-control inline-flex size-6 shrink-0 items-center justify-center rounded"
           >
-            ⌕
+            <.ui_icon name={:search} class="size-3.5" />
           </button>
           <button
             :if={@block.terminal?}
@@ -128,9 +148,9 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-value-block_id={@block.id}
             title="Toggle zoom"
             aria-label="Toggle zoom"
-            class="rex-quiet-control size-7 shrink-0 rounded-md text-sm"
+            class="rex-quiet-control inline-flex size-6 shrink-0 items-center justify-center rounded"
           >
-            ⤢
+            <.ui_icon name={:zoom} class="size-3.5" />
           </button>
           <button
             :if={@block.terminal?}
@@ -141,9 +161,9 @@ defmodule RexWebWeb.WorkspaceComponents do
             title="Split Right"
             aria-label="Split Right"
             data-testid={"split-right-#{@block.id}"}
-            class="rex-quiet-control size-7 shrink-0 rounded-md text-sm"
+            class="rex-quiet-control inline-flex size-6 shrink-0 items-center justify-center rounded"
           >
-            ◫
+            <.ui_icon name={:split_h} class="size-3.5" />
           </button>
           <button
             :if={@block.terminal?}
@@ -154,9 +174,9 @@ defmodule RexWebWeb.WorkspaceComponents do
             title="Split Down"
             aria-label="Split Down"
             data-testid={"split-down-#{@block.id}"}
-            class="rex-quiet-control size-7 shrink-0 rounded-md text-sm"
+            class="rex-quiet-control inline-flex size-6 shrink-0 items-center justify-center rounded"
           >
-            ⬓
+            <.ui_icon name={:split_v} class="size-3.5" />
           </button>
           <button
             :if={@block.terminal?}
@@ -165,9 +185,9 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-value-block_id={@block.id}
             title="Resnapshot terminal"
             aria-label="Resnapshot terminal"
-            class="rex-quiet-control size-7 shrink-0 rounded-md text-sm"
+            class="rex-quiet-control inline-flex size-6 shrink-0 items-center justify-center rounded"
           >
-            ↻
+            <.ui_icon name={:refresh} class="size-3.5" />
           </button>
           <button
             type="button"
@@ -176,9 +196,9 @@ defmodule RexWebWeb.WorkspaceComponents do
             title="Close pane"
             aria-label="Close pane"
             data-testid={"close-pane-#{@block.id}"}
-            class="rex-quiet-control size-7 shrink-0 rounded-md text-sm hover:text-red-200"
+            class="rex-quiet-control inline-flex size-6 shrink-0 items-center justify-center rounded hover:text-rose-300"
           >
-            ×
+            <.ui_icon name={:close} class="size-3.5" />
           </button>
         </div>
       </div>
@@ -204,7 +224,7 @@ defmodule RexWebWeb.WorkspaceComponents do
           />
           <button
             type="submit"
-            class="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-700"
+            class="rex-control rounded-md px-2 py-0.5 text-[11px]"
           >
             Next
           </button>
@@ -212,7 +232,7 @@ defmodule RexWebWeb.WorkspaceComponents do
             type="button"
             phx-click="search_prev"
             phx-value-block_id={@block.id}
-            class="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-700"
+            class="rex-control rounded-md px-2 py-0.5 text-[11px]"
           >
             Prev
           </button>
@@ -222,9 +242,9 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-value-block_id={@block.id}
             aria-label="Close scrollback search"
             data-escape-dismiss
-            class="rex-quiet-control rounded px-1.5 py-0.5"
+            class="rex-quiet-control inline-flex size-6 items-center justify-center rounded"
           >
-            ×
+            <.ui_icon name={:close} class="size-3.5" />
           </button>
         </form>
       </div>
@@ -240,7 +260,7 @@ defmodule RexWebWeb.WorkspaceComponents do
         data-scrollback-lines={RexWeb.Config.terminal_scrollback_lines()}
         data-focused={to_string(@focused?)}
         data-testid={"terminal-host-#{@block.id}"}
-        class="rex-terminal-host flex-1 min-w-0 min-h-0 bg-zinc-950 p-1 overflow-hidden"
+        class="rex-terminal-host flex-1 min-w-0 min-h-0 p-1 overflow-hidden"
       >
       </div>
 
@@ -251,7 +271,7 @@ defmodule RexWebWeb.WorkspaceComponents do
         data-pane-clipboard-status
         role="status"
         aria-atomic="true"
-        class="rex-panel pointer-events-none absolute bottom-3 right-3 z-10 rounded-md border px-2.5 py-1 text-[11px] font-medium text-zinc-100 shadow-md empty:opacity-0"
+        class="rex-panel pointer-events-none absolute bottom-3 right-3 z-10 rounded-md border px-2.5 py-1 text-[11px] font-medium shadow-md empty:opacity-0"
       />
 
       <div
@@ -323,7 +343,7 @@ defmodule RexWebWeb.WorkspaceComponents do
         role="separator"
         aria-orientation={if(@vertical?, do: "horizontal", else: "vertical")}
         class={[
-          "shrink-0 bg-zinc-800 hover:bg-emerald-500/70 transition-colors",
+          "rex-split-divider shrink-0",
           if(@mobile_focus_only, do: "hidden lg:block", else: "block"),
           if(@vertical?, do: "h-1 cursor-row-resize", else: "w-1 cursor-col-resize")
         ]}

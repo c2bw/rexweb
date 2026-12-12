@@ -119,6 +119,14 @@ defmodule RexWeb.Actions.Dispatcher do
     {:ok, %{action_id: "workspace.forwards", ui_effect: {:open_panel, :forwards}}}
   end
 
+  defp execute(%Action{id: "workspace.toggle_sidebar"}, _args, _ctx, _ctrl, _mod) do
+    {:ok, %{action_id: "workspace.toggle_sidebar", ui_effect: :toggle_sidebar}}
+  end
+
+  defp execute(%Action{id: "workspace.toggle_zen"}, _args, _ctx, _ctrl, _mod) do
+    {:ok, %{action_id: "workspace.toggle_zen", ui_effect: :toggle_zen}}
+  end
+
   defp execute(%Action{id: "appearance.toggle_theme"}, _args, _ctx, _ctrl, _mod) do
     {:ok, %{action_id: "appearance.toggle_theme", ui_effect: {:prefs, "toggle-theme"}}}
   end

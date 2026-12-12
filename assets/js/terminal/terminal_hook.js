@@ -1206,8 +1206,27 @@ export const TerminalHook = {
 
   setStatus(text) {
     this.statusText = text;
+    const state =
+      text === "Connected"
+        ? "connected"
+        : text === "Connecting…" ||
+            text === "Requesting grant…" ||
+            text === "Receiving snapshot…" ||
+            text === "Hydrating…" ||
+            text.includes("Reconnecting")
+          ? "connecting"
+          : "error";
+
     const badge = document.querySelector(`[data-pane-status="${this.blockId}"]`);
-    if (badge) badge.textContent = text;
+    if (badge) {
+      badge.textContent = text;
+      badge.dataset.paneState = state;
+    }
+
+    const dot = document.querySelector(`[data-pane-dot="${this.blockId}"]`);
+    if (dot) {
+      dot.dataset.paneState = state;
+    }
   },
 
   setSize(cols, rows) {

@@ -24,14 +24,14 @@ defmodule RexWebWeb.WorkspacePanels do
       aria-modal="true"
       aria-label="Terminal Appearance Settings"
       data-testid="appearance-modal"
-      class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+      class="rex-backdrop fixed inset-0 z-50 backdrop-blur-[1px] flex items-center justify-center p-4"
     >
-      <div class="rex-panel w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-xl border shadow-2xl text-xs">
-        <div class="px-4 py-3 border-b border-zinc-800 flex items-center justify-between">
+      <div class="rex-panel w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-xl border text-xs">
+        <div class="rex-panel-header px-4 py-3 border-b flex items-center justify-between gap-3">
           <div>
-            <h2 class="font-semibold text-zinc-100">Terminal Appearance</h2>
-            <p class="text-[11px] text-zinc-400">
-              Saved in this browser. Changing the theme refreshes open panes and clears browser scrollback.
+            <h2 class="text-sm font-semibold">Terminal Appearance</h2>
+            <p class="text-[11px] rex-text-muted">
+              Saved in this browser. Also updates workspace chrome to match.
             </p>
           </div>
           <button
@@ -39,7 +39,7 @@ defmodule RexWebWeb.WorkspacePanels do
             phx-click="close_panel"
             data-testid="close-appearance-btn"
             data-overlay-focus
-            class="rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-zinc-300 hover:text-white"
+            class="rex-control min-h-7 rounded-md px-2.5"
           >
             Close
           </button>
@@ -53,11 +53,11 @@ defmodule RexWebWeb.WorkspacePanels do
         >
           <div class="grid grid-cols-2 gap-3">
             <label class="space-y-1">
-              <span class="block text-[11px] text-zinc-400">Curated Theme</span>
+              <span class="block text-[11px] rex-text-muted">Curated Theme</span>
               <select
                 data-pref-select="theme"
                 data-testid="pref-theme-select"
-                class="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-zinc-100"
+                class="rex-input w-full rounded-md px-2 py-1.5"
               >
                 <option value="dark">RexWeb Dark</option>
                 <option value="light">RexWeb Light</option>
@@ -68,22 +68,22 @@ defmodule RexWebWeb.WorkspacePanels do
             </label>
 
             <label class="space-y-1">
-              <span class="block text-[11px] text-zinc-400">Font Family</span>
+              <span class="block text-[11px] rex-text-muted">Font Family</span>
               <select
                 data-pref-select="font_family"
                 data-testid="pref-font-select"
-                class="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-zinc-100"
+                class="rex-input w-full rounded-md px-2 py-1.5"
               >
                 <option :for={font <- Preferences.allowed_fonts()} value={font}>{font}</option>
               </select>
             </label>
 
             <label class="space-y-1">
-              <span class="block text-[11px] text-zinc-400">Cursor Style</span>
+              <span class="block text-[11px] rex-text-muted">Cursor Style</span>
               <select
                 data-pref-select="cursor_style"
                 data-testid="pref-cursor-select"
-                class="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-zinc-100"
+                class="rex-input w-full rounded-md px-2 py-1.5"
               >
                 <option value="block">Block</option>
                 <option value="bar">Bar</option>
@@ -96,38 +96,38 @@ defmodule RexWebWeb.WorkspacePanels do
                 type="checkbox"
                 data-pref-checkbox="cursor_blink"
                 data-testid="pref-cursor-blink"
-                class="rounded border-zinc-600 bg-zinc-950"
+                class="rounded"
               />
-              <span class="text-zinc-200">Cursor blink</span>
+              <span>Cursor blink</span>
             </label>
           </div>
 
-          <div class="flex items-center justify-between pt-1 border-t border-zinc-800">
-            <span class="text-[11px] text-zinc-500">Font size: 11–22 px (use header A-/A+)</span>
+          <div class="flex items-center justify-between pt-2 border-t rex-border">
+            <span class="text-[11px] rex-text-muted">Font size: 11–22 px (status bar A-/A+)</span>
             <button
               type="button"
               data-pref-reset
               data-testid="pref-reset-btn"
-              class="rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-zinc-300 hover:bg-zinc-700"
+              class="rex-control rounded-md px-2.5 py-1"
             >
               Reset defaults
             </button>
           </div>
         </div>
 
-        <div class="px-4 pb-4 pt-2 border-t border-zinc-800 space-y-2">
-          <div class="font-medium text-zinc-200">Import Inert Ghostty Theme</div>
-          <p class="text-[11px] text-zinc-400">
-            Paste <code class="font-mono text-zinc-300">key = #rrggbb</code> lines
+        <div class="px-4 pb-4 pt-3 border-t rex-border space-y-2">
+          <div class="font-medium">Import Inert Ghostty Theme</div>
+          <p class="text-[11px] rex-text-muted">
+            Paste <code class="font-mono">key = #rrggbb</code> lines
             (<code class="font-mono">background</code>, <code class="font-mono">foreground</code>,
             optional <code class="font-mono">cursor-color</code>). Validated as data only.
           </p>
-          <div :if={@ghostty_import_error} class="text-red-400 text-[11px]" role="alert">
+          <div :if={@ghostty_import_error} class="text-rose-400 text-[11px]" role="alert">
             {@ghostty_import_error}
           </div>
           <div
             :if={@ghostty_import_notice}
-            class="text-emerald-300 text-[11px]"
+            class="text-emerald-400 text-[11px]"
             role="status"
             data-testid="ghostty-import-notice"
           >
@@ -139,13 +139,13 @@ defmodule RexWebWeb.WorkspacePanels do
               rows="3"
               placeholder="background = #1e1e2e\nforeground = #cdd6f4\ncursor-color = #f5e0dc"
               data-testid="ghostty-theme-textarea"
-              class="w-full rounded border border-zinc-700 bg-zinc-950 p-2 font-mono text-[11px] text-zinc-100 focus:border-emerald-500 focus:outline-none"
+              class="rex-input w-full rounded-md p-2 font-mono text-[11px]"
             />
             <div class="flex justify-end">
               <button
                 type="submit"
                 data-testid="ghostty-theme-submit"
-                class="rounded bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-500"
+                class="rex-primary rounded-md px-3 py-1"
               >
                 Import Theme
               </button>
@@ -192,30 +192,30 @@ defmodule RexWebWeb.WorkspacePanels do
       aria-modal="true"
       aria-label="Hosts and Activity Center"
       data-testid="activity-drawer"
-      class="fixed inset-0 z-50 bg-black/50 flex justify-end"
+      class="rex-backdrop fixed inset-0 z-50 backdrop-blur-[1px] flex justify-end"
     >
-      <div class="rex-panel flex h-full w-full max-w-md flex-col border-l shadow-2xl text-xs">
-        <div class="rex-topbar flex shrink-0 items-center justify-between gap-3 border-b px-4 py-3">
-          <h2 class="text-sm font-semibold text-zinc-100">Hosts &amp; Activity</h2>
+      <div class="rex-panel flex h-full w-full max-w-md flex-col border-l text-xs">
+        <div class="rex-panel-header flex shrink-0 items-center justify-between gap-3 border-b px-4 py-3">
+          <h2 class="text-sm font-semibold">Hosts &amp; Activity</h2>
           <button
             type="button"
             phx-click="close_panel"
             data-testid="close-activity-btn"
             data-overlay-focus
-            class="rex-control min-h-8 rounded-md px-2.5"
+            class="rex-control min-h-7 rounded-md px-2.5"
           >
             Close
           </button>
         </div>
 
-        <div class="p-4 border-b border-zinc-800 space-y-2.5 max-h-[58%] overflow-y-auto">
+        <div class="p-4 border-b rex-border space-y-2.5 max-h-[58%] overflow-y-auto">
           <div class="flex items-center justify-between">
-            <h3 class="text-sm font-medium text-zinc-200">Hosts</h3>
+            <h3 class="text-xs font-semibold uppercase tracking-wider rex-text-muted">Hosts</h3>
             <button
               type="button"
               phx-click={if @host_form_open, do: "close_host_form", else: "open_add_host_form"}
               data-testid="toggle-add-host-btn"
-              class="rex-control min-h-8 rounded-md px-2.5"
+              class="rex-control min-h-7 rounded-md px-2.5"
             >
               {if @host_form_open, do: "Cancel", else: "+ Add Host"}
             </button>
@@ -460,10 +460,10 @@ defmodule RexWebWeb.WorkspacePanels do
               :for={host <- @hosts}
               data-testid={"host-item-#{host.id}"}
               class={[
-                "rounded border px-2.5 py-2 space-y-1.5",
+                "rounded-lg px-2.5 py-2 space-y-1.5",
                 if(@selected_host_id == host.id,
-                  do: "border-emerald-500/60 bg-emerald-950/30 text-emerald-100",
-                  else: "border-zinc-800 bg-zinc-950/60 text-zinc-300"
+                  do: "rex-card rex-card-active",
+                  else: "rex-card"
                 )
               ]}
             >
@@ -755,13 +755,13 @@ defmodule RexWebWeb.WorkspacePanels do
       aria-modal="true"
       aria-label="Port Forwards and File Downloads"
       data-testid="forwards-modal"
-      class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+      class="rex-backdrop fixed inset-0 z-50 backdrop-blur-[1px] flex items-center justify-center p-4"
     >
-      <div class="rex-panel w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-xl border shadow-2xl text-xs">
-        <div class="px-4 py-3 border-b border-zinc-800 flex items-center justify-between">
+      <div class="rex-panel w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-xl border text-xs">
+        <div class="rex-panel-header px-4 py-3 border-b flex items-center justify-between gap-3">
           <div>
-            <h2 class="font-semibold text-zinc-100">Loopback Forwards &amp; File Transfers</h2>
-            <p class="text-[11px] text-zinc-400">
+            <h2 class="text-sm font-semibold">Loopback Forwards &amp; File Transfers</h2>
+            <p class="text-[11px] rex-text-muted">
               Scoped to your authenticated operator session; cleaned up automatically on logout.
             </p>
           </div>
@@ -770,7 +770,7 @@ defmodule RexWebWeb.WorkspacePanels do
             phx-click="close_panel"
             data-testid="close-forwards-btn"
             data-overlay-focus
-            class="rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-zinc-300 hover:text-white"
+            class="rex-control min-h-7 rounded-md px-2.5"
           >
             Close
           </button>
@@ -980,14 +980,14 @@ defmodule RexWebWeb.WorkspacePanels do
       <button
         type="button"
         data-mobile-key="Esc"
-        class="shrink-0 min-h-[40px] min-w-[42px] rounded border border-zinc-700 bg-zinc-800 px-2.5 text-zinc-200 active:bg-emerald-700"
+        class="rex-control shrink-0 min-h-[40px] min-w-[42px] rounded-md px-2.5 active:opacity-80"
       >
         Esc
       </button>
       <button
         type="button"
         data-mobile-key="Tab"
-        class="shrink-0 min-h-[40px] min-w-[42px] rounded border border-zinc-700 bg-zinc-800 px-2.5 text-zinc-200 active:bg-emerald-700"
+        class="rex-control shrink-0 min-h-[40px] min-w-[42px] rounded-md px-2.5 active:opacity-80"
       >
         Tab
       </button>
@@ -995,7 +995,7 @@ defmodule RexWebWeb.WorkspacePanels do
         type="button"
         data-mobile-mod="Ctrl"
         aria-pressed="false"
-        class="shrink-0 min-h-[40px] min-w-[46px] rounded border border-zinc-700 bg-zinc-800 px-2.5 text-zinc-200"
+        class="rex-control shrink-0 min-h-[40px] min-w-[46px] rounded-md px-2.5"
       >
         Ctrl
       </button>
@@ -1003,14 +1003,14 @@ defmodule RexWebWeb.WorkspacePanels do
         type="button"
         data-mobile-mod="Alt"
         aria-pressed="false"
-        class="shrink-0 min-h-[40px] min-w-[42px] rounded border border-zinc-700 bg-zinc-800 px-2.5 text-zinc-200"
+        class="rex-control shrink-0 min-h-[40px] min-w-[42px] rounded-md px-2.5"
       >
         Alt
       </button>
       <button
         type="button"
         data-mobile-key="Interrupt"
-        class="shrink-0 min-h-[40px] min-w-[42px] rounded border border-red-800/70 bg-red-950/60 px-2.5 text-red-200 active:bg-red-800"
+        class="shrink-0 min-h-[40px] min-w-[42px] rounded-md border border-rose-700/70 bg-rose-950/60 px-2.5 text-rose-200 active:bg-rose-800"
       >
         ^C
       </button>
@@ -1018,7 +1018,7 @@ defmodule RexWebWeb.WorkspacePanels do
         type="button"
         data-mobile-key="ArrowLeft"
         aria-label="Left arrow"
-        class="shrink-0 min-h-[40px] min-w-[40px] rounded border border-zinc-700 bg-zinc-800 px-2 text-zinc-200 active:bg-emerald-700"
+        class="rex-control shrink-0 min-h-[40px] min-w-[40px] rounded-md px-2 active:opacity-80"
       >
         ←
       </button>
@@ -1026,7 +1026,7 @@ defmodule RexWebWeb.WorkspacePanels do
         type="button"
         data-mobile-key="ArrowDown"
         aria-label="Down arrow"
-        class="shrink-0 min-h-[40px] min-w-[40px] rounded border border-zinc-700 bg-zinc-800 px-2 text-zinc-200 active:bg-emerald-700"
+        class="rex-control shrink-0 min-h-[40px] min-w-[40px] rounded-md px-2 active:opacity-80"
       >
         ↓
       </button>
@@ -1034,7 +1034,7 @@ defmodule RexWebWeb.WorkspacePanels do
         type="button"
         data-mobile-key="ArrowUp"
         aria-label="Up arrow"
-        class="shrink-0 min-h-[40px] min-w-[40px] rounded border border-zinc-700 bg-zinc-800 px-2 text-zinc-200 active:bg-emerald-700"
+        class="rex-control shrink-0 min-h-[40px] min-w-[40px] rounded-md px-2 active:opacity-80"
       >
         ↑
       </button>
@@ -1042,35 +1042,35 @@ defmodule RexWebWeb.WorkspacePanels do
         type="button"
         data-mobile-key="ArrowRight"
         aria-label="Right arrow"
-        class="shrink-0 min-h-[40px] min-w-[40px] rounded border border-zinc-700 bg-zinc-800 px-2 text-zinc-200 active:bg-emerald-700"
+        class="rex-control shrink-0 min-h-[40px] min-w-[40px] rounded-md px-2 active:opacity-80"
       >
         →
       </button>
       <button
         type="button"
         data-mobile-key="Home"
-        class="shrink-0 min-h-[40px] min-w-[44px] rounded border border-zinc-700 bg-zinc-800 px-2 text-zinc-200 active:bg-emerald-700"
+        class="rex-control shrink-0 min-h-[40px] min-w-[44px] rounded-md px-2 active:opacity-80"
       >
         Home
       </button>
       <button
         type="button"
         data-mobile-key="End"
-        class="shrink-0 min-h-[40px] min-w-[42px] rounded border border-zinc-700 bg-zinc-800 px-2 text-zinc-200 active:bg-emerald-700"
+        class="rex-control shrink-0 min-h-[40px] min-w-[42px] rounded-md px-2 active:opacity-80"
       >
         End
       </button>
       <button
         type="button"
         data-mobile-key="PageUp"
-        class="shrink-0 min-h-[40px] min-w-[44px] rounded border border-zinc-700 bg-zinc-800 px-2 text-zinc-200 active:bg-emerald-700"
+        class="rex-control shrink-0 min-h-[40px] min-w-[44px] rounded-md px-2 active:opacity-80"
       >
         PgUp
       </button>
       <button
         type="button"
         data-mobile-key="PageDown"
-        class="shrink-0 min-h-[40px] min-w-[44px] rounded border border-zinc-700 bg-zinc-800 px-2 text-zinc-200 active:bg-emerald-700"
+        class="rex-control shrink-0 min-h-[40px] min-w-[44px] rounded-md px-2 active:opacity-80"
       >
         PgDn
       </button>
@@ -1078,7 +1078,7 @@ defmodule RexWebWeb.WorkspacePanels do
         type="button"
         data-mobile-copy="true"
         data-testid="mobile-copy-btn"
-        class="shrink-0 min-h-[40px] min-w-[46px] rounded border border-emerald-700/60 bg-emerald-950/60 px-2 text-emerald-200 active:bg-emerald-700"
+        class="rex-primary shrink-0 min-h-[40px] min-w-[48px] rounded-md px-2.5"
       >
         Copy
       </button>
