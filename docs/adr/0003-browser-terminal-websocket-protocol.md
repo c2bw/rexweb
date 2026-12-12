@@ -18,6 +18,7 @@ Serve a dedicated WebSocket route (`GET /ws/terminal`, subprotocol `rexweb.termi
 - **Browser appearance:** Local theme changes use the existing attachment and snapshot flow to initialize the renderer with the selected colors. Rex theme metadata remains on the wire and the browser applies its own palette.
 - **End-to-end backpressure:** `TerminalBridge` maps each upstream `RexEx` `{:data, bytes}` chunk to its last emitted `seq` and calls `RexEx.Terminals.ack_stream/2` only after receiving `{"type":"ack","seq":"..."}` emitted from `xterm.js`'s `term.write(bytes, callback)`. Exceeding `256 KiB` outstanding live output or the `10s` ack timeout closes the socket explicitly instead of dropping bytes.
 - **Recovery and input outcomes:** Each attachment is fenced to its own grant and socket. Recovery uses a fresh snapshot after bounded retries. The browser serializes input, reports a missing reply as ambiguous, and discards queued input on disconnect. The server sends one outcome per input and paste frame.
+- **Clipboard:** Copy uses the browser's terminal selection. Native paste events on the terminal send plain text through the dedicated `paste` message so Rex owns bracketed paste.
 - Snapshot fragments staged before the end marker can return credit to keep the 16-delivery SDK window moving. Once framed output is outstanding, even metadata-only SDK deliveries wait behind the earlier frame's renderer ACK. The application rejects output overflow before forwarding it.
 
 ## Consequences

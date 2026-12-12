@@ -36,7 +36,7 @@ defmodule RexWebWeb.WorkspaceComponents do
       id={"pane-frame-#{@block.id}"}
       data-testid={"pane-#{@block.id}"}
       class={[
-        "rex-pane flex-1 flex-col min-w-0 min-h-0 border bg-zinc-950",
+        "rex-pane relative flex-1 flex-col min-w-0 min-h-0 border bg-zinc-950",
         if(@mobile_focus_only && not @focused?, do: "hidden lg:flex", else: "flex"),
         if(@focused?, do: "rex-pane-focused")
       ]}
@@ -243,6 +243,16 @@ defmodule RexWebWeb.WorkspaceComponents do
         class="rex-terminal-host flex-1 min-w-0 min-h-0 bg-zinc-950 p-1 overflow-hidden"
       >
       </div>
+
+      <div
+        :if={@block.terminal?}
+        id={"pane-clipboard-status-#{@block.id}"}
+        phx-update="ignore"
+        data-pane-clipboard-status
+        role="status"
+        aria-atomic="true"
+        class="rex-panel pointer-events-none absolute bottom-3 right-3 z-10 rounded-md border px-2.5 py-1 text-[11px] font-medium text-zinc-100 shadow-md empty:opacity-0"
+      />
 
       <div
         :if={!@block.terminal?}

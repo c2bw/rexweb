@@ -36,6 +36,7 @@ const MAX_RETRIES = 6;
 const ATTACH_TIMEOUT_MS = 15_000;
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const HEARTBEAT_TIMEOUT_MS = 10_000;
+const CLIPBOARD_NOTICE_MS = 2_000;
 const encoder = new TextEncoder();
 const BLOCKED_CLOSE_CODES = new Set([4001, 4002, 4004, 4005, 1008]);
 const BLOCKED_ERRORS = new Set(["protocol_error", "snapshot_too_large", "target_unavailable"]);
@@ -100,7 +101,88 @@ const TERMINAL_THEMES = {
 
 const THEME_COLORS = Object.keys(TERMINAL_THEMES.dark);
 
+async function writeClipboard(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // The clipboard API can be unavailable on private HTTP origins.
+  }
+
+  let written = false;
+  const writePlainText = (event) => {
+    if (!event.clipboardData) return;
+    event.clipboardData.setData("text/plain", text);
+    event.preventDefault();
+    event.stopPropagation();
+    written = true;
+  };
+  document.addEventListener("copy", writePlainText, true);
+  try {
+    return document.execCommand("copy") && written;
+  } catch {
+    return false;
+  } finally {
+    document.removeEventListener("copy", writePlainText, true);
+  }
+}
+
+function selectedTerminalText(wasm, start, end) {
+  if (!start || !end) return "";
+  if (start.absoluteRow > end.absoluteRow ||
+      (start.absoluteRow === end.absoluteRow && start.col > end.col)) {
+    [start, end] = [end, start];
+  }
+
+  const historyLength = wasm.getScrollbackLength();
+  const rows = [];
+  for (let row = start.absoluteRow; row <= end.absoluteRow; row++) {
+    const inHistory = row < historyLength;
+    const index = inHistory ? row : row - historyLength;
+    const cells = inHistory ? wasm.getScrollbackLine(index) : wasm.getLine(index);
+    if (!cells) continue;
+
+    let first = row === start.absoluteRow ? start.col : 0;
+    const last = row === end.absoluteRow ? end.col : cells.length - 1;
+    if (cells[first]?.width === 0 && cells[first - 1]?.width === 2) first--;
+
+    let text = "";
+    for (let column = first; column <= last; column++) {
+      const cell = cells[column];
+      if (!cell || cell.width === 0) continue;
+      const grapheme = cell.grapheme_len > 0 && (inHistory
+        ? wasm.getScrollbackGraphemeString(index, column)
+        : wasm.getGraphemeString(index, column));
+      text += grapheme || String.fromCodePoint(cell.codepoint || 32);
+    }
+    rows.push(text.trimEnd());
+  }
+  return rows.join("\n");
+}
+
 class RexWebTerminal extends Terminal {
+  open(element) {
+    super.open(element);
+    const selection = this.selectionManager;
+    const finishSelection = selection.boundMouseUpHandler;
+    document.removeEventListener("mouseup", finishSelection);
+    selection.boundMouseUpHandler = (event) => {
+      // ghostty-web reads the cell under a plain click as selected text.
+      // Clear a collapsed mouse range before its automatic clipboard write.
+      if (selection.isSelecting && !selection.hasSelection()) {
+        selection.selectionStart = null;
+        selection.selectionEnd = null;
+      }
+      finishSelection(event);
+    };
+    document.addEventListener("mouseup", selection.boundMouseUpHandler);
+    // Wide glyphs occupy two cells but should appear only once in copied text.
+    selection.getSelection = () =>
+      selectedTerminalText(this.wasmTerm, selection.selectionStart, selection.selectionEnd);
+  }
+
   handleOptionChange(key, value, previous) {
     if (key === "theme") {
       // ghostty-web 0.4.0 only configures the WASM colors when creating a
@@ -220,8 +302,10 @@ export const TerminalHook = {
     this.onCopyKeyDown = (e) => {
       if (!this.copyMode || !this.term || e.defaultPrevented || !this.el.contains(e.target)) return;
       if (e.isComposing || e.keyCode === 229) return;
+      const copyShortcut = this.handleCopyShortcut(e);
       e.preventDefault();
       e.stopPropagation();
+      if (copyShortcut) return;
 
       if (e.key === "Escape" || e.key === "q") {
         this.setCopyMode(false);
@@ -240,20 +324,43 @@ export const TerminalHook = {
       } else if (e.key === "a") {
         this.term.selectAll();
       } else if (e.key === "y") {
-        const text = this.term.getSelection();
-        if (text && navigator.clipboard?.writeText) {
-          navigator.clipboard.writeText(text).then(
-            () => this.setInputNotice("Copied selection (Web Copy Mode)", "copy"),
-            () => this.setInputNotice("Clipboard write unavailable")
-          );
-        }
-        this.setCopyMode(false);
+        this.copySelectionAndExit();
       }
     };
     window.addEventListener("keydown", this.onCopyKeyDown, true);
 
     this.onPrefsChanged = () => this.applyPrefs();
     window.addEventListener("rexweb:prefs-changed", this.onPrefsChanged);
+  },
+
+  handleCopyShortcut(event) {
+    if (event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "c") return false;
+    const text = this.term.getSelection();
+    if (!text) return false;
+    if (!event.repeat) this.copySelectionAndExit(text);
+    return true;
+  },
+
+  copySelectionAndExit(text = this.term.getSelection()) {
+    if (!text) {
+      this.setInputNotice("Select terminal text to copy.", "copy");
+      return;
+    }
+    this.copyText(text);
+    if (this.copyMode) this.setCopyMode(false);
+  },
+
+  async copyText(text) {
+    const copied = await writeClipboard(text);
+    if (this.phase === "disposed") return;
+    const notice = this.el.parentElement?.querySelector("[data-pane-clipboard-status]");
+    if (!notice) return;
+
+    clearTimeout(this.clipboardNoticeTimer);
+    notice.textContent = copied ? "Text copied" : "Clipboard write unavailable";
+    this.clipboardNoticeTimer = setTimeout(() => {
+      notice.textContent = "";
+    }, CLIPBOARD_NOTICE_MS);
   },
 
   setCopyMode(enabled) {
@@ -281,6 +388,7 @@ export const TerminalHook = {
       window.removeEventListener("rexweb:prefs-changed", this.onPrefsChanged);
     }
     this.phase = "disposed";
+    clearTimeout(this.clipboardNoticeTimer);
     this.cancelRetry();
     this.closeAttempt();
     if (this.resizeObserver) this.resizeObserver.disconnect();
@@ -331,6 +439,22 @@ export const TerminalHook = {
     this.term = term;
     this.fitAddon = fitAddon;
     this.searchAddon = searchAddon;
+    term.selectionManager.copyToClipboard = (text) => this.copyText(text);
+    term.attachCustomKeyEventHandler((event) => this.handleCopyShortcut(event));
+    this.el.addEventListener("copy", (event) => {
+      const text = term.getSelection();
+      if (!text || !event.clipboardData) return;
+      event.clipboardData.setData("text/plain", text);
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    this.el.addEventListener("contextmenu", (event) => {
+      const text = term.getSelection();
+      if (!text) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.copySelectionAndExit(text);
+    }, true);
 
     const mouseCoords = (e) => {
       const canvas = this.el.querySelector("canvas");
@@ -372,6 +496,7 @@ export const TerminalHook = {
         }
       };
       this.pushEvent("focus_block", { block_id: this.blockId });
+      if (e.button === 2 && term.getSelection()) return;
       mouseDownBtn = e.button === 1 ? 1 : e.button === 2 ? 2 : 0;
       lastDragCell = null;
       sendSgrMouse(e, "M", mouseDownBtn);
@@ -392,7 +517,7 @@ export const TerminalHook = {
       const btn = mouseDownBtn;
       mouseDownBtn = null;
       lastDragCell = null;
-      sendSgrMouse(e, "m", btn);
+      if (btn !== null) sendSgrMouse(e, "m", btn);
     });
 
     this.el.addEventListener(
@@ -559,12 +684,10 @@ export const TerminalHook = {
     this.el.addEventListener(
       "paste",
       (e) => {
-        const text = e.clipboardData?.getData("text/plain");
-        if (!text) return;
         e.preventDefault();
-        e.stopPropagation();
-        if (this.copyMode) return;
-        this.submitInput("paste", "text", text, 256 * 1024);
+        e.stopImmediatePropagation();
+        const text = e.clipboardData?.getData("text/plain");
+        if (text && !this.copyMode) this.submitInput("paste", "text", text, 256 * 1024);
       },
       true
     );

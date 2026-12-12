@@ -33,6 +33,73 @@ test("hydrates alternate screen, focuses xterm, sends key and paste, searches an
   });
 });
 
+test("copies selected terminal text and leaves the clipboard intact on focus clicks", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.fixtureClipboard = { text: "existing clipboard", writes: 0 };
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (text) => {
+          window.fixtureClipboard.text = text;
+          window.fixtureClipboard.writes++;
+        },
+      },
+    });
+  });
+  const inputs = [];
+  await page.routeWebSocket("**/ws/terminal", (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((data) => {
+      if (typeof data === "string") {
+        const message = JSON.parse(data);
+        if (message.type === "input" || message.type === "paste") inputs.push(message);
+      }
+      server.send(data);
+    });
+  });
+  await login(page);
+  await connected(page);
+  await expect.poll(() => screen(page)).toMatchObject({
+    alternate: true, text: expect.stringContaining("M6_SNAPSHOT 日本語"),
+  });
+
+  const { size } = await screen(page);
+  const canvas = await host(page).locator("canvas").boundingBox();
+  const x = (column) => canvas.x + (column + 0.5) * canvas.width / size.cols;
+  const y = canvas.y + 2.5 * canvas.height / size.rows;
+  const clipboard = () => page.evaluate(() => window.fixtureClipboard);
+  const clipboardStatus = pane(page).locator("[data-pane-clipboard-status]");
+  await page.mouse.click(x(4), y);
+  expect(await clipboard()).toEqual({ text: "existing clipboard", writes: 0 });
+  await expect(clipboardStatus).toBeEmpty();
+  await page.keyboard.press("Control+c");
+  await expect.poll(() => inputs).toEqual([{ type: "input", data: "\x03" }]);
+
+  await page.mouse.move(x(4), y);
+  await page.mouse.down();
+  await page.mouse.move(x(21), y, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(clipboard).toEqual({ text: "M6_SNAPSHOT 日本語", writes: 1 });
+  await expect(clipboardStatus).toHaveText("Text copied");
+  await expect(clipboardStatus).toHaveCSS("opacity", "1");
+  await page.keyboard.press("Control+c");
+  await expect.poll(clipboard).toEqual({ text: "M6_SNAPSHOT 日本語", writes: 2 });
+  await page.mouse.click(x(4), y, { button: "right" });
+  await expect.poll(clipboard).toEqual({ text: "M6_SNAPSHOT 日本語", writes: 3 });
+  expect(inputs).toHaveLength(1);
+
+  const copied = (await clipboard()).text;
+  await paste(page, copied);
+  await expect.poll(() => inputs).toEqual([
+    { type: "input", data: "\x03" },
+    { type: "paste", text: copied },
+  ]);
+  await expect.poll(async () => (await screen(page)).text.split("\n")[5]).toContain(copied);
+
+  await page.mouse.click(x(4), y);
+  expect(await clipboard()).toEqual({ text: copied, writes: 3 });
+  await expect(clipboardStatus).toBeEmpty();
+});
+
 test("switches and renames a session, creates a tab and mutates a nested layout", async ({ page }) => {
   await login(page);
   await page.getByRole("button", { name: "Fixture 2", exact: true }).click();
