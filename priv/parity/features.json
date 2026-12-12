@@ -114,11 +114,11 @@
       "checked_on": "2026-12-11",
       "native_evidence": "documented_only",
       "upstream_behavior": "Mac actions move tabs within or between sessions.",
-      "mechanism": "Windows.move and Windows.transfer via Command Palette and WorkspaceController",
+      "mechanism": "Windows.move and Windows.transfer via Command Palette, TabDragHook, and WorkspaceController",
       "sdk": "0.1.2",
       "web_state": "supported",
       "tests": "ExUnit M10 action dispatch and WorkspaceController tests",
-      "limitations": "Keyboard/palette reorder and cross-session transfer implemented; pointer drag-and-drop tab reorder remains optional."
+      "limitations": "Keyboard/palette reorder, pointer drag-and-drop tab reorder, and cross-session transfer implemented."
     },
     {
       "id": "pane-split-close",
@@ -369,11 +369,11 @@
       "checked_on": "2026-12-11",
       "native_evidence": "documented_only",
       "upstream_behavior": "Rex documents remote connectivity. Mac settings document saved remote hosts.",
-      "mechanism": "HostProfile/HostRegistry (:local_unix and :bridge via RexEx.Endpoint.bridge/3 data: true), host_generation fencing",
+      "mechanism": "HostProfile/HostRegistry (:local_unix, :bridge, and :ssh via RexWeb.SSH.Manager + RexEx.Endpoint.bridge/3 data: true), host_generation fencing",
       "sdk": "0.1.2 (local + verified bridge)",
       "web_state": "partial",
-      "tests": "live ExUnit dual-host isolation, live :bridge GHOSTSNP + host-ID mismatch, WorkspaceLive fencing tests",
-      "limitations": "Local Unix fleets and local caller-managed :bridge verified live. Cross-machine SSH links and native remote transport (ssh://, https://, Tailscale) remain pending/blocked (ADR 0005)."
+      "tests": "live ExUnit dual-host isolation, live :bridge and :ssh GHOSTSNP + host-ID mismatch, WorkspaceLive fencing tests",
+      "limitations": "Local Unix fleets, externally managed :bridge, and supervised OpenSSH :ssh Unix-to-Unix tunnels verified live. Native https:// and Tailscale remote transports remain pending/blocked (ADR 0005)."
     },
     {
       "id": "files",

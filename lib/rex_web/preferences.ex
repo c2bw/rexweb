@@ -110,18 +110,24 @@ defmodule RexWeb.Preferences do
         {:error, :invalid_scrollback}
 
       true ->
-        {:ok,
-         %{
-           "version" => 2,
-           "theme" => theme,
-           "font_family" => font,
-           "font_size" => size,
-           "line_height" => Float.round(lh * 1.0, 2),
-           "cursor_style" => cursor,
-           "cursor_blink" => blink,
-           "scrollback" => scrollback,
-           "custom_theme" => Map.get(prefs, "custom_theme")
-         }}
+        case validate_custom_theme(Map.get(prefs, "custom_theme")) do
+          {:ok, custom_theme} ->
+            {:ok,
+             %{
+               "version" => 2,
+               "theme" => theme,
+               "font_family" => font,
+               "font_size" => size,
+               "line_height" => Float.round(lh * 1.0, 2),
+               "cursor_style" => cursor,
+               "cursor_blink" => blink,
+               "scrollback" => scrollback,
+               "custom_theme" => custom_theme
+             }}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
     end
   end
 
@@ -198,4 +204,30 @@ defmodule RexWeb.Preferences do
 
   defp validate_optional_hex(nil, fallback), do: {:ok, fallback}
   defp validate_optional_hex(val, _fallback), do: validate_hex(val)
+
+  defp validate_custom_theme(nil), do: {:ok, nil}
+
+  defp validate_custom_theme(theme) when is_map(theme) do
+    with {:ok, bg} <- validate_hex(Map.get(theme, "background")),
+         {:ok, fg} <- validate_hex(Map.get(theme, "foreground")),
+         {:ok, cursor} <- validate_optional_hex(Map.get(theme, "cursor"), fg),
+         {:ok, sel} <- validate_optional_hex(Map.get(theme, "selectionBackground"), "#334155") do
+      name =
+        case Map.get(theme, "name") do
+          n when is_binary(n) and byte_size(n) <= 80 -> n
+          _ -> "Custom Theme"
+        end
+
+      {:ok,
+       %{
+         "name" => name,
+         "background" => bg,
+         "foreground" => fg,
+         "cursor" => cursor,
+         "selectionBackground" => sel
+       }}
+    end
+  end
+
+  defp validate_custom_theme(_), do: {:error, :invalid_custom_theme}
 end

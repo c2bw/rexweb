@@ -13,6 +13,7 @@ defmodule RexWeb.RexBackend do
   @callback start_client(keyword()) :: {:ok, client()} | {:error, term()}
   @callback stop_client(client()) :: :ok
   @callback await_ready(client(), keyword()) :: :ok | {:error, term()}
+  @callback readiness(client(), keyword()) :: :ok | {:error, term()}
   @callback server_version(client()) :: {:ok, map()} | {:error, term()}
   @callback server_status(client()) :: {:ok, map()} | {:error, term()}
 

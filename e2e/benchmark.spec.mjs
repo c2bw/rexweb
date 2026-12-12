@@ -86,9 +86,12 @@ test("measures terminal startup, rendering and owned resource cleanup", async ({
     await login(page);
     await connected(page);
     let peaks = { bridges: 0, sockets: 0, processes: 0, memory: 0, mailbox: 0 };
-    const sampler = setInterval(async () => {
-      const reading = await resources();
-      for (const key of Object.keys(peaks)) peaks[key] = Math.max(peaks[key], reading[key]);
+    const sampler = setInterval(() => {
+      resources()
+        .then((reading) => {
+          for (const key of Object.keys(peaks)) peaks[key] = Math.max(peaks[key], reading[key]);
+        })
+        .catch(() => {});
     }, 100);
     try {
       start = performance.now();
@@ -103,8 +106,9 @@ test("measures terminal startup, rendering and owned resource cleanup", async ({
       start = undefined;
 
       const terminal = page.locator('[id^="pane-frame-"]').filter({ has: connectedPanes }).first();
-      const block = await terminal.locator('[phx-hook="TerminalHook"]').getAttribute("data-block-id");
-      await terminal.focus();
+      const terminalHost = terminal.locator('[phx-hook="TerminalHook"]');
+      const block = await terminalHost.getAttribute("data-block-id");
+      await terminalHost.focus();
 
       const echo = [];
       for (const char of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {

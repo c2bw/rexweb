@@ -99,6 +99,14 @@ const TERMINAL_THEMES = {
   },
 };
 
+function scheduleFrame(callback) {
+  if (typeof document !== "undefined" && document.hidden) {
+    setTimeout(callback, 0);
+  } else {
+    requestAnimationFrame(callback);
+  }
+}
+
 const THEME_COLORS = Object.keys(TERMINAL_THEMES.dark);
 
 async function writeClipboard(text) {
@@ -257,9 +265,15 @@ export const TerminalHook = {
     this.inputNoticeKind = null;
     this.copyMode = false;
 
+    this.pendingRestart = null;
+
     this.readyPromise = this.initTerminal()
       .then(() => {
-        if (this.phase !== "disposed") this.restart();
+        if (this.phase !== "disposed") {
+          const opts = this.pendingRestart || {};
+          this.pendingRestart = null;
+          this.restart(opts);
+        }
       })
       .catch((err) => {
         this.endAttachment("blocked", `Renderer failed: ${err?.message || "wasm error"}`);
@@ -273,6 +287,7 @@ export const TerminalHook = {
 
     this.handleEvent("terminal:focus", (payload) => {
       if (payload.block_id === this.blockId && this.term) {
+        this.activateTerminal();
         this.term.focus();
       }
     });
@@ -387,6 +402,9 @@ export const TerminalHook = {
     if (this.onPrefsChanged) {
       window.removeEventListener("rexweb:prefs-changed", this.onPrefsChanged);
     }
+    if (this.onWindowMouseUp) {
+      window.removeEventListener("mouseup", this.onWindowMouseUp);
+    }
     this.phase = "disposed";
     clearTimeout(this.clipboardNoticeTimer);
     this.cancelRetry();
@@ -398,6 +416,7 @@ export const TerminalHook = {
     }
     delete window.__rexwebTerminals?.[this.blockId];
     if (window.__rexwebTerminal === this.diagnostics) delete window.__rexwebTerminal;
+    if (window.__rexwebSendActiveInput === this.sendInputFn) delete window.__rexwebSendActiveInput;
   },
 
   disconnected() {
@@ -488,13 +507,24 @@ export const TerminalHook = {
     let mouseDownBtn = null;
     let lastDragCell = null;
 
+    this.sendInputFn = (data) => {
+      if (this.phase === "live" && !this.copyMode) {
+        this.submitInput("input", "data", data, 64 * 1024);
+      }
+    };
+
+    this.activateTerminal = () => {
+      window.__rexwebSendActiveInput = this.sendInputFn;
+      if (this.diagnostics) window.__rexwebTerminal = this.diagnostics;
+    };
+
+    this.el.addEventListener("focusin", () => {
+      this.activateTerminal();
+    });
+
     this.el.addEventListener("mousedown", (e) => {
       if (this.term) this.term.focus();
-      window.__rexwebSendActiveInput = (data) => {
-        if (this.phase === "live" && !this.copyMode) {
-          this.submitInput("input", "data", data, 64 * 1024);
-        }
-      };
+      this.activateTerminal();
       this.pushEvent("focus_block", { block_id: this.blockId });
       if (e.button === 2 && term.getSelection()) return;
       mouseDownBtn = e.button === 1 ? 1 : e.button === 2 ? 2 : 0;
@@ -513,12 +543,13 @@ export const TerminalHook = {
       sendSgrMouse(e, "M", mouseDownBtn + 32);
     });
 
-    this.el.addEventListener("mouseup", (e) => {
+    this.onWindowMouseUp = (e) => {
       const btn = mouseDownBtn;
       mouseDownBtn = null;
       lastDragCell = null;
       if (btn !== null) sendSgrMouse(e, "m", btn);
-    });
+    };
+    window.addEventListener("mouseup", this.onWindowMouseUp);
 
     this.el.addEventListener(
       "wheel",
@@ -592,12 +623,6 @@ export const TerminalHook = {
       },
       { passive: true }
     );
-
-    window.__rexwebSendActiveInput = (data) => {
-      if (this.phase === "live" && !this.copyMode) {
-        this.submitInput("input", "data", data, 64 * 1024);
-      }
-    };
 
     const viewportStartRow = () => {
       const buf = term.buffer.active;
@@ -677,8 +702,10 @@ export const TerminalHook = {
 
     window.__rexwebTerminals = window.__rexwebTerminals || {};
     window.__rexwebTerminals[this.blockId] = handle;
-    window.__rexwebTerminal = handle;
     this.diagnostics = handle;
+    if (this.el.dataset.focused === "true" || !window.__rexwebTerminal) {
+      this.activateTerminal();
+    }
 
     // Intercept explicit paste events to route through Rex `paste/3`
     this.el.addEventListener(
@@ -694,7 +721,11 @@ export const TerminalHook = {
 
     term.onData((data) => {
       if (this.phase !== "live" || this.copyMode) return;
-      this.submitInput("input", "data", data, 64 * 1024);
+      const modified =
+        typeof window.__rexwebApplyMobileModifiers === "function"
+          ? window.__rexwebApplyMobileModifiers(data)
+          : data;
+      this.submitInput("input", "data", modified, 64 * 1024);
     });
 
     if (typeof term.onBinary === "function") {
@@ -722,6 +753,13 @@ export const TerminalHook = {
   },
 
   restart({ takeover = false, focusOnConnect = true } = {}) {
+    if (!this.term) {
+      this.pendingRestart = {
+        takeover: Boolean(this.pendingRestart?.takeover || takeover),
+        focusOnConnect,
+      };
+      return;
+    }
     this.cancelRetry();
     this.closeAttempt();
     this.retryCount = 0;
@@ -901,7 +939,8 @@ export const TerminalHook = {
         // The browser's palette is a local presentation preference.
         break;
 
-      case "permission":
+      case "permission": {
+        const wasWritable = attempt.writable;
         attempt.writable = msg.writable === true;
         if (!attempt.writable && attempt.inputQueue.length) {
           attempt.inputQueue = [];
@@ -909,8 +948,12 @@ export const TerminalHook = {
           this.setInputNotice("Queued input discarded after writer lease changed");
         }
         this.updatePermissionBadge();
-        if (attempt.writable && this.phase === "live") this.clearInputAvailabilityNotice();
+        if (attempt.writable && this.phase === "live") {
+          this.clearInputAvailabilityNotice();
+          if (!wasWritable) this.scheduleResize();
+        }
         break;
+      }
 
       case "input_result":
         if (!attempt.inputInFlight) break;
@@ -957,6 +1000,7 @@ export const TerminalHook = {
 
       case "error":
         if (msg.code === "resize_failed") {
+          attempt.lastSentSize = null;
           if (msg.message !== "read_only") this.setInputNotice(`Resize rejected: ${msg.message}`, "resize");
         } else if (BLOCKED_ERRORS.has(msg.code)) {
           this.endAttachment("blocked", msg.message);
@@ -974,8 +1018,8 @@ export const TerminalHook = {
       const decoded = await decodeGhosttySnapshotToVT(bytes);
       if (this.attempt !== attempt) return;
 
-      // Fence previous render frame before resetting terminal state.
-      requestAnimationFrame(() => {
+      // Fence previous render frame before resetting terminal state (without stalling in background tabs).
+      scheduleFrame(() => {
         if (this.attempt !== attempt || !this.term) return;
         const prefs = readPrefs();
         this.term.options.theme = prefs.themeObj;
@@ -1048,7 +1092,7 @@ export const TerminalHook = {
     if (!this.term) return;
     const len = typeof data === "string" ? data.length : data?.byteLength ?? 0;
     if (len === 0) {
-      if (callback) requestAnimationFrame(callback);
+      if (callback) scheduleFrame(callback);
       return;
     }
     this.term.write(data, callback);
@@ -1171,6 +1215,7 @@ export const TerminalHook = {
   applyResize({ cols, rows, owner, cell_width_px, cell_height_px }) {
     if (!Number.isInteger(cols) || cols < 1 || cols > 1000 ||
         !Number.isInteger(rows) || rows < 1 || rows > 1000) return;
+    if (this.attempt) this.attempt.lastSentSize = null;
     if (this.term.cols !== cols || this.term.rows !== rows) this.term.resize(cols, rows);
     this.setSize(cols, rows);
     const badge = document.querySelector(`[data-pane-size="${this.blockId}"]`);

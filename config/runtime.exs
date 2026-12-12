@@ -95,6 +95,29 @@ if scrollback = System.get_env("REXWEB_SCROLLBACK_LINES") do
   end
 end
 
+validate_origin! = fn origin ->
+  uri = URI.parse(origin)
+
+  valid? =
+    uri.scheme in ["http", "https"] and
+      is_binary(uri.host) and
+      byte_size(uri.host) > 0 and
+      not String.contains?(origin, ["*", " ", "\t", "\r", "\n", ";"]) and
+      uri.path in [nil, ""] and
+      is_nil(uri.query) and
+      is_nil(uri.fragment) and
+      is_nil(uri.userinfo)
+
+  unless valid? do
+    raise """
+    Invalid origin in REXWEB_ALLOWED_ORIGINS: #{inspect(origin)}.
+    Use exact http:// or https:// origins without wildcards, paths, or whitespace (e.g. https://rex.internal).
+    """
+  end
+
+  origin
+end
+
 allowed_origins_from_env =
   case System.get_env("REXWEB_ALLOWED_ORIGINS") do
     origins_env when is_binary(origins_env) and byte_size(origins_env) > 0 ->
@@ -103,6 +126,7 @@ allowed_origins_from_env =
         |> String.split(",", trim: true)
         |> Enum.map(&String.trim/1)
         |> Enum.reject(&(&1 == ""))
+        |> Enum.map(validate_origin!)
 
       config :rex_web, :allowed_origins, origins
       config :rex_web, RexWebWeb.Endpoint, check_origin: origins
@@ -145,6 +169,14 @@ if hosts_env = System.get_env("REXWEB_ALLOWED_HOSTS") do
 
   config :rex_web, :allowed_hosts, hosts
 end
+
+secure_cookies =
+  case System.get_env("REXWEB_SECURE_COOKIES") do
+    val when val in ["1", "true", "TRUE", "yes"] -> true
+    _ -> false
+  end
+
+config :rex_web, :secure_cookies, secure_cookies
 
 if config_env() == :prod do
   secret_key_base =
@@ -193,8 +225,15 @@ if config_env() == :prod do
 
   host = System.get_env("PHX_HOST") || "127.0.0.1"
 
+  url_scheme =
+    if secure_cookies or Enum.all?(allowed_origins, &String.starts_with?(&1, "https://")) do
+      "https"
+    else
+      "http"
+    end
+
   config :rex_web, RexWebWeb.Endpoint,
-    url: [host: host, port: port, scheme: "http"],
+    url: [host: host, port: port, scheme: url_scheme],
     http: [
       ip: bind_ip,
       port: port

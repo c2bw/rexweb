@@ -281,6 +281,8 @@ defmodule RexWeb.TerminalStreamParser do
   defp parse_rex_apc(state, data, events) do
     prefix_len = byte_size(@rex_apc_prefix)
     after_prefix = binary_part(data, prefix_len, byte_size(data) - prefix_len)
+    auth_prefix = state.channel_nonce_str <> ";"
+    authentic? = String.starts_with?(after_prefix, auth_prefix)
 
     case :binary.match(after_prefix, [@st, <<0x1B>>]) do
       {body_len, 2} when prefix_len + body_len + 2 <= @max_apc_bytes ->
@@ -289,13 +291,28 @@ defmodule RexWeb.TerminalStreamParser do
         parse_loop(state, rest, events)
 
       {pos, 1} when pos + 1 < byte_size(after_prefix) ->
-        {:error, :invalid_rex_apc}
+        if authentic? do
+          {:error, :invalid_rex_apc}
+        else
+          <<esc::binary-size(1), rest::binary>> = data
+          parse_loop(state, rest, [{:output, esc} | events])
+        end
 
       _ when byte_size(data) > @max_apc_bytes ->
-        {:error, :apc_too_large}
+        if authentic? do
+          {:error, :apc_too_large}
+        else
+          <<esc::binary-size(1), rest::binary>> = data
+          parse_loop(state, rest, [{:output, esc} | events])
+        end
 
       {_pos, 2} ->
-        {:error, :apc_too_large}
+        if authentic? do
+          {:error, :apc_too_large}
+        else
+          <<esc::binary-size(1), rest::binary>> = data
+          parse_loop(state, rest, [{:output, esc} | events])
+        end
 
       _ ->
         {:ok, Enum.reverse(events), %{state | buffer: data}}

@@ -9,9 +9,16 @@ export const TabDragHook = {
   mounted() {
     this.draggedId = null;
 
-    this.clearIndicators = () => {
+    this.clearDropIndicators = () => {
       this.el.querySelectorAll("[data-window-id]").forEach((el) => {
-        el.classList.remove("border-l-2", "border-l-emerald-400", "opacity-50");
+        el.classList.remove("border-l-2", "border-l-emerald-400", "border-r-2", "border-r-emerald-400");
+      });
+    };
+
+    this.clearAllIndicators = () => {
+      this.clearDropIndicators();
+      this.el.querySelectorAll("[data-window-id]").forEach((el) => {
+        el.classList.remove("opacity-50");
       });
     };
 
@@ -32,8 +39,14 @@ export const TabDragHook = {
       if (!tab || tab.dataset.windowId === this.draggedId) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-      this.clearIndicators();
-      tab.classList.add("border-l-2", "border-l-emerald-400");
+      this.clearDropIndicators();
+      const rect = tab.getBoundingClientRect();
+      const dropAfter = e.clientX > rect.left + rect.width / 2;
+      if (dropAfter) {
+        tab.classList.add("border-r-2", "border-r-emerald-400");
+      } else {
+        tab.classList.add("border-l-2", "border-l-emerald-400");
+      }
     };
 
     this.onDrop = (e) => {
@@ -41,7 +54,7 @@ export const TabDragHook = {
       const tab = e.target.closest?.("[data-window-id]");
       const draggedId = this.draggedId;
       this.draggedId = null;
-      this.clearIndicators();
+      this.clearAllIndicators();
       if (!tab || tab.dataset.windowId === draggedId) return;
       e.preventDefault();
       const rect = tab.getBoundingClientRect();
@@ -60,7 +73,7 @@ export const TabDragHook = {
 
     this.onDragEnd = () => {
       this.draggedId = null;
-      this.clearIndicators();
+      this.clearAllIndicators();
     };
 
     this.el.addEventListener("dragstart", this.onDragStart);

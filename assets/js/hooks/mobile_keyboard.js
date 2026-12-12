@@ -64,9 +64,37 @@ export function createMobileToolbarEngine() {
   };
 }
 
+async function copyTextFallback(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback for plain HTTP LAN origins
+  }
+  let written = false;
+  const onCopy = (event) => {
+    if (!event.clipboardData) return;
+    event.clipboardData.setData("text/plain", text);
+    event.preventDefault();
+    event.stopPropagation();
+    written = true;
+  };
+  document.addEventListener("copy", onCopy, true);
+  try {
+    return document.execCommand("copy") && written;
+  } catch {
+    return false;
+  } finally {
+    document.removeEventListener("copy", onCopy, true);
+  }
+}
+
 export const MobileToolbarHook = {
   mounted() {
     this.engine = createMobileToolbarEngine();
+    this.copyTimer = null;
 
     this.syncModButtons = () => {
       const st = this.engine.state();
@@ -82,6 +110,18 @@ export const MobileToolbarHook = {
       }
     };
 
+    this.applyModifiersFn = (data) => {
+      const st = this.engine.state();
+      if (!st.ctrl && !st.alt) return data;
+      if (typeof data === "string" && data.length === 1) {
+        const encoded = this.engine.encodeKey(data);
+        this.syncModButtons();
+        return encoded || data;
+      }
+      return data;
+    };
+    window.__rexwebApplyMobileModifiers = this.applyModifiersFn;
+
     this.onClick = (e) => {
       const modBtn = e.target.closest("[data-mobile-mod]");
       if (modBtn) {
@@ -95,14 +135,18 @@ export const MobileToolbarHook = {
       if (copyBtn) {
         e.preventDefault();
         const text = window.__rexwebTerminal?.getSelection?.() || "";
-        if (text && navigator.clipboard?.writeText) {
-          navigator.clipboard.writeText(text).then(() => {
-            const orig = copyBtn.textContent;
+        if (text) {
+          copyTextFallback(text).then((ok) => {
+            if (!ok) return;
+            if (!copyBtn.dataset.origLabel) {
+              copyBtn.dataset.origLabel = copyBtn.textContent;
+            }
             copyBtn.textContent = "Copied";
-            setTimeout(() => {
-              copyBtn.textContent = orig;
+            clearTimeout(this.copyTimer);
+            this.copyTimer = setTimeout(() => {
+              copyBtn.textContent = copyBtn.dataset.origLabel || "Copy";
             }, 900);
-          }).catch(() => {});
+          });
         }
         return;
       }
@@ -143,12 +187,28 @@ export const MobileToolbarHook = {
     }
   },
 
+  disconnected() {
+    this.engine?.reset();
+    this.syncModButtons?.();
+  },
+
+  reconnected() {
+    this.engine?.reset();
+    this.syncModButtons?.();
+  },
+
   destroyed() {
+    clearTimeout(this.copyTimer);
+    if (window.__rexwebApplyMobileModifiers === this.applyModifiersFn) {
+      delete window.__rexwebApplyMobileModifiers;
+    }
     if (this.onClick) this.el.removeEventListener("click", this.onClick);
     if (this.onBlur) window.removeEventListener("blur", this.onBlur);
     if (window.visualViewport && this.syncViewportHeight) {
       window.visualViewport.removeEventListener("resize", this.syncViewportHeight);
       window.removeEventListener("resize", this.syncViewportHeight);
     }
+    const ws = document.getElementById("rexweb-workspace");
+    if (ws) ws.style.height = "";
   },
 };

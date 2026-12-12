@@ -160,6 +160,15 @@ export const AppearanceControlsHook = {
       this.syncInputs();
       window.dispatchEvent(new CustomEvent("rexweb:prefs-changed"));
     });
+
+    this.onPrefsChanged = () => this.syncInputs();
+    window.addEventListener("rexweb:prefs-changed", this.onPrefsChanged);
+  },
+
+  destroyed() {
+    if (this.onPrefsChanged) {
+      window.removeEventListener("rexweb:prefs-changed", this.onPrefsChanged);
+    }
   },
 
   syncInputs() {

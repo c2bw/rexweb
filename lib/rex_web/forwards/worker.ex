@@ -31,8 +31,9 @@ defmodule RexWeb.Forwards.Worker do
     manager_pid = Keyword.fetch!(opts, :manager_pid)
     forward_id = Keyword.fetch!(opts, :forward_id)
     spec = Keyword.fetch!(opts, :spec)
+    expected_revision = Keyword.get(opts, :expected_revision)
 
-    case HostRegistry.client_opts(spec.host_id) do
+    case resolve_client_opts(spec.host_id, expected_revision) do
       {:ok, client_opts} ->
         case backend.start_client(client_opts) do
           {:ok, client} ->
@@ -140,6 +141,18 @@ defmodule RexWeb.Forwards.Worker do
   end
 
   defp stop_client_safe(_, _), do: :ok
+
+  defp resolve_client_opts(host_id, nil) do
+    HostRegistry.client_opts(host_id)
+  end
+
+  defp resolve_client_opts(host_id, expected_revision) do
+    case HostRegistry.connection_opts(host_id) do
+      {:ok, client_opts, ^expected_revision} -> {:ok, client_opts}
+      {:ok, _client_opts, _other_revision} -> {:error, :host_profile_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   defp normalize_cleanup(:ok), do: :closed
   defp normalize_cleanup({:cleanup_unknown, _}), do: :cleanup_unknown

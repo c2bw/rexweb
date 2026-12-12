@@ -2,7 +2,7 @@
 # For remote-only SSH/bridge deployments (no local Rex required), see deploy/docker-compose.remote.yml.
 services:
   rexweb:
-    image: ${REXWEB_IMAGE:-ghcr.io/c2bw/rexweb:0.1.0}
+    image: ${REXWEB_IMAGE:-ghcr.io/c2bw/rexweb:main}
     restart: unless-stopped
     ports:
       - "127.0.0.1:4000:4000"

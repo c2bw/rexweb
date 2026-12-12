@@ -162,14 +162,12 @@ defmodule RexWeb.Transfers.Manager do
 
     with {:ok, valid_path} <- validate_remote_path(remote_path),
          {:ok, client_opts, revision} <- HostRegistry.connection_opts(host_id),
-         true <-
-           is_binary(session_id) and session_id != "" and is_binary(block_id) and block_id != "",
-         true <- active_transfer_count(state) < @max_active do
-      id = "dl-" <> Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
-      filename = sanitize_filename(valid_path)
-      staging_dir = Path.join(System.tmp_dir!(), "rexweb-dl-#{id}")
-      File.mkdir_p!(staging_dir)
-      File.chmod!(staging_dir, 0o700)
+         :ok <- validate_transfer_target(session_id, block_id),
+         :ok <- check_transfer_limit(state),
+         id = "dl-" <> Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false),
+         filename = sanitize_filename(valid_path),
+         staging_dir = Path.join(System.tmp_dir!(), "rexweb-dl-#{id}"),
+         :ok <- create_staging_dir(staging_dir) do
       dest_path = Path.join(staging_dir, filename)
       manager_pid = self()
 
@@ -220,7 +218,6 @@ defmodule RexWeb.Transfers.Manager do
            worker_monitors: Map.put(state.worker_monitors, mon, id)
        }}
     else
-      false -> {:reply, {:error, :transfer_limit_reached}, state}
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
@@ -617,6 +614,27 @@ defmodule RexWeb.Transfers.Manager do
   end
 
   defp maybe_put_sha256(opts, _), do: opts
+
+  defp validate_transfer_target(session_id, block_id)
+       when is_binary(session_id) and session_id != "" and is_binary(block_id) and block_id != "",
+       do: :ok
+
+  defp validate_transfer_target(_session_id, _block_id), do: {:error, :invalid_transfer_target}
+
+  defp check_transfer_limit(state) do
+    if active_transfer_count(state) < @max_active,
+      do: :ok,
+      else: {:error, :transfer_limit_reached}
+  end
+
+  defp create_staging_dir(staging_dir) do
+    with :ok <- File.mkdir_p(staging_dir),
+         :ok <- File.chmod(staging_dir, 0o700) do
+      :ok
+    else
+      {:error, reason} -> {:error, {:staging_dir_failed, reason}}
+    end
+  end
 
   defp format_reason(%{kind: kind}), do: to_string(kind)
   defp format_reason(reason) when is_atom(reason), do: Atom.to_string(reason)

@@ -1,4 +1,4 @@
-# ADR 0005: Remote Transport Hard Gate and Host Trust Model (M14)
+# ADR 0005: Remote Transport Hard Gate and Host Trust Model
 
 - **Status:** Accepted (2026-12-11)
 - **Milestone:** M13–M14 (`v0.1.0`)
@@ -25,9 +25,13 @@ M14 requires evaluating native remote Rex transport (SSH, Tailscale, device pair
 - RexWeb now supports `:bridge` host profiles (`kind: :bridge`, requiring both `socket_path` and `expected_host_id`) via `RexWeb.HostProfile` and `RexWeb.HostRegistry.client_opts/1`, verified live against isolated Rex `1.0.1` (including fail-closed rejection on host-ID mismatch).
 - Unmanaged network schemes (`ssh://`, `https://`, native Tailscale/pairing) remain rejected until natively supported by `rex_ex`.
 
-Each profile has an in-memory revision. Connection settings and trust resets
-advance it. SSH tunnels, terminal grants, and pending approvals use the revision
-that issued them. Rex identity pinning checks the revision in the same registry
-operation that saves the pin. A changed profile retires the old tunnel socket
-and dependent resources. SSH key scans and socket discovery use hard subprocess
-deadlines and cancel the subprocess group when setup is interrupted.
+## Update for `rex_ex 0.1.2` & Managed OpenSSH Bridges (`:ssh`)
+
+- `rex_ex 0.1.2` retains verified `RexEx.Endpoint.bridge(path, expected_host_id, data: true)` support, and RexWeb now supports `:ssh` host profiles (`RexWeb.SSH.Manager`, `Tunnel`, `Trust`) that supervise non-interactive OpenSSH Unix-to-Unix socket forwards (`StrictHostKeyChecking=yes`, `BatchMode=yes`, `ExitOnForwardFailure=yes`, `IdentitiesOnly=yes`) with explicit first-connection SHA-256 host-key approval and independent Rex `host_id` pinning.
+- Native unmanaged network transports (`https://`, Tailscale/pairing) remain rejected until natively supported by `rex_ex`.
+- Each profile has an in-memory revision. Connection settings and trust resets
+  advance it. SSH tunnels, terminal grants, and pending approvals use the revision
+  that issued them. Rex identity pinning checks the revision in the same registry
+  operation that saves the pin. A changed profile retires the old tunnel socket
+  and dependent resources. SSH key scans and socket discovery use hard subprocess
+  deadlines and cancel the subprocess group when setup is interrupted.

@@ -126,7 +126,7 @@ defmodule RexWeb.Forwards.Manager do
       id = "fwd-" <> Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)
       backend = Keyword.get(opts, :backend) || state.default_backend || Config.rex_backend()
 
-      case start_worker(id, spec, backend, attrs) do
+      case start_worker(id, spec, revision, backend, attrs) do
         {:ok, worker_pid, info} ->
           mon = if is_pid(worker_pid), do: Process.monitor(worker_pid), else: nil
 
@@ -185,7 +185,10 @@ defmodule RexWeb.Forwards.Manager do
             }
 
             {:reply, {:error, :cleanup_unknown},
-             %{state | forwards: Map.put(state.forwards, forward_id, updated)}}
+             %{
+               state
+               | forwards: prune_closed_forwards(Map.put(state.forwards, forward_id, updated))
+             }}
 
           {:error, reason} ->
             {:reply, {:error, reason},
@@ -226,8 +229,15 @@ defmodule RexWeb.Forwards.Manager do
         {:noreply, state}
 
       rec ->
-        updated = %{rec | status: :closed, cleanup_status: cleanup_status, worker_pid: nil}
-        {:noreply, %{state | forwards: Map.put(state.forwards, forward_id, updated)}}
+        forwards =
+          if cleanup_status == :cleanup_unknown do
+            updated = %{rec | status: :closed, cleanup_status: cleanup_status, worker_pid: nil}
+            prune_closed_forwards(Map.put(state.forwards, forward_id, updated))
+          else
+            Map.delete(state.forwards, forward_id)
+          end
+
+        {:noreply, %{state | forwards: forwards}}
     end
   end
 
@@ -240,12 +250,14 @@ defmodule RexWeb.Forwards.Manager do
         forwards =
           case Map.get(state.forwards, forward_id) do
             %{status: :active} = rec ->
-              Map.put(state.forwards, forward_id, %{
-                rec
-                | status: :closed,
-                  cleanup_status: :cleanup_unknown,
-                  worker_pid: nil
-              })
+              prune_closed_forwards(
+                Map.put(state.forwards, forward_id, %{
+                  rec
+                  | status: :closed,
+                    cleanup_status: :cleanup_unknown,
+                    worker_pid: nil
+                })
+              )
 
             _ ->
               state.forwards
@@ -261,7 +273,7 @@ defmodule RexWeb.Forwards.Manager do
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  defp start_worker(id, spec, backend, attrs) do
+  defp start_worker(id, spec, revision, backend, attrs) do
     # Allow explicit test close_fn injection only when provided in unit tests
     if is_function(Map.get(attrs, :close_fn), 0) do
       {:ok, nil, %{listen_host: spec.listen_host, listen_port: spec.listen_port}}
@@ -270,6 +282,7 @@ defmodule RexWeb.Forwards.Manager do
              manager_pid: self(),
              forward_id: id,
              spec: spec,
+             expected_revision: revision,
              backend: backend
            ) do
         {:ok, pid} ->
@@ -318,6 +331,20 @@ defmodule RexWeb.Forwards.Manager do
 
   defp active_count(forwards) do
     Enum.count(forwards, fn {_id, r} -> r.status == :active end)
+  end
+
+  defp prune_closed_forwards(forwards) do
+    closed_ids =
+      forwards
+      |> Enum.filter(fn {_id, r} -> r.status == :closed end)
+      |> Enum.map(&elem(&1, 0))
+
+    if length(closed_ids) > 20 do
+      to_drop = Enum.take(closed_ids, length(closed_ids) - 20)
+      Map.drop(forwards, to_drop)
+    else
+      forwards
+    end
   end
 
   defp public_record(rec) do

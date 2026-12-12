@@ -77,6 +77,24 @@ export const DEFAULT_BINDINGS = [
   { combo: "l", actionId: "pane.focus_right", context: "workspace", prefix: DEFAULT_PREFIX },
 ];
 
+const ALT_CODE_MAP = {
+  BracketLeft: "[",
+  BracketRight: "]",
+  Comma: ",",
+  Period: ".",
+  Equal: "=",
+  Minus: "-",
+};
+
+function resolveAltKey(e) {
+  const code = e.code;
+  if (typeof code !== "string" || code.length === 0) return e.key;
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  if (Object.prototype.hasOwnProperty.call(ALT_CODE_MAP, code)) return ALT_CODE_MAP[code];
+  return e.key;
+}
+
 export function normalizeKeyEvent(e) {
   if (!e || typeof e.key !== "string") return "";
   if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return "";
@@ -89,7 +107,7 @@ export function normalizeKeyEvent(e) {
     parts.push("Shift");
   }
 
-  let key = e.key;
+  let key = e.altKey ? resolveAltKey(e) : e.key;
   if (key.length === 1) {
     key = parts.length > 0 ? key.toUpperCase() : key;
   }

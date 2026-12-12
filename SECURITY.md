@@ -2,7 +2,7 @@
 
 ## Scope
 
-RexWeb is a single-operator, self-hosted browser client for a local Rex server. An authenticated terminal grants shell capabilities equivalent to the OS user account running RexWeb and Rex.
+RexWeb is a single-operator, self-hosted browser client for local and SSH-bridged Rex servers. An authenticated terminal grants shell capabilities equivalent to the OS user account running Rex on the connected host.
 
 ## Supported Deployment
 

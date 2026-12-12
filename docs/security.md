@@ -2,7 +2,7 @@
 
 ## Trust Boundary
 
-RexWeb is a **single-operator** self-hosted client. The Phoenix process connects to the local Rex Unix socket under the operator's OS account. An authenticated interactive terminal grants shell access equivalent to that OS account.
+RexWeb is a **single-operator** self-hosted client. The Phoenix process connects to local Rex Unix sockets, externally bridged sockets, or supervised OpenSSH Unix-to-Unix tunnels. An authenticated interactive terminal grants shell access equivalent to the OS account running Rex on the connected host.
 
 - **Not multi-tenant:** Separate Rex sessions are not OS isolation boundaries.
 - **Never run as root:** Run Rex and RexWeb under a dedicated unprivileged user account.
@@ -19,6 +19,6 @@ RexWeb is a **single-operator** self-hosted client. The Phoenix process connects
 | Host & Origin validation | `RexWebWeb.Plugs.Security.validate_host/2` enforces `allowed_hosts` on every request (DNS rebinding defense). `/ws/terminal` enforces exact `Origin` matching (rejecting missing, `null`, or mismatched origins) plus an active session cookie before upgrade. |
 | Single-use terminal grants | LiveView verifies `{session_id, block_id}` against the authoritative `session.view` before issuing a 30s single-use grant. Redeemed atomically in `RexWeb.Auth` on the first JSON `auth` frame (5s pre-auth timeout; never in query strings). |
 | Content Security Policy | `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; frame-ancestors 'none'` plus `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`. Zero inline `<script>` tags and zero external CDNs. |
-| Untrusted terminal output | Rendered strictly through `@xterm/xterm` (never HTML injection); Rex APC control messages require an exact 64-bit unsigned `channel_nonce` match. |
-| Secret & data redaction | Never logs passwords, session tokens, grants, paste payloads, or terminal output. Browser `localStorage` stores only harmless UI preferences (`rexweb:theme`, `rexweb:font_size`). |
+| Untrusted terminal output | Rendered strictly through `ghostty-web` (never HTML injection); Rex APC control messages require an exact 64-bit unsigned `channel_nonce` match. |
+| Secret & data redaction | Never logs passwords, session tokens, grants, paste payloads, or terminal output. Browser `localStorage` stores only harmless UI preferences (`rexweb:theme`, `rexweb:custom_theme`, `rexweb:font_size`, `rexweb:font_family`, `rexweb:cursor_style`, `rexweb:cursor_blink`, `rexweb:keymap_overrides`), and `sessionStorage` stores only the per-tab selected session ID (`workspace_session`). |
 | Resource bounds | Caps active sockets (`32`), input frames (`64 KiB`), paste payloads (`256 KiB`), snapshots (`8 MiB`, `15s` deadline), browser VT hydration (`32 MiB`), pending grants (`256`), outstanding live output (`256 KiB`, `10s` ACK deadline), and browser input queues (`64` entries and `256 KiB` of UTF-8). |

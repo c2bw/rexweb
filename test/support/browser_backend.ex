@@ -7,6 +7,7 @@ defmodule RexWeb.BrowserBackend do
   defdelegate start_client(opts), to: Fake
   defdelegate stop_client(client), to: Fake
   defdelegate await_ready(client, opts), to: Fake
+  defdelegate readiness(client, opts), to: Fake
   defdelegate server_version(client), to: Fake
   defdelegate server_status(client), to: Fake
   defdelegate bind_target(client, session, block), to: Fake

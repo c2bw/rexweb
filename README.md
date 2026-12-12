@@ -1,16 +1,16 @@
 # RexWeb
 
-A fast, self-hosted browser client for [Rex](https://www.superlogical.com/rex/docs), built with Phoenix LiveView, `ghostty-web`, and [`rex_ex`](https://hex.pm/packages/rex_ex).
+A simple, self-hosted browser client for [Rex](https://www.superlogical.com/rex/docs), built with Phoenix LiveView, `ghostty-web`, and [`rex_ex`](https://hex.pm/packages/rex_ex).
 
 > **Note:** RexWeb (`v0.1.0`) is an independent open-source project, not officially affiliated with Superlogical. It is designed for **single-operator, self-hosted Linux deployments** over loopback or a private network (SSH, Tailscale, WireGuard, or a private HTTPS reverse proxy) — not unauthenticated public-internet exposure.
 
 ## Highlights
 
 - **Ghostty WASM terminal renderer:** Renders live terminals with `ghostty-web 0.4.0` (self-hosted, SRI + SHA-256 verified) and decodes Rex `GHOSTSNP` v1 snapshots locally. Terminal bytes stay on a dedicated binary WebSocket (`/ws/terminal`) with end-to-end backpressure — never inside LiveView assigns.
-- **Full workspace control:** Sessions, tabs (drag-and-drop & keyboard reorder, cross-session transfer), recursive split panes, zoom/swap/balance, floating layers, **Undo Close (`Ctrl+Shift+U`)** for panes, tabs, and sessions, scrollback search, and one-writer pane leases with takeover.
+- **Full workspace control:** Collapsible sessions sidebar with direct host switcher, Zen focus mode, tabs (drag-and-drop & keyboard reorder, cross-session transfer), recursive split panes, zoom/swap/balance, floating layers, **Undo Close (`Ctrl+Shift+U`)** for panes, tabs, and sessions, scrollback search, and one-writer pane leases with takeover.
 - **Command Palette & custom shortcuts:** Fuzzy-searchable Command Palette (`Ctrl+Shift+P`), interactive Shortcut Editor, prefix mode (`Ctrl+Shift+X`), Web Copy Mode (`Alt+Shift+C`), curated themes, and Ghostty theme import.
-- **Multi-host & managed SSH:** Persistent SQLite host profiles (`Settings → Hosts` or declarative `REXWEB_HOSTS_CONFIG`), local Unix sockets, externally managed bridges, and supervised OpenSSH Unix-to-Unix tunnels with explicit first-connection host-key approval and Rex `host_id` pinning.
-- **Port forwards, downloads & activity:** One-click IPv4 loopback port forwards (`127.0.0.1` only) with auto-detected listening ports, staged Linux single-file downloads, and a non-blocking global Activity Center.
+- **Multi-host & managed SSH:** Persistent SQLite host profiles (**Hosts & Activity** or declarative `REXWEB_HOSTS_CONFIG`), local Unix sockets, externally managed bridges, and supervised OpenSSH Unix-to-Unix tunnels with explicit first-connection host-key approval and Rex `host_id` pinning.
+- **Port forwards, downloads & activity:** One-click IPv4 loopback port forwards (`127.0.0.1` only) with auto-detected listening ports, staged Linux single-file downloads, and a non-blocking global Activity Center with live state pills and status-filtered program cards.
 - **Mobile-friendly & safe by default:** Keyboard-aware responsive layout, touch-swipe canvas scrolling, 40px modifier/Copy toolbar, PBKDF2-SHA256 operator login, strict Host/Origin/CSP checks, server-enforced destructive confirmations, and borrowed-session ownership (closing RexWeb never kills your Rex sessions).
 
 Press `Alt+Shift+M` to move focus from the terminal to the toolbar. `Tab` and `Shift+Tab` navigate the controls. `Esc` closes the active panel, drawer, or prompt and returns focus. In a normal focused terminal, `Esc` and `Tab` are sent to Rex.

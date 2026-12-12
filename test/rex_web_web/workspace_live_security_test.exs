@@ -677,6 +677,7 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
 
     # 1. Test connection on local host displays negotiated Rex version & API revision
     render_hook(view, "test_host_connection", %{"host_id" => "local"})
+    render_async(view)
     assert has_element?(view, "[data-testid='host-test-ok-local']")
     assert render(view) =~ "API rev 31"
 

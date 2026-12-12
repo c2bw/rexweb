@@ -5,24 +5,56 @@
  * row into view, and highlights it via `term.select(col, row, length)`.
  */
 
-function readAlignedLine(line, fallbackCols) {
-  if (!line) return "";
+function readAlignedLine(line, fallbackCols, wasmTerm = null, rowIndex = 0, scrollbackLen = 0) {
+  if (!line) return { text: "", charToCol: [], charToEndCol: [] };
   if (typeof line.getCell !== "function") {
-    return typeof line.translateToString === "function" ? line.translateToString(true) : "";
+    const text = typeof line.translateToString === "function" ? line.translateToString(true) : "";
+    const charToCol = [];
+    const charToEndCol = [];
+    for (let i = 0; i < text.length; i++) {
+      charToCol.push(i);
+      charToEndCol.push(i + 1);
+    }
+    return { text, charToCol, charToEndCol };
   }
   const len = line.length ?? fallbackCols;
   let out = "";
+  const charToCol = [];
+  const charToEndCol = [];
   for (let col = 0; col < len; col++) {
     const cell = line.getCell(col);
     if (!cell) {
       out += " ";
-    } else {
-      const chars = cell.getChars();
-      if (chars) out += chars;
-      else if (cell.getWidth() !== 0) out += " ";
+      charToCol.push(col);
+      charToEndCol.push(col + 1);
+      continue;
+    }
+    const width = typeof cell.getWidth === "function" ? cell.getWidth() : 1;
+    if (width === 0) continue;
+
+    const graphemeLen = cell.cell?.grapheme_len ?? 0;
+    let chars = "";
+    if (graphemeLen > 0 && wasmTerm) {
+      chars =
+        (rowIndex < scrollbackLen
+          ? wasmTerm.getScrollbackGraphemeString?.(rowIndex, col)
+          : wasmTerm.getGraphemeString?.(rowIndex - scrollbackLen, col)) || "";
+    }
+    if (!chars) chars = cell.getChars() || " ";
+
+    const span = Math.max(1, width);
+    out += chars;
+    for (let i = 0; i < chars.length; i++) {
+      charToCol.push(col);
+      charToEndCol.push(col + span);
     }
   }
-  return out.trimEnd();
+  const trimmed = out.trimEnd();
+  return {
+    text: trimmed,
+    charToCol: charToCol.slice(0, trimmed.length),
+    charToEndCol: charToEndCol.slice(0, trimmed.length),
+  };
 }
 
 export class BufferSearch {
@@ -66,15 +98,26 @@ export class BufferSearch {
     const needle = rawQuery.toLowerCase();
     const matches = [];
     const cols = this.term.cols || 80;
+    const rows = this.term.rows || 24;
+    const scrollbackLen = buf.type === "alternate" ? 0 : Math.max(0, buf.length - rows);
+    const wasmTerm = this.term.wasmTerm || null;
 
     for (let row = 0; row < buf.length; row++) {
       const line = buf.getLine(row);
       if (!line) continue;
-      const text = readAlignedLine(line, cols);
+      const { text, charToCol, charToEndCol } = readAlignedLine(line, cols, wasmTerm, row, scrollbackLen);
       const lower = text.toLowerCase();
       let idx = lower.indexOf(needle);
       while (idx !== -1) {
-        matches.push({ row, col: idx, length: rawQuery.length, text: text.slice(idx, idx + rawQuery.length) });
+        const endIdx = Math.min(text.length - 1, idx + rawQuery.length - 1);
+        const startCol = charToCol[idx] ?? idx;
+        const endCol = charToEndCol[endIdx] ?? startCol + rawQuery.length;
+        matches.push({
+          row,
+          col: startCol,
+          length: Math.max(1, endCol - startCol),
+          text: text.slice(idx, idx + rawQuery.length),
+        });
         idx = lower.indexOf(needle, idx + 1);
       }
     }
@@ -104,14 +147,13 @@ export class BufferSearch {
     this.lastMatchText = match.text;
 
     // Scroll so the matched row is visible in the viewport, then select using viewport-relative row
-    const rows = this.term.rows || 24;
-    const scrollbackLen = Math.max(0, buf.length - rows);
+    const viewportScrollbackLen = Math.max(0, buf.length - rows);
     let currentViewportY =
       typeof this.term.getViewportY === "function" ? Math.round(this.term.getViewportY()) : 0;
-    let visibleTop = Math.max(0, scrollbackLen - currentViewportY);
+    let visibleTop = Math.max(0, viewportScrollbackLen - currentViewportY);
     const visibleBottom = visibleTop + rows - 1;
 
-    if (scrollbackLen > 0 && typeof this.term.scrollLines === "function") {
+    if (viewportScrollbackLen > 0 && typeof this.term.scrollLines === "function") {
       if (match.row < visibleTop) {
         this.term.scrollLines(match.row - visibleTop);
       } else if (match.row > visibleBottom) {
@@ -119,7 +161,7 @@ export class BufferSearch {
       }
       currentViewportY =
         typeof this.term.getViewportY === "function" ? Math.round(this.term.getViewportY()) : 0;
-      visibleTop = Math.max(0, scrollbackLen - currentViewportY);
+      visibleTop = Math.max(0, viewportScrollbackLen - currentViewportY);
     }
 
     if (typeof this.term.select === "function") {

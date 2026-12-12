@@ -4,18 +4,21 @@ defmodule RexWebWeb.Endpoint do
   # The session will be stored in the cookie and signed,
   # this means its contents can be read but not tampered with.
   # Set :encryption_salt if you would also like to encrypt it.
-  @session_options [
-    store: :cookie,
-    key: "_rex_web_key",
-    signing_salt: "XP8+XS9L",
-    max_age: RexWeb.Config.default_operator_session_ttl_seconds(),
-    same_site: "Strict",
-    http_only: true
-  ]
+  def session_options do
+    [
+      store: :cookie,
+      key: "_rex_web_key",
+      signing_salt: "XP8+XS9L",
+      max_age: RexWeb.Config.default_operator_session_ttl_seconds(),
+      same_site: "Strict",
+      http_only: true,
+      secure: Application.get_env(:rex_web, :secure_cookies, false)
+    ]
+  end
 
   socket "/live", Phoenix.LiveView.Socket,
-    websocket: [connect_info: [session: @session_options]],
-    longpoll: [connect_info: [session: @session_options]]
+    websocket: [connect_info: [session: {__MODULE__, :session_options, []}]],
+    longpoll: [connect_info: [session: {__MODULE__, :session_options, []}]]
 
   # Serve at "/" the static files from "priv/static" directory.
   #
@@ -46,6 +49,10 @@ defmodule RexWebWeb.Endpoint do
 
   plug Plug.MethodOverride
   plug Plug.Head
-  plug Plug.Session, @session_options
+  plug :put_dynamic_session
   plug RexWebWeb.Router
+
+  defp put_dynamic_session(conn, _opts) do
+    Plug.Session.call(conn, Plug.Session.init(session_options()))
+  end
 end

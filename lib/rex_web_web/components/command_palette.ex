@@ -44,7 +44,7 @@ defmodule RexWebWeb.CommandPalette do
         class="rex-panel w-full max-w-md rounded-xl border border-rose-700/70 overflow-hidden text-xs"
       >
         <div class="rex-panel-header px-4 py-3 border-b flex items-center justify-between">
-          <h2 id="action-confirm-title" class="font-semibold text-rose-300">
+          <h2 id="action-confirm-title" class="rex-confirm-title font-semibold">
             Confirm: {@pending_confirm.action.title}
           </h2>
           <button

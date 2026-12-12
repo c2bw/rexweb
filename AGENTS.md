@@ -1,10 +1,10 @@
 # AGENTS.md — RexWeb Engineering Guide
 
-RexWeb is an independent, self-hosted Phoenix LiveView browser client for Rex, powered by the published Elixir SDK `rex_ex` (`~> 0.1.0`).
+RexWeb is an independent, self-hosted Phoenix LiveView browser client for Rex, powered by the published Elixir SDK `rex_ex` (`~> 0.1.2`).
 
 ## Non-Negotiable Architecture & Protocol Rules
 
-- **Public RexEx boundary only:** Call only documented public `RexEx` modules (`RexEx`, `RexEx.Server`, `RexEx.Sessions`, `RexEx.Windows`, `RexEx.Blocks`, `RexEx.Layout`, `RexEx.Target`, `RexEx.Terminals`, `RexEx.Events`, `RexEx.ProgramStatus`). Never call private modules (`RexEx.Control`, `RexEx.Connection`, `RexEx.Protocol`, `RexEx.TerminalStream`) or bypass `RexWeb.RexBackend`.
+- **Public RexEx boundary only:** Call only documented public `RexEx` modules (`RexEx`, `RexEx.Server`, `RexEx.Sessions`, `RexEx.Windows`, `RexEx.Blocks`, `RexEx.Layout`, `RexEx.Layers`, `RexEx.Target`, `RexEx.Terminals`, `RexEx.Events`, `RexEx.Event`, `RexEx.ProgramStatus`, `RexEx.Clients`, `RexEx.Endpoint`, `RexEx.Files`, `RexEx.Forwards`). Never call private modules (`RexEx.Control`, `RexEx.Connection`, `RexEx.Protocol`, `RexEx.TerminalStream`) or bypass `RexWeb.RexBackend`.
 - **Separate control plane from data plane:** LiveView handles low-frequency workspace/session control. High-frequency terminal bytes travel exclusively over the dedicated binary WebSocket `/ws/terminal` (`rexweb.terminal.v1`) into a `phx-update="ignore"` DOM container. Never put terminal bytes in LiveView assigns, JSON/base64, or `Phoenix.PubSub`.
 - **Exact snapshot & APC framing:** Use `RexWeb.TerminalStreamParser` to locate the deterministic `GHOSTSNP` v1 `FINISH` boundary and separate nonce-authenticated `ESC _ rex1;<nonce>;<json> ESC \` control messages. Never assume a WebSocket frame equals a snapshot or complete APC sequence, never drop bytes silently, and preserve 64-bit unsigned nonces/sequences without IEEE-754 precision loss.
 - **End-to-end backpressure:** Release `RexEx.Terminals.ack_stream/2` credit only after the browser renderer (`ghostty-web`) invokes its write completion callback and sends `{"type":"ack","seq":"..."}`. Enforce bounded buffers and ack timeouts; close explicitly on overflow instead of silently discarding bytes.

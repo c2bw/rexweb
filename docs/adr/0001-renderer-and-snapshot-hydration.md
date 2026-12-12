@@ -1,6 +1,6 @@
 # ADR 0001: Terminal Renderer and Ghostty Snapshot Hydration
 
-**Status:** Accepted (M0, 2026-12-10)
+**Status:** Superseded in part by [ADR 0006](0006-ghostty-web-renderer.md) (renderer moved from `@xterm/xterm` to `ghostty-web@0.4.0`; `ghostty-vt-small.wasm` snapshot hydration decision remains active)
 
 ## Context
 

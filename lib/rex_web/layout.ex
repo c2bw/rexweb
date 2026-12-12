@@ -306,10 +306,10 @@ defmodule RexWeb.Layout do
   defp normalize_bounds([x, y, w, h])
        when is_number(x) and is_number(y) and is_number(w) and is_number(h) do
     {
-      x |> max(0.0) |> min(0.9) |> Float.round(4),
-      y |> max(0.0) |> min(0.9) |> Float.round(4),
-      w |> max(0.15) |> min(1.0) |> Float.round(4),
-      h |> max(0.15) |> min(1.0) |> Float.round(4)
+      (x * 1.0) |> max(0.0) |> min(0.9) |> Float.round(4),
+      (y * 1.0) |> max(0.0) |> min(0.9) |> Float.round(4),
+      (w * 1.0) |> max(0.15) |> min(1.0) |> Float.round(4),
+      (h * 1.0) |> max(0.15) |> min(1.0) |> Float.round(4)
     }
   end
 

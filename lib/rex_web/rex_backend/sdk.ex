@@ -45,6 +45,14 @@ defmodule RexWeb.RexBackend.SDK do
   end
 
   @impl true
+  def readiness(client, opts \\ [timeout: 2_000]) do
+    case RexEx.Server.readiness(client, opts) do
+      {:ok, _version} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @impl true
   def server_version(client), do: RexEx.Server.version(client)
 
   @impl true

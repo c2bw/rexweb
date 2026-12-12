@@ -1,10 +1,10 @@
-# RexWeb Terminal Protocol & M0 Verification Notes
+# RexWeb Terminal Protocol
 
 **Verified against:**
 - Rex server: `1.0.1` (`commit: fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0`, `built: 2026-12-03T16:21:45Z`, `platform: linux_amd64`)
 - Negotiated Rex API revision: `31` (server range `0..31`)
-- Published Elixir SDK: `rex_ex` `0.1.0` (from Hex.pm)
-- Browser renderer: `@xterm/xterm` `6.0.0` + `@xterm/addon-fit` `0.11.0`
+- Published Elixir SDK: `rex_ex` `0.1.2` (from Hex.pm)
+- Browser renderer: `ghostty-web` `0.4.0` (self-hosted `priv/static/wasm/ghostty-web-vt.wasm`)
 - Snapshot decoder: official upstream `ghostty-org/ghostty` `ghostty-vt-small.wasm` (`855 KiB`, MIT, SHA-256 `058b8abc648d43e01bcdbc6e97d26bf11b5b32ea30400d72527eede6ded95732`)
 - Browser tested: Google Chrome `158.0.8127.36` (Linux x86_64)
 
@@ -12,7 +12,7 @@
 
 Verified from the live Rex 1.0.1 server's `/llms.txt` documentation and live binary stream captures via `RexEx.Terminals.subscribe_stream/3`:
 
-1. **Subscription lifecycle (via `rex_ex` 0.1.0 public API):**
+1. **Subscription lifecycle (via `rex_ex` 0.1.2 public API):**
    - `RexEx.Terminals.subscribe_stream(client, target, credit: 16)` returns `{:ok, {owner, ref}}`.
    - First message for a fresh attachment:
      `{:rex_ex, ref, {:ready, %{channel_nonce: uint64, starts_at: :beginning}}}`
@@ -69,7 +69,7 @@ Upgrade requires valid `Host`, exact `Origin` match, and an authenticated, non-r
   - `input_result`: `{type,ok,error?}`, one FIFO result per input or paste frame. Success means Rex accepted the request. An ambiguous SDK result or a lost reply is surfaced without replay.
 
 ### Browser -> Server Frames (JSON text only)
-- `ack`: `{"type":"ack","seq":"<decimal>"}` — sent **only** from `xterm.js`'s `term.write(bytes, callback)` after rendering completes.
+- `ack`: `{"type":"ack","seq":"<decimal>"}` — sent **only** from `ghostty-web`'s `term.write(bytes, callback)` after rendering completes.
 - `input`: `{"type":"input","data":"<valid UTF-8>"}` -> `RexEx.Terminals.write/3`
 - `paste`: `{"type":"paste","text":"<valid UTF-8>"}` -> `RexEx.Terminals.paste/3`
 - `resize`: `{"type":"resize","cols":N,"rows":M}` (validated 20..300 x 5..120, 150ms debounced) -> `RexEx.Terminals.request_size/5`

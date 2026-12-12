@@ -1,8 +1,8 @@
-# RexWeb Operations, Deployment, and Upgrades (M22)
+# RexWeb Operations, Deployment, and Upgrades
 
 ## Supported Deployment Baseline
 
-- **Server host:** Linux x86_64 running Rex (`1.0.1`, API revision `30`/`31`) and the RexWeb Phoenix release under the same non-root OS user account.
+- **Server host:** Linux (`amd64` / `arm64`) running the RexWeb Phoenix release (or container) connected to local, bridged, or SSH-tunneled Rex (`1.0.1`, API revision `30`/`31`) hosts under a non-root OS user account.
 - **Default bind:** `127.0.0.1:4000` (loopback only). Never run RexWeb or Rex as `root`.
 - **Single-operator trust boundary:** An authenticated RexWeb session has shell access equivalent to the Rex OS account. Multi-tenant isolation and public internet exposure are unsupported.
 
@@ -16,8 +16,8 @@ read -s -p "Operator password: " REXWEB_RAW_PW && echo
 REXWEB_OPERATOR_PASSWORD_HASH="$(REXWEB_RAW_PW="$REXWEB_RAW_PW" elixir -e '
   pw = System.fetch_env!("REXWEB_RAW_PW")
   salt = :crypto.strong_rand_bytes(16)
-  dk = :crypto.pbkdf2_hmac(:sha256, pw, salt, 600_000, 32)
-  IO.puts("pbkdf2_sha256$600000$#{Base.encode64(salt)}$#{Base.encode64(dk)}")
+  dk = :crypto.pbkdf2_hmac(:sha256, pw, salt, 210_000, 32)
+  IO.puts("pbkdf2_sha256$210000$#{Base.encode64(salt)}$#{Base.encode64(dk)}")
 ')"
 unset REXWEB_RAW_PW
 ```
@@ -27,11 +27,11 @@ Store environment variables in a `0600` file owned by the operator user (e.g., `
 ## Health & Readiness
 
 - `GET /healthz` (**liveness**) returns `200 OK` with `{"status":"ok","check":"liveness","app":"rex_web","version":"..."}` and `Cache-Control: no-store`.
-- `GET /readyz` (**Rex backend readiness**) probes the configured local Rex host and returns `200 OK` (`{"status":"ready","check":"readiness","rex_backend":"connected"}`) or `503 Service Unavailable` (`{"status":"unavailable","check":"readiness","rex_backend":"disconnected"}`). Neither endpoint exposes sessions, socket paths, or private state.
+- `GET /readyz` (**Rex backend readiness**) probes the configured default Rex host and returns `200 OK` (`{"status":"ready","check":"readiness","rex_backend":"connected"}`) or `503 Service Unavailable` (`{"status":"unavailable","check":"readiness","rex_backend":"disconnected"}`, or `"unconfigured"` when running in remote-only mode with no default host). Neither endpoint exposes sessions, socket paths, or private state.
 
 ## Private Remote Access
 
-Unified remote Rex transport in `rex_ex 0.1.0` is gated (see [ADR 0005](adr/0005-remote-transport-and-host-trust.md)). To access RexWeb from another device:
+Native `https://`/Tailscale Rex transport in `rex_ex` remains gated (see [ADR 0005](adr/0005-remote-transport-and-host-trust.md)); remote Rex hosts are supported via supervised OpenSSH Unix-to-Unix tunnels (`:ssh`) and externally managed bridges (`:bridge`). To access RexWeb itself from another device:
 
 1. **SSH tunnel (recommended):** `ssh -L 4000:127.0.0.1:4000 user@rex-host` and browse `http://127.0.0.1:4000`.
 2. **Private HTTPS reverse proxy:** Terminate TLS on a trusted private reverse proxy (e.g., Tailscale/WireGuard), forward WebSocket upgrades for `/live/websocket` and `/ws/terminal`, set `REXWEB_ALLOWED_ORIGINS=https://rex.private.example`, and set `REXWEB_SECURE_COOKIES=true`.

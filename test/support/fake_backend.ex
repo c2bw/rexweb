@@ -33,6 +33,9 @@ defmodule RexWeb.RexBackend.Fake do
   def await_ready(_client, _opts), do: :ok
 
   @impl true
+  def readiness(client, opts), do: await_ready(client, opts)
+
+  @impl true
   def server_version(_client) do
     {:ok, %{"rex_version" => "1.0.1-fake", "api_revision" => 31}}
   end

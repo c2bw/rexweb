@@ -13,6 +13,12 @@ defmodule RexWebWeb.Router do
     plug :put_security_headers
   end
 
+  pipeline :health do
+    plug :validate_host
+    plug :accepts, ["json", "html"]
+    plug :put_security_headers
+  end
+
   pipeline :authenticated do
     plug :require_authenticated_session
   end
@@ -22,10 +28,15 @@ defmodule RexWebWeb.Router do
   end
 
   scope "/", RexWebWeb do
-    pipe_through :browser
+    pipe_through :health
 
     get "/healthz", HealthController, :show
     get "/readyz", HealthController, :ready
+  end
+
+  scope "/", RexWebWeb do
+    pipe_through :browser
+
     get "/login", SessionController, :new
     post "/login", SessionController, :create
     post "/logout", SessionController, :delete

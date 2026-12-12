@@ -64,7 +64,23 @@ defmodule RexWeb.Auth do
   """
   def authenticate(username, password, rate_key, server \\ __MODULE__)
       when is_binary(username) and is_binary(password) and is_binary(rate_key) do
-    GenServer.call(server, {:authenticate, username, password, rate_key})
+    case GenServer.call(server, {:check_rate_limit, rate_key}) do
+      :ok ->
+        expected_user = Config.operator_username()
+        stored_hash = Config.operator_password_hash()
+
+        user_ok? =
+          is_binary(expected_user) and
+            byte_size(username) == byte_size(expected_user) and
+            :crypto.hash_equals(username, expected_user)
+
+        pass_ok? = verify_password(password, stored_hash)
+
+        GenServer.call(server, {:complete_auth, rate_key, user_ok? and pass_ok?})
+
+      {:error, :rate_limited} ->
+        {:error, :rate_limited}
+    end
   end
 
   @doc """
@@ -136,43 +152,46 @@ defmodule RexWeb.Auth do
   end
 
   @impl true
-  def handle_call({:authenticate, username, password, rate_key}, _from, state) do
+  def handle_call({:check_rate_limit, rate_key}, _from, state) do
+    now = System.monotonic_time(:millisecond)
+    {allowed?, state} = check_rate_limit(state, rate_key, now)
+
+    if allowed? do
+      {:reply, :ok, state}
+    else
+      {:reply, {:error, :rate_limited}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:complete_auth, rate_key, true}, _from, state) do
     now = System.monotonic_time(:millisecond)
     {allowed?, state} = check_rate_limit(state, rate_key, now)
 
     if not allowed? do
       {:reply, {:error, :rate_limited}, state}
     else
-      expected_user = Config.operator_username()
-      stored_hash = Config.operator_password_hash()
+      token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
 
-      user_ok? =
-        is_binary(expected_user) and
-          byte_size(username) == byte_size(expected_user) and
-          :crypto.hash_equals(username, expected_user)
+      ttl = Config.limit(:operator_session_ttl_ms)
+      timer = Process.send_after(self(), {:expire_session, token}, ttl)
 
-      pass_ok? = verify_password(password, stored_hash)
+      sessions =
+        Map.put(state.sessions, token, %{
+          expires_at: now + ttl,
+          timer: timer
+        })
 
-      if user_ok? and pass_ok? do
-        token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+      rate_limits = Map.delete(state.rate_limits, rate_key)
 
-        ttl = Config.limit(:operator_session_ttl_ms)
-        timer = Process.send_after(self(), {:expire_session, token}, ttl)
-
-        sessions =
-          Map.put(state.sessions, token, %{
-            expires_at: System.monotonic_time(:millisecond) + ttl,
-            timer: timer
-          })
-
-        rate_limits = Map.delete(state.rate_limits, rate_key)
-
-        {:reply, {:ok, token}, %{state | sessions: sessions, rate_limits: rate_limits}}
-      else
-        state = record_failed_attempt(state, rate_key, now)
-        {:reply, {:error, :invalid_credentials}, state}
-      end
+      {:reply, {:ok, token}, %{state | sessions: sessions, rate_limits: rate_limits}}
     end
+  end
+
+  def handle_call({:complete_auth, rate_key, false}, _from, state) do
+    now = System.monotonic_time(:millisecond)
+    state = record_failed_attempt(state, rate_key, now)
+    {:reply, {:error, :invalid_credentials}, state}
   end
 
   @impl true
@@ -355,6 +374,7 @@ defmodule RexWeb.Auth do
     if session do
       Process.cancel_timer(session.timer)
       Phoenix.PubSub.broadcast(RexWeb.PubSub, session_topic(token), :operator_session_revoked)
+      revoke_session_resources_async(token)
     end
 
     grants = Map.reject(state.grants, fn {_grant, info} -> info.session_token == token end)
@@ -372,14 +392,32 @@ defmodule RexWeb.Auth do
     %{state | sessions: sessions, grants: grants, writer_leases: writer_leases}
   end
 
+  defp revoke_session_resources_async(token) do
+    Task.start(fn ->
+      if Process.whereis(RexWeb.Transfers.Manager) do
+        _ = RexWeb.Transfers.Manager.revoke_session(token)
+      end
+
+      if Process.whereis(RexWeb.Forwards.Manager) do
+        _ = RexWeb.Forwards.Manager.revoke_session(token)
+      end
+    end)
+  end
+
   defp check_rate_limit(state, key, now) do
     attempts =
       state.rate_limits
       |> Map.get(key, [])
       |> Enum.filter(fn ts -> now - ts < @rate_limit_window_ms end)
 
-    state = %{state | rate_limits: Map.put(state.rate_limits, key, attempts)}
-    {length(attempts) < @rate_limit_max_attempts, state}
+    rate_limits =
+      if attempts == [] do
+        Map.delete(state.rate_limits, key)
+      else
+        Map.put(state.rate_limits, key, attempts)
+      end
+
+    {length(attempts) < @rate_limit_max_attempts, %{state | rate_limits: rate_limits}}
   end
 
   defp record_failed_attempt(state, key, now) do

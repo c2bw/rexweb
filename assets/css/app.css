@@ -6,7 +6,7 @@
 :root {
   color-scheme: dark;
   --rex-bg: #0b0f11;
-  --rex-terminal-bg: #090c0e;
+  --rex-terminal-bg: #09090b;
   --rex-surface: #111619;
   --rex-raised: #171d20;
   --rex-elevated: #1e262a;
@@ -32,7 +32,7 @@
 :root[data-rex-theme="nordic"] {
   color-scheme: dark;
   --rex-bg: #1e232d;
-  --rex-terminal-bg: #1b2029;
+  --rex-terminal-bg: #0f172a;
   --rex-surface: #252b37;
   --rex-raised: #2c3341;
   --rex-elevated: #343d4e;
@@ -80,7 +80,7 @@
 :root[data-rex-theme="light"] {
   color-scheme: light;
   --rex-bg: #eef2f1;
-  --rex-terminal-bg: #f8faf9;
+  --rex-terminal-bg: #fafafa;
   --rex-surface: #f4f7f6;
   --rex-raised: #ffffff;
   --rex-elevated: #eaf0ee;
@@ -417,6 +417,24 @@ button, a, select, input, [role="button"] {
 
   .rex-pane-status[data-pane-state="error"] {
     color: #fda4af;
+  }
+
+  .rex-pane-notice {
+    color: #fcd34d;
+  }
+
+  .rex-confirm-title {
+    color: #fda4af;
+  }
+
+  :root[data-rex-theme="light"] .rex-pane-status[data-pane-state="connecting"],
+  :root[data-rex-theme="light"] .rex-pane-notice {
+    color: #b45309;
+  }
+
+  :root[data-rex-theme="light"] .rex-pane-status[data-pane-state="error"],
+  :root[data-rex-theme="light"] .rex-confirm-title {
+    color: #be123c;
   }
 
   .rex-pane-actions {

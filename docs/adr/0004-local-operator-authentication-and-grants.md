@@ -27,4 +27,4 @@ Because the Phoenix process connects to the local Rex Unix socket under the oper
 - Protects loopback deployments against CSRF, CSWSH, DNS rebinding, clickjacking, and grant replay from M0 onward.
 - Network/HTTPS deployment remains disabled by default until M4 security acceptance.
 
-M7 expires operator sessions after 12 hours. Expiry and logout revoke terminal sockets and deliver a control-only message to active LiveViews. Each mutation rechecks the auth session, and terminal input, paste and resize recheck the active writer lease.
+Operator sessions expire after 7 days (`RexWeb.Config.default_operator_session_ttl_seconds/0`). Expiry and logout revoke terminal sockets, active loopback forwards, and staged downloads, and deliver a control-only message to active LiveViews. Each mutation rechecks the auth session, and terminal input, paste and resize recheck the active writer lease.

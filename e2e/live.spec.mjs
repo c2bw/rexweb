@@ -368,12 +368,18 @@ test("reopens a closed pane with its original ID, live shell PID, and retained s
   await expect(secondHost).toHaveAttribute("data-block-id", /.+/);
   const originalBlockId = await secondHost.getAttribute("data-block-id");
 
+  const paneScreen = async (blockId) =>
+    page.evaluate(
+      (id) => ({ text: (window.__rexwebTerminals?.[id] || window.__rexwebTerminal)?.getViewportText() || "" }),
+      blockId
+    );
+
   // Wait for the second pane terminal to connect, export a shell var, and capture its PID
   await expect(pane(page).last().getByTestId(/^pane-status-/)).toHaveText("Connected", { timeout: 10000 });
   await secondHost.click();
   await page.keyboard.type('export UNDO_E2E_STATE="preserved_ok"; echo "BEFORE_UNDO:$$:$UNDO_E2E_STATE"\n');
-  await expect.poll(async () => (await screen(page)).text, { timeout: 10000 }).toMatch(/BEFORE_UNDO:\d+:preserved_ok/);
-  const beforePid = (await screen(page)).text.match(/BEFORE_UNDO:(\d+):preserved_ok/)[1];
+  await expect.poll(async () => (await paneScreen(originalBlockId)).text, { timeout: 10000 }).toMatch(/BEFORE_UNDO:\d+:preserved_ok/);
+  const beforePid = (await paneScreen(originalBlockId)).text.match(/BEFORE_UNDO:(\d+):preserved_ok/)[1];
 
   // Close the newly created second pane via server-enforced confirmation dialog
   await pane(page).last().getByTitle("Close pane").click();
@@ -390,7 +396,7 @@ test("reopens a closed pane with its original ID, live shell PID, and retained s
 
   await reopenedHost.click();
   await page.keyboard.type('echo "AFTER_UNDO:$$:$UNDO_E2E_STATE"\n');
-  await expect.poll(async () => (await screen(page)).text, { timeout: 10000 }).toContain(
+  await expect.poll(async () => (await paneScreen(originalBlockId)).text, { timeout: 10000 }).toContain(
     `AFTER_UNDO:${beforePid}:preserved_ok`
   );
 });

@@ -50,14 +50,7 @@ defmodule RexWebWeb.HealthController do
         with {:ok, client_opts} <- HostRegistry.client_opts(host_id),
              {:ok, client} <- backend.start_client(client_opts) do
           try do
-            if backend == RexWeb.RexBackend.SDK do
-              case RexEx.Server.readiness(client, timeout: 2_000) do
-                {:ok, _version} -> :ok
-                {:error, reason} -> {:error, reason}
-              end
-            else
-              backend.await_ready(client, timeout: 2_000)
-            end
+            backend.readiness(client, timeout: 2_000)
           after
             _ = backend.stop_client(client)
           end

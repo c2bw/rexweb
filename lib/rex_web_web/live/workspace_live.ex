@@ -204,6 +204,71 @@ defmodule RexWebWeb.WorkspaceLive do
 
   defp maybe_apply_deep_link(socket, _params, _pending_dest), do: socket
 
+  # --- Async SSH Operations ---
+
+  @impl true
+  def handle_async({:test_host_connection, host_id}, {:ok, outcome}, socket) do
+    result =
+      case outcome do
+        {:ok, info} ->
+          Map.put(info, :status, :ok)
+
+        {:pending_host_key, key_info} ->
+          %{status: :pending_host_key, key_info: key_info}
+
+        {:error, reason} ->
+          %{status: :error, message: format_host_error(reason)}
+      end
+
+    {:noreply,
+     socket
+     |> assign(:hosts, HostRegistry.list_public())
+     |> assign(:ssh_statuses, safe_ssh_statuses())
+     |> assign(:host_test_results, Map.put(socket.assigns.host_test_results, host_id, result))
+     |> assign(:panel_notice, nil)
+     |> assign(:panel_error, nil)}
+  end
+
+  def handle_async({:test_host_connection, host_id}, {:exit, reason}, socket) do
+    result = %{status: :error, message: format_host_error(reason)}
+
+    {:noreply,
+     socket
+     |> assign(:hosts, HostRegistry.list_public())
+     |> assign(:ssh_statuses, safe_ssh_statuses())
+     |> assign(:host_test_results, Map.put(socket.assigns.host_test_results, host_id, result))
+     |> assign(:panel_notice, nil)
+     |> assign(:panel_error, nil)}
+  end
+
+  def handle_async({:connect_ssh_host, host_id}, {:ok, {:ok, _local_sock}}, socket) do
+    if socket.assigns.selected_host_id == host_id && socket.assigns.controller do
+      _ = WorkspaceController.refresh(socket.assigns.controller)
+    end
+
+    {:noreply,
+     socket
+     |> assign(:ssh_statuses, safe_ssh_statuses())
+     |> assign(:panel_error, nil)
+     |> assign(:panel_notice, "Connected SSH tunnel for '#{host_id}'.")}
+  end
+
+  def handle_async({:connect_ssh_host, _host_id}, {:ok, {:error, reason}}, socket) do
+    {:noreply,
+     socket
+     |> assign(:ssh_statuses, safe_ssh_statuses())
+     |> assign(:panel_error, format_host_error(reason))
+     |> assign(:panel_notice, nil)}
+  end
+
+  def handle_async({:connect_ssh_host, _host_id}, {:exit, reason}, socket) do
+    {:noreply,
+     socket
+     |> assign(:ssh_statuses, safe_ssh_statuses())
+     |> assign(:panel_error, format_host_error(reason))
+     |> assign(:panel_notice, nil)}
+  end
+
   # --- Controller State Push ---
 
   @impl true
@@ -634,20 +699,24 @@ defmodule RexWebWeb.WorkspaceLive do
         socket
       )
       when is_binary(first_id) and is_binary(second_id) and is_number(ratio) do
-    direction = if dir_str == "vertical", do: :vertical, else: :horizontal
+    if is_nil(socket.assigns.controller) do
+      {:noreply, assign(socket, :error_banner, "Workspace not connected")}
+    else
+      direction = if dir_str == "vertical", do: :vertical, else: :horizontal
 
-    case WorkspaceController.resize_split(
-           socket.assigns.controller,
-           first_id,
-           second_id,
-           direction,
-           ratio * 1.0
-         ) do
-      :ok ->
-        {:noreply, socket}
+      case WorkspaceController.resize_split(
+             socket.assigns.controller,
+             first_id,
+             second_id,
+             direction,
+             ratio * 1.0
+           ) do
+        :ok ->
+          {:noreply, socket}
 
-      {:error, reason} ->
-        {:noreply, assign(socket, :error_banner, "Resize split failed: #{reason}")}
+        {:error, reason} ->
+          {:noreply, assign(socket, :error_banner, "Resize split failed: #{reason}")}
+      end
     end
   end
 
@@ -695,14 +764,31 @@ defmodule RexWebWeb.WorkspaceLive do
   end
 
   @impl true
-  def handle_event("submit_rename_session", %{"session_id" => sid, "label" => label}, socket) do
-    case WorkspaceController.rename_session(socket.assigns.controller, sid, String.trim(label)) do
-      :ok ->
-        {:noreply, socket |> assign(:renaming_session_id, nil) |> assign(:error_banner, nil)}
+  def handle_event("submit_rename_session", %{"session_id" => sid, "label" => label}, socket)
+      when is_binary(sid) and is_binary(label) do
+    trimmed = String.trim(label)
 
-      {:error, reason} ->
-        {:noreply, assign(socket, :error_banner, "Rename session failed: #{reason}")}
+    cond do
+      is_nil(socket.assigns.controller) ->
+        {:noreply, assign(socket, :error_banner, "Workspace not connected")}
+
+      trimmed == "" or byte_size(trimmed) > 120 ->
+        {:noreply,
+         assign(socket, :error_banner, "Rename session failed: label must be 1–120 bytes")}
+
+      true ->
+        case WorkspaceController.rename_session(socket.assigns.controller, sid, trimmed) do
+          :ok ->
+            {:noreply, socket |> assign(:renaming_session_id, nil) |> assign(:error_banner, nil)}
+
+          {:error, reason} ->
+            {:noreply, assign(socket, :error_banner, "Rename session failed: #{reason}")}
+        end
     end
+  end
+
+  def handle_event("submit_rename_session", _params, socket) do
+    {:noreply, assign(socket, :error_banner, "Rename session failed: invalid label")}
   end
 
   @impl true
@@ -711,14 +797,30 @@ defmodule RexWebWeb.WorkspaceLive do
   end
 
   @impl true
-  def handle_event("submit_rename_window", %{"window_id" => wid, "label" => label}, socket) do
-    case WorkspaceController.rename_window(socket.assigns.controller, wid, String.trim(label)) do
-      :ok ->
-        {:noreply, socket |> assign(:renaming_window_id, nil) |> assign(:error_banner, nil)}
+  def handle_event("submit_rename_window", %{"window_id" => wid, "label" => label}, socket)
+      when is_binary(wid) and is_binary(label) do
+    trimmed = String.trim(label)
 
-      {:error, reason} ->
-        {:noreply, assign(socket, :error_banner, "Rename tab failed: #{reason}")}
+    cond do
+      is_nil(socket.assigns.controller) ->
+        {:noreply, assign(socket, :error_banner, "Workspace not connected")}
+
+      trimmed == "" or byte_size(trimmed) > 120 ->
+        {:noreply, assign(socket, :error_banner, "Rename tab failed: label must be 1–120 bytes")}
+
+      true ->
+        case WorkspaceController.rename_window(socket.assigns.controller, wid, trimmed) do
+          :ok ->
+            {:noreply, socket |> assign(:renaming_window_id, nil) |> assign(:error_banner, nil)}
+
+          {:error, reason} ->
+            {:noreply, assign(socket, :error_banner, "Rename tab failed: #{reason}")}
+        end
     end
+  end
+
+  def handle_event("submit_rename_window", _params, socket) do
+    {:noreply, assign(socket, :error_banner, "Rename tab failed: invalid label")}
   end
 
   @impl true
@@ -829,34 +931,46 @@ defmodule RexWebWeb.WorkspaceLive do
 
   @impl true
   def handle_event("layer_minimize", %{"layer_id" => lid}, socket) do
-    case WorkspaceController.set_layer_state(socket.assigns.controller, lid, :minimized) do
-      :ok ->
-        {:noreply, assign(socket, :error_banner, nil)}
+    if is_nil(socket.assigns.controller) do
+      {:noreply, assign(socket, :error_banner, "Workspace not connected")}
+    else
+      case WorkspaceController.set_layer_state(socket.assigns.controller, lid, :minimized) do
+        :ok ->
+          {:noreply, assign(socket, :error_banner, nil)}
 
-      {:error, reason} ->
-        {:noreply, assign(socket, :error_banner, "Minimize layer failed: #{reason}")}
+        {:error, reason} ->
+          {:noreply, assign(socket, :error_banner, "Minimize layer failed: #{reason}")}
+      end
     end
   end
 
   @impl true
   def handle_event("layer_restore", %{"layer_id" => lid}, socket) do
-    case WorkspaceController.set_layer_state(socket.assigns.controller, lid, :normal) do
-      :ok ->
-        {:noreply, assign(socket, :error_banner, nil)}
+    if is_nil(socket.assigns.controller) do
+      {:noreply, assign(socket, :error_banner, "Workspace not connected")}
+    else
+      case WorkspaceController.set_layer_state(socket.assigns.controller, lid, :normal) do
+        :ok ->
+          {:noreply, assign(socket, :error_banner, nil)}
 
-      {:error, reason} ->
-        {:noreply, assign(socket, :error_banner, "Restore layer failed: #{reason}")}
+        {:error, reason} ->
+          {:noreply, assign(socket, :error_banner, "Restore layer failed: #{reason}")}
+      end
     end
   end
 
   @impl true
   def handle_event("layer_raise", %{"layer_id" => lid}, socket) do
-    case WorkspaceController.raise_layer(socket.assigns.controller, lid) do
-      :ok ->
-        {:noreply, assign(socket, :error_banner, nil)}
+    if is_nil(socket.assigns.controller) do
+      {:noreply, assign(socket, :error_banner, "Workspace not connected")}
+    else
+      case WorkspaceController.raise_layer(socket.assigns.controller, lid) do
+        :ok ->
+          {:noreply, assign(socket, :error_banner, nil)}
 
-      {:error, reason} ->
-        {:noreply, assign(socket, :error_banner, "Raise layer failed: #{reason}")}
+        {:error, reason} ->
+          {:noreply, assign(socket, :error_banner, "Raise layer failed: #{reason}")}
+      end
     end
   end
 
@@ -963,6 +1077,7 @@ defmodule RexWebWeb.WorkspaceLive do
             "id" => existing.id,
             "name" => Map.get(params, "name", existing.name),
             "kind" => Map.get(params, "kind", Atom.to_string(existing.kind)),
+            "enabled" => existing.enabled?,
             "socket_path" => keep_existing_if_blank(params["socket_path"], existing.socket_path),
             "expected_host_id" =>
               keep_existing_if_blank(params["expected_host_id"], existing.expected_host_id),
@@ -1040,24 +1155,11 @@ defmodule RexWebWeb.WorkspaceLive do
   end
 
   def handle_event("test_host_connection", %{"host_id" => host_id}, socket) do
-    result =
-      case SSHManager.test_host(host_id) do
-        {:ok, info} ->
-          Map.put(info, :status, :ok)
-
-        {:pending_host_key, key_info} ->
-          %{status: :pending_host_key, key_info: key_info}
-
-        {:error, reason} ->
-          %{status: :error, message: format_host_error(reason)}
-      end
-
     {:noreply,
      socket
-     |> assign(:hosts, HostRegistry.list_public())
-     |> assign(:ssh_statuses, safe_ssh_statuses())
-     |> assign(:host_test_results, Map.put(socket.assigns.host_test_results, host_id, result))
-     |> assign(:panel_error, nil)}
+     |> assign(:panel_error, nil)
+     |> assign(:panel_notice, "Testing connection to '#{host_id}'…")
+     |> start_async({:test_host_connection, host_id}, fn -> SSHManager.test_host(host_id) end)}
   end
 
   def handle_event("approve_ssh_host_key", %{"host_id" => host_id}, socket) do
@@ -1142,25 +1244,11 @@ defmodule RexWebWeb.WorkspaceLive do
   end
 
   def handle_event("connect_ssh_host", %{"host_id" => host_id}, socket) do
-    case SSHManager.ensure_tunnel(host_id) do
-      {:ok, _local_sock} ->
-        if socket.assigns.selected_host_id == host_id && socket.assigns.controller do
-          _ = WorkspaceController.refresh(socket.assigns.controller)
-        end
-
-        {:noreply,
-         socket
-         |> assign(:ssh_statuses, safe_ssh_statuses())
-         |> assign(:panel_error, nil)
-         |> assign(:panel_notice, "Connected SSH tunnel for '#{host_id}'.")}
-
-      {:error, reason} ->
-        {:noreply,
-         socket
-         |> assign(:ssh_statuses, safe_ssh_statuses())
-         |> assign(:panel_error, format_host_error(reason))
-         |> assign(:panel_notice, nil)}
-    end
+    {:noreply,
+     socket
+     |> assign(:panel_error, nil)
+     |> assign(:panel_notice, "Connecting SSH tunnel for '#{host_id}'…")
+     |> start_async({:connect_ssh_host, host_id}, fn -> SSHManager.ensure_tunnel(host_id) end)}
   end
 
   def handle_event("disconnect_ssh_host", %{"host_id" => host_id}, socket) do

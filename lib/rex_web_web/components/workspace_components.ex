@@ -98,7 +98,7 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-update="ignore"
             data-pane-notice={@block.id}
             role="status"
-            class="text-amber-300 truncate text-[11px]"
+            class="rex-pane-notice truncate text-[11px]"
           />
           <span
             :if={@block.terminal?}
@@ -339,9 +339,13 @@ defmodule RexWebWeb.WorkspaceComponents do
         data-first-block-id={@split.first_block_id}
         data-second-block-id={@split.second_block_id}
         role="separator"
+        tabindex="0"
         aria-orientation={if(@vertical?, do: "horizontal", else: "vertical")}
+        aria-valuemin="10"
+        aria-valuemax="90"
+        aria-valuenow={round((@split.ratio || 0.5) * 100)}
         class={[
-          "rex-split-divider shrink-0",
+          "rex-split-divider shrink-0 focus:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500",
           if(@mobile_focus_only, do: "hidden lg:block", else: "block"),
           if(@vertical?, do: "h-1 cursor-row-resize", else: "w-1 cursor-col-resize")
         ]}

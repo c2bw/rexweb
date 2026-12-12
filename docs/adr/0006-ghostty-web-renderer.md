@@ -11,7 +11,7 @@ Moving to `ghostty-web` (`0.4.0`, MIT) brings Ghostty's actual `libghostty-vt` V
 ## Decision
 1. **Replace `@xterm/xterm`, `@xterm/addon-fit`, and `@xterm/addon-search` with `ghostty-web@0.4.0`** and a local, zero-dependency `BufferSearch` helper (`assets/js/terminal/buffer_search.js`).
 2. **Self-host and SHA-256-verify the `ghostty-web` WASM module** at `priv/static/wasm/ghostty-web-vt.wasm` via `assets/js/terminal/ghostty_web_loader.js`:
-   - Avoids `ghostty-web`'s default `fetch("data:application/wasm;base64,...")` fallback, preserving RexWeb's strict CSP (`connect-src 'self' ws: wss:`, `script-src 'self' 'wasm-unsafe-eval'`).
+   - Avoids `ghostty-web`'s default `fetch("data:application/wasm;base64,...")` fallback, preserving RexWeb's strict CSP (`connect-src 'self' <allowed ws/wss origins>`, `script-src 'self' 'wasm-unsafe-eval'`).
    - Refuses instantiation if the WASM SHA-256 digest does not match the pinned hash.
 3. **Preserve authoritative Rex PTY query ownership:** Override `term.processTerminalResponses` to drain `wasmTerm.readResponse()` without emitting duplicate DA1/DSR/OSC query replies into `onData`, keeping Rex's server-side `libghostty-vt` as the single authoritative responder.
 4. **Preserve end-to-end backpressure:** Keep `RexEx.Terminals.ack_stream/2` driven strictly by `ghostty-web`'s `term.write(bytes, callback)` (which fires on `requestAnimationFrame` after WASM VT ingestion).

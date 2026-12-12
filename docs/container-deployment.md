@@ -1,4 +1,4 @@
-# Container Deployment & Persistent Host Configuration (M26–M27)
+# Container Deployment & Persistent Host Configuration
 
 RexWeb ships a multi-stage `Dockerfile` that builds the Phoenix production release and verified `ghostty-web` / `libghostty-vt` WASM assets into a minimal `Debian Trixie` runtime image running as unprivileged user `rexweb` (`10001:10001`).
 
@@ -13,12 +13,17 @@ RexWeb ships a multi-stage `Dockerfile` that builds the Phoenix production relea
 
 | Variable | Required (Prod) | Default | Description |
 | --- | --- | --- | --- |
+| `PHX_SERVER` | Yes | `true` in Docker | Starts the Bandit HTTP/WebSocket server |
+| `PHX_HOST` | No | `127.0.0.1` | Hostname used for Phoenix endpoint URLs |
 | `SECRET_KEY_BASE` / `SECRET_KEY_BASE_FILE` | Yes | — | 64+ byte Phoenix signing secret |
+| `REXWEB_OPERATOR_USERNAME` | No | `operator` | Single-operator login username |
 | `REXWEB_OPERATOR_PASSWORD_HASH` / `REXWEB_OPERATOR_PASSWORD_HASH_FILE` | Yes | — | PBKDF2-SHA256 hash from `RexWeb.Auth.hash_password/1` |
 | `REXWEB_ALLOWED_ORIGINS` | Yes | — | Comma-separated exact allowed browser origins (no wildcards) |
 | `REXWEB_ALLOWED_HOSTS` | No | Derived from origins | Comma-separated exact allowed `Host` headers |
+| `REXWEB_SECURE_COOKIES` | No | `false` | Set `true` when terminating HTTPS on a reverse proxy |
 | `REXWEB_BIND_IP` | No | `127.0.0.1` (`0.0.0.0` in Docker) | HTTP listener IP (`IPv4` or `IPv6`) |
 | `PORT` | No | `4000` | HTTP listener port |
+| `REXWEB_SCROLLBACK_LINES` | No | `5000` | Terminal scrollback cap (`0..20000`) |
 | `REXWEB_DATA_DIR` | No | unset (`/var/lib/rexweb` in Docker) | Persistent data directory (`rexweb.db` SQLite WAL store, `0700`/`0600`) |
 | `REXWEB_NO_LOCAL_HOST` | No | `false` | Set `1` to disable seeding a default `"local"` Unix socket host |
 | `REXWEB_REX_SOCKET` | No | Rex default | Explicit Unix socket path for the `"local"` host profile |
