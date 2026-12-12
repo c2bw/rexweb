@@ -254,7 +254,8 @@ defmodule RexWeb.RexBackend.Fake do
   end
 
   @impl true
-  def program_status(_client, _target), do: {:ok, %{}}
+  def program_status(client, _target),
+    do: {:ok, :persistent_term.get({__MODULE__, :program_status, client}, %{})}
 
   @impl true
   def undo_close(_client),

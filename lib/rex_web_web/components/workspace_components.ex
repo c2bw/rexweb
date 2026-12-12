@@ -36,31 +36,21 @@ defmodule RexWebWeb.WorkspaceComponents do
       id={"pane-frame-#{@block.id}"}
       data-testid={"pane-#{@block.id}"}
       class={[
-        "flex-1 flex-col min-w-0 min-h-0 bg-zinc-950 border transition-colors",
+        "rex-pane flex-1 flex-col min-w-0 min-h-0 border bg-zinc-950",
         if(@mobile_focus_only && not @focused?, do: "hidden lg:flex", else: "flex"),
-        if(@focused?, do: "border-emerald-500/70", else: "border-zinc-800")
+        if(@focused?, do: "rex-pane-focused")
       ]}
     >
-      <div class="h-7 shrink-0 bg-zinc-900/90 border-b border-zinc-800 px-2.5 flex items-center justify-between gap-2 text-[11px]">
-        <div class="flex items-center gap-2 min-w-0">
+      <div class="rex-pane-header flex shrink-0 items-center justify-between gap-x-2 border-b px-2.5 text-xs">
+        <div class="rex-pane-meta flex min-w-0 items-center gap-2">
           <span class={[
             "inline-block w-1.5 h-1.5 rounded-full shrink-0",
             if(@focused?, do: "bg-emerald-400", else: "bg-zinc-600")
           ]} />
-          <span class="font-medium text-zinc-200 truncate" title={@block.id}>
+          <span class="min-w-0 truncate font-medium text-zinc-200" title={@block.id}>
             {@block.label}
           </span>
-          <span
-            :if={@program_status}
-            data-testid={"program-status-#{@block.id}"}
-            class={[
-              "rounded px-1.5 py-0.25 text-[10px] font-medium shrink-0",
-              program_status_class(@program_status.state)
-            ]}
-            title={@program_status.label || @program_status.state}
-          >
-            {@program_status.state}
-          </span>
+          <.agent_status state={@program_status} test_id={"program-status-#{@block.id}"} />
           <span
             :if={@block.terminal?}
             id={"pane-permission-#{@block.id}"}
@@ -85,9 +75,9 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-update="ignore"
             data-pane-status={@block.id}
             data-testid={"pane-status-#{@block.id}"}
-            class="text-zinc-500 truncate"
+            class="min-w-0 truncate text-zinc-400"
           >
-            Idle
+            Connecting…
           </span>
           <span
             :if={@block.terminal?}
@@ -113,20 +103,21 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-update="ignore"
             data-pane-size={@block.id}
             data-testid={"pane-size-#{@block.id}"}
-            class="text-zinc-500 font-mono shrink-0"
+            class="rex-pane-size shrink-0 font-mono text-zinc-400"
           >
             --×--
           </span>
         </div>
 
-        <div class="flex items-center gap-1 shrink-0">
+        <div class="rex-pane-actions rex-no-scrollbar flex shrink-0 items-center gap-0.5">
           <button
             :if={@block.terminal?}
             type="button"
             phx-click="toggle_search"
             phx-value-block_id={@block.id}
             title="Search scrollback"
-            class="rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            aria-label="Search scrollback"
+            class="rex-quiet-control size-7 shrink-0 rounded-md text-sm"
           >
             ⌕
           </button>
@@ -136,7 +127,8 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-click="zoom_block"
             phx-value-block_id={@block.id}
             title="Toggle zoom"
-            class="rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            aria-label="Toggle zoom"
+            class="rex-quiet-control size-7 shrink-0 rounded-md text-sm"
           >
             ⤢
           </button>
@@ -147,8 +139,9 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-value-block_id={@block.id}
             phx-value-direction="horizontal"
             title="Split Right"
+            aria-label="Split Right"
             data-testid={"split-right-#{@block.id}"}
-            class="rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            class="rex-quiet-control size-7 shrink-0 rounded-md text-sm"
           >
             ◫
           </button>
@@ -159,8 +152,9 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-value-block_id={@block.id}
             phx-value-direction="vertical"
             title="Split Down"
+            aria-label="Split Down"
             data-testid={"split-down-#{@block.id}"}
-            class="rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            class="rex-quiet-control size-7 shrink-0 rounded-md text-sm"
           >
             ⬓
           </button>
@@ -170,7 +164,8 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-click="resnapshot_block"
             phx-value-block_id={@block.id}
             title="Resnapshot terminal"
-            class="rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+            aria-label="Resnapshot terminal"
+            class="rex-quiet-control size-7 shrink-0 rounded-md text-sm"
           >
             ↻
           </button>
@@ -179,8 +174,9 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-click="close_block"
             phx-value-block_id={@block.id}
             title="Close pane"
+            aria-label="Close pane"
             data-testid={"close-pane-#{@block.id}"}
-            class="rounded px-1.5 py-0.5 text-zinc-400 hover:bg-red-900/60 hover:text-red-200"
+            class="rex-quiet-control size-7 shrink-0 rounded-md text-sm hover:text-red-200"
           >
             ×
           </button>
@@ -189,9 +185,9 @@ defmodule RexWebWeb.WorkspaceComponents do
 
       <div
         :if={@block.terminal? && @searching?}
-        class="h-8 shrink-0 bg-zinc-900 border-b border-zinc-800 px-2 flex items-center gap-1.5 text-xs"
+        class="rex-pane-header shrink-0 border-b px-2 py-1 text-xs"
       >
-        <form phx-submit="search_next" class="flex-1 flex items-center gap-1.5">
+        <form phx-submit="search_next" class="flex min-w-0 flex-wrap items-center gap-1.5">
           <input type="hidden" name="block_id" value={@block.id} />
           <input
             type="text"
@@ -199,7 +195,8 @@ defmodule RexWebWeb.WorkspaceComponents do
             value={@search_query}
             placeholder="Find in terminal…"
             autofocus
-            class="flex-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-0.5 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+            aria-label="Find in terminal"
+            class="rex-filter min-w-0 flex-1 basis-24 rounded-md px-2 py-1 text-base lg:text-xs"
           />
           <button
             type="submit"
@@ -219,7 +216,8 @@ defmodule RexWebWeb.WorkspaceComponents do
             type="button"
             phx-click="toggle_search"
             phx-value-block_id={@block.id}
-            class="rounded px-1.5 py-0.5 text-zinc-400 hover:text-zinc-100"
+            aria-label="Close scrollback search"
+            class="rex-quiet-control rounded px-1.5 py-0.5"
           >
             ×
           </button>
@@ -346,14 +344,30 @@ defmodule RexWebWeb.WorkspaceComponents do
 
   defp node_contains_block?(_, _), do: false
 
-  defp program_status_class("working"), do: "bg-sky-900/70 text-sky-200 border border-sky-700/60"
+  attr :state, :atom, required: true
+  attr :test_id, :string, required: true
 
-  defp program_status_class("blocked"),
-    do: "bg-amber-900/70 text-amber-200 border border-amber-700/60"
+  def agent_status(assigns) do
+    ~H"""
+    <span
+      :if={@state}
+      data-testid={@test_id}
+      data-agent-state={@state}
+      title={"Agent: #{String.capitalize(to_string(@state))}"}
+      class={[
+        "inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.25 text-[10px] font-medium",
+        agent_status_class(@state)
+      ]}
+    >
+      <span class="size-1.5 rounded-full bg-current" aria-hidden="true" />
+      {String.capitalize(to_string(@state))}
+    </span>
+    """
+  end
 
-  defp program_status_class("done"),
-    do: "bg-emerald-900/70 text-emerald-200 border border-emerald-700/60"
-
-  defp program_status_class("error"), do: "bg-red-900/70 text-red-200 border border-red-700/60"
-  defp program_status_class(_), do: "bg-zinc-800 text-zinc-300 border border-zinc-700"
+  defp agent_status_class(:working), do: "border-sky-700/60 bg-sky-900/60 text-sky-200"
+  defp agent_status_class(:done), do: "border-emerald-700/60 bg-emerald-900/60 text-emerald-200"
+  defp agent_status_class(:blocked), do: "border-amber-700/60 bg-amber-900/60 text-amber-200"
+  defp agent_status_class(:error), do: "border-red-700/60 bg-red-900/60 text-red-200"
+  defp agent_status_class(:idle), do: "border-zinc-700 bg-zinc-800 text-zinc-300"
 end

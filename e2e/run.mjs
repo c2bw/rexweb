@@ -149,7 +149,7 @@ try {
           { cwd: directory, env: rexEnv });
         await ready(tmuxServer, async () => (await stat(tmuxSocket)).isSocket(), "isolated tmux socket");
       }
-      for (const fixture of ["shell", "vim", "htop", "tmux", "workspace", "input", "history", "lease", "download", "forward", "undo", "ports"]) {
+      for (const fixture of ["shell", "vim", "htop", "tmux", "workspace", "input", "history", "lease", "download", "forward", "undo", "ports", "agent-status"]) {
         await run(rex, [...client, "new", `${label}-${project}-${fixture}`, "--cwd", directory,
           "--shell=none", "--", "/bin/bash", "--noprofile", "--norc"], { env: rexEnv, stdio: ["ignore", "ignore", "inherit"] });
       }

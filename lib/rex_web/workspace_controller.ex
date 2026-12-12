@@ -15,7 +15,7 @@ defmodule RexWeb.WorkspaceController do
 
   use GenServer
 
-  alias RexWeb.{Config, HostRegistry, Layout}
+  alias RexWeb.{Config, HostRegistry, Layout, ProgramStatus}
 
   defstruct [
     :backend,
@@ -46,6 +46,9 @@ defmodule RexWeb.WorkspaceController do
   end
 
   def refresh(ctrl), do: GenServer.call(ctrl, :refresh, 10_000)
+
+  def refresh_program_statuses(ctrl, context, block_ids),
+    do: GenServer.cast(ctrl, {:refresh_program_statuses, context, block_ids})
 
   def select_host(ctrl, host_id, selected_session_id \\ nil),
     do: GenServer.call(ctrl, {:select_host, host_id, selected_session_id}, 10_000)
@@ -169,7 +172,7 @@ defmodule RexWeb.WorkspaceController do
   end
 
   def handle_call({:select_host, host_id, selected_session_id}, _from, state)
-      when is_binary(host_id) do
+      when is_binary(host_id) or is_nil(host_id) do
     next_gen = state.host_generation + 1
 
     state =
@@ -621,6 +624,36 @@ defmodule RexWeb.WorkspaceController do
     {:reply, {:error, "no_active_session"}, state}
   end
 
+  @impl true
+  def handle_cast(
+        {:refresh_program_statuses, {host, generation, session_id}, block_ids},
+        %{host_id: host, host_generation: generation, selected_session_id: session_id} = state
+      )
+      when is_binary(session_id) do
+    case ensure_client(state) do
+      {:ok, client} ->
+        statuses =
+          Enum.reduce(block_ids, state.program_statuses, fn block_id, acc ->
+            with true <- Layout.has_terminal?(state.view, block_id),
+                 {:ok, records} <-
+                   read_program_status(state.backend, client, session_id, block_id) do
+              Map.put(acc, block_id, records)
+            else
+              _ -> acc
+            end
+          end)
+
+        updated = %{state | program_statuses: statuses}
+        if statuses != state.program_statuses, do: notify_owner(updated)
+        {:noreply, updated}
+
+      {:error, _} ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_cast({:refresh_program_statuses, _context, _block_ids}, state), do: {:noreply, state}
+
   # --- Upstream Rex Events ---
 
   @impl true
@@ -717,6 +750,10 @@ defmodule RexWeb.WorkspaceController do
   end
 
   defp connect_and_retry(%{client: client} = state) when is_pid(client), do: discover(state)
+
+  defp connect_and_retry(%{host_id: nil} = state) do
+    %{state | connection_status: :disconnected, connection_error: nil, stale?: false}
+  end
 
   defp connect_and_retry(state) do
     with {:ok, client_opts, revision} <- HostRegistry.connection_opts(state.host_id),
@@ -875,6 +912,7 @@ defmodule RexWeb.WorkspaceController do
           state
           | selected_session_id: nil,
             view: nil,
+            program_statuses: %{},
             connection_error: "Failed to open session: #{format_reason(reason)}"
         }
     end
@@ -891,7 +929,12 @@ defmodule RexWeb.WorkspaceController do
             if state.view && state.view.revision > rev do
               state
             else
-              %{state | view: view, stale?: false}
+              %{
+                state
+                | view: view,
+                  program_statuses: refresh_program_statuses(state, view),
+                  stale?: false
+              }
             end
 
           nil ->
@@ -904,6 +947,7 @@ defmodule RexWeb.WorkspaceController do
         |> Map.merge(%{
           selected_session_id: nil,
           view: nil,
+          program_statuses: %{},
           selection_notice: "Previously selected Rex session is unavailable"
         })
         |> auto_select_first_session()
@@ -958,49 +1002,86 @@ defmodule RexWeb.WorkspaceController do
     )
   end
 
-  defp fetch_program_statuses(backend, client, session_id, %{windows: windows}) do
+  defp fetch_program_statuses(backend, client, session_id, view, cached \\ %{})
+
+  defp fetch_program_statuses(backend, client, session_id, %{windows: windows}, cached) do
     windows
     |> Enum.flat_map(& &1.terminal_ids)
     |> Enum.uniq()
     |> Enum.reduce(%{}, fn block_id, acc ->
-      with {:ok, target} <- backend.bind_target(client, session_id, block_id),
-           {:ok, records} when is_map(records) <- backend.program_status(client, target) do
-        Map.put(acc, block_id, records)
-      else
-        _ -> acc
+      case Map.fetch(cached, block_id) do
+        {:ok, records} ->
+          Map.put(acc, block_id, records)
+
+        :error ->
+          case read_program_status(backend, client, session_id, block_id) do
+            {:ok, records} -> Map.put(acc, block_id, records)
+            {:error, _} -> acc
+          end
       end
     end)
   end
 
-  defp fetch_program_statuses(_, _, _, _), do: %{}
+  defp fetch_program_statuses(_, _, _, _, _), do: %{}
 
-  defp apply_program_status_event(state, event) do
-    block_id = Map.get(event, :block_id) || get_in(Map.get(event, :data, %{}), ["block_id"])
-
-    if is_binary(block_id) and match?(%RexEx.Event{}, event) do
-      current = Map.get(state.program_statuses, block_id, %{})
-      updated = RexEx.ProgramStatus.apply_event(current, event)
-      %{state | program_statuses: Map.put(state.program_statuses, block_id, updated)}
+  defp read_program_status(backend, client, session_id, block_id) do
+    with {:ok, target} <- backend.bind_target(client, session_id, block_id),
+         {:ok, records} when is_map(records) <- backend.program_status(client, target) do
+      {:ok, records}
     else
-      state
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_program_status}
     end
   end
 
-  defp summarize_program_statuses(statuses) do
-    Map.new(statuses, fn {block_id, records} ->
-      root = Map.get(records, "") || records |> Map.values() |> List.first()
+  defp refresh_program_statuses(state, view) do
+    fetch_program_statuses(
+      state.backend,
+      state.client,
+      state.selected_session_id,
+      view,
+      state.program_statuses
+    )
+  end
 
-      summary =
-        case root do
-          %{state: s} when is_binary(s) -> %{state: s, label: Map.get(root, :summary)}
-          %{"state" => s} when is_binary(s) -> %{state: s, label: Map.get(root, "summary")}
-          _ -> nil
+  # Direct RexEx subscriptions deliver wire envelopes.
+  defp apply_program_status_event(state, %{"type" => "event"} = envelope) do
+    case RexEx.Event.from_envelope(envelope) do
+      {:ok, event} -> apply_program_status_event(state, event)
+      {:error, _} -> state
+    end
+  end
+
+  defp apply_program_status_event(
+         %{selected_session_id: session_id} = state,
+         %RexEx.Event{session_id: session_id, block_id: block_id, block_event: event_name} = event
+       )
+       when is_binary(block_id) and
+              event_name in ["program_status_changed", "program_status_removed"] do
+    records = Map.get(state.program_statuses, block_id, %{})
+
+    case RexEx.ProgramStatus.apply_event(records, event) do
+      {:ok, updated} ->
+        id = event.payload["id"]
+
+        if ProgramStatus.older?(updated[id], records[id]) do
+          state
+        else
+          put_in(state.program_statuses[block_id], updated)
         end
 
-      {block_id, summary}
-    end)
-    |> Enum.reject(fn {_k, v} -> is_nil(v) end)
-    |> Map.new()
+      {:error, _} ->
+        state
+    end
+  end
+
+  defp apply_program_status_event(state, _event), do: state
+
+  defp summarize_program_statuses(statuses) do
+    for {block_id, records} <- statuses,
+        status = ProgramStatus.summarize(records),
+        into: %{},
+        do: {block_id, status}
   end
 
   defp resolve_zoom(%{windows: windows}, block_id, :toggle) do

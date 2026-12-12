@@ -95,6 +95,8 @@ test("enforces socket upgrade and grants, writer takeover and immediate logout r
   await page.locator("#password").fill("wrong-fixture-password");
   await page.locator('button[type="submit"]').click();
   await expect(page.getByText("Invalid credentials.", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Username")).toHaveValue("operator");
+  await expect(page.getByLabel("Password")).toBeEmpty();
   await login(page);
   await connected(page);
   const cookie = (await context.cookies()).map(({ name, value }) => `${name}=${value}`).join("; ");
@@ -121,13 +123,16 @@ test("enforces socket upgrade and grants, writer takeover and immediate logout r
   await expect.poll(() => viewerWire.writable).toBe(false);
   await expect(viewer.locator("[data-pane-ro]")).toHaveJSProperty("hidden", false);
   await expect(viewer.getByRole("button", { name: "Take over" })).toBeVisible();
+  await expect(host(viewer)).toBeFocused();
   await viewer.keyboard.type("M6_TAKEOVER");
+  await expect(viewer.locator("[data-pane-notice]")).toHaveText("Read-only. Use Take over to type here.");
   await expect.poll(() => screen(viewer)).not.toMatchObject({ text: expect.stringContaining("M6_TAKEOVER") });
 
   await viewer.getByRole("button", { name: "Take over" }).click();
   await expect.poll(() => viewerWire.writable).toBe(true);
   await expect(viewer.getByRole("button", { name: "Take over" })).toBeHidden();
   await connected(viewer);
+  await expect(viewer.locator("[data-pane-notice]")).toBeEmpty();
   await expect(page.getByRole("button", { name: "Take over" })).toBeVisible();
   await viewer.keyboard.type("M6_TAKEOVER");
   await expect.poll(() => screen(viewer)).toMatchObject({ text: expect.stringContaining("M6_TAKEOVER") });
@@ -160,8 +165,11 @@ test("closes on an incompatible snapshot and can explicitly reattach", async ({ 
   await expect.poll(() => closed).toBe(true);
   await expect(page.getByTestId(/^pane-status-/)).toHaveText(/Snapshot decode failed/);
   await expect.poll(async () => (await screen(page)).text.trim()).toBe("");
+  await paste(page, "DO_NOT_REPLAY");
+  await expect(page.locator("[data-pane-notice]")).toHaveText("Input skipped because the terminal is disconnected.");
   await page.getByTitle("Resnapshot terminal").click();
   await connected(page);
+  await expect(page.locator("[data-pane-notice]")).toBeEmpty();
   await expect.poll(() => screen(page)).toMatchObject({ alternate: true });
 });
 
@@ -220,6 +228,7 @@ test("uses a fresh grant after socket loss and never replays input with an unkno
 
   await page.keyboard.press("Z");
   await expect.poll(async () => (await screen(page)).text.split("\n")[5]).toMatch(/Z$/);
+  await expect(page.locator("[data-pane-notice]")).toBeEmpty();
   expect(inputMessages).toBe(2);
 });
 
@@ -455,8 +464,23 @@ test("interactive UI panels: appearance & Ghostty theme import, hosts/activity d
   // Open slide-over sessions drawer and select a session (closes drawer automatically)
   await page.getByTestId("mobile-nav-btn").click();
   await expect(page.getByTestId("sessions-sidebar")).toBeVisible();
+  const filter = page.getByTestId("session-filter-input");
+  await filter.fill("no-fixture-matches-this");
+  await expect(page.getByText("No matching sessions.")).toBeVisible();
+  await filter.fill("");
+  await filter.press("Escape");
+  await expect(page.getByTestId("sessions-sidebar")).toBeHidden();
+  await page.getByTestId("mobile-nav-btn").click();
   await page.getByTestId("session-item-session:fake-1").click();
   await expect(page.getByTestId("sessions-sidebar")).toBeHidden();
+
+  const renameTab = page.getByRole("button", { name: "Rename tab" }).first();
+  await expect(renameTab).toHaveCSS("opacity", "1");
+  await renameTab.click();
+  const renameForm = page.locator('[phx-submit="submit_rename_window"]');
+  await expect(renameForm).toBeVisible();
+  await renameForm.locator('[phx-click="cancel_rename"]').click();
+  await expect(renameForm).toHaveCount(0);
 
   // Terminal occupies full width on mobile
   const termBox = await host(page).boundingBox();

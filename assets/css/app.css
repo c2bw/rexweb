@@ -38,3 +38,210 @@ button, a, select, input, [role="button"] {
 .rex-no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+@layer components {
+  :root {
+    color-scheme: dark;
+    --rex-surface: #121719;
+    --rex-raised: #191f22;
+    --rex-border: #293235;
+    --rex-mint: #73e5b7;
+  }
+
+  .rex-sign-in {
+    background-color: #0c1112;
+    background-image:
+      radial-gradient(ellipse at 50% 25%, rgb(49 122 95 / 19%), transparent 58%),
+      linear-gradient(rgb(183 238 218 / 4%) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(183 238 218 / 4%) 1px, transparent 1px);
+    background-size: auto, 32px 32px, 32px 32px;
+    background-position: center;
+  }
+
+  .rex-sign-in-card {
+    border-color: #344340;
+    background: linear-gradient(155deg, #1a2323, var(--rex-surface) 60%);
+    box-shadow: 0 24px 80px rgb(0 0 0 / 45%);
+  }
+
+  .rex-sign-in-field,
+  .rex-filter {
+    border: 1px solid #394649;
+    background: #101416;
+    color: #f4f4f5;
+  }
+
+  .rex-sign-in-field {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 2.75rem;
+    border-radius: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    font-size: 1rem;
+  }
+
+  .rex-sign-in-field:focus,
+  .rex-filter:focus {
+    border-color: var(--rex-mint);
+    outline: 2px solid rgb(115 229 183 / 20%);
+  }
+
+  .rex-primary {
+    background: var(--rex-mint);
+    color: #10251c;
+    font-weight: 650;
+  }
+
+  .rex-primary:hover {
+    background: #a0f1d0;
+  }
+
+  .rex-sign-in button:focus-visible,
+  .rex-workspace :is(button, a, select):focus-visible {
+    outline: 2px solid var(--rex-mint);
+    outline-offset: -2px;
+  }
+
+  .rex-sign-in button:focus-visible {
+    outline-color: #10251c;
+  }
+
+  .rex-topbar,
+  .rex-sidebar,
+  .rex-status-bar,
+  .rex-mobile-drawer-actions,
+  .rex-tab-bar,
+  .rex-pane-switcher,
+  .rex-pane-header,
+  .rex-panel {
+    border-color: var(--rex-border);
+    background: var(--rex-surface);
+  }
+
+  .rex-workspace {
+    background: #0d1112;
+  }
+
+  .rex-topbar,
+  .rex-pane-header {
+    background: var(--rex-raised);
+  }
+
+  .rex-sidebar-heading {
+    padding-top: max(0.75rem, env(safe-area-inset-top));
+  }
+
+  .rex-mobile-drawer-actions {
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+
+  .rex-control {
+    border: 1px solid #364247;
+    background: #20292c;
+    color: #e4e9e9;
+  }
+
+  .rex-quiet-control {
+    color: #aeb9bd;
+  }
+
+  .rex-control:hover,
+  .rex-control[aria-pressed="true"],
+  .rex-quiet-control:hover {
+    background: #2b393c;
+    color: #f4f7f6;
+  }
+
+  .rex-session {
+    border: 1px solid transparent;
+  }
+
+  .rex-session:hover,
+  .rex-tab:hover {
+    background: #20292c;
+  }
+
+  .rex-session-selected,
+  .rex-session-selected:hover {
+    border-color: #365a4d;
+    background: #1c332d;
+    color: #c4f6e1;
+  }
+
+  .rex-tab-bar {
+    min-height: 2.75rem;
+  }
+
+  .rex-tab {
+    border-color: transparent;
+  }
+
+  .rex-tab-selected,
+  .rex-tab-selected:hover {
+    border-color: #37534c;
+    background: #21322f;
+    color: #e0f7ed;
+  }
+
+  .rex-pane {
+    container-type: inline-size;
+    border-color: var(--rex-border);
+  }
+
+  .rex-pane-focused {
+    border-color: #497c6c;
+  }
+
+  .rex-pane-focused .rex-pane-header {
+    background: #1a2926;
+  }
+
+  .rex-pane-header {
+    min-height: 2rem;
+  }
+
+  .rex-pane-actions {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  @media (pointer: coarse) {
+    .rex-pane-actions button {
+      min-width: 2.5rem;
+      min-height: 2.25rem;
+    }
+  }
+
+  @container (width < 25rem) {
+    .rex-pane-header:has(.rex-pane-actions) {
+      flex-wrap: wrap;
+      padding-block: 0.25rem;
+    }
+
+    .rex-pane-meta {
+      width: 100%;
+      min-height: 1.25rem;
+    }
+
+    .rex-pane-actions {
+      margin-inline-start: auto;
+    }
+  }
+
+  @container (width < 15rem) {
+    .rex-pane-size {
+      display: none;
+    }
+  }
+
+  .rex-status-dot {
+    width: 0.45rem;
+    height: 0.45rem;
+    border-radius: 50%;
+    background: #879094;
+  }
+
+  .rex-status-online {
+    background: var(--rex-mint);
+  }
+}

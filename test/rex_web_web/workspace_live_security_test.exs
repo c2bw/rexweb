@@ -37,6 +37,157 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
     {view, authed}
   end
 
+  test "workspace without an enabled host offers setup and preserves explicit host errors", %{
+    conn: conn,
+    password: password
+  } do
+    {:ok, local} = HostRegistry.fetch("local")
+    profile = %{id: local.id, name: local.name, kind: local.kind, socket_path: local.socket_path}
+
+    on_exit(fn ->
+      {:ok, _} = HostRegistry.put_profile(Map.put(profile, :enabled?, true))
+      :ok = HostRegistry.set_default_host(local.id)
+    end)
+
+    {:ok, _} = HostRegistry.put_profile(Map.put(profile, :enabled?, false))
+    assert is_nil(HostRegistry.default_host_id())
+
+    {view, authed} = mount_workspace(conn, password)
+    assert has_element?(view, "[data-testid='empty-open-hosts-btn']")
+    refute has_element?(view, "[data-testid='connection-error']")
+    refute render(view) =~ "Resyncing"
+
+    view |> element("[data-testid='empty-open-hosts-btn']") |> render_click()
+    assert has_element?(view, "[data-testid='activity-drawer']")
+
+    {:ok, explicit, _html} = live(authed, "/hosts/missing-host/sessions/any-session")
+    assert render(explicit) =~ "Requested host &#39;missing-host&#39; is unavailable"
+  end
+
+  test "reported agent state updates its pane and tab through change and removal events", %{
+    conn: conn,
+    password: password
+  } do
+    {view, _} = mount_workspace(conn, password)
+
+    %{controller: ctrl, selected_session_id: sid, active_window: window} =
+      :sys.get_state(view.pid).socket.assigns
+
+    [bid] = window.terminal_ids
+    %{event_ref: ref, event_seq: seq} = :sys.get_state(ctrl)
+    tab = "[data-testid='tab-agent-status-#{window.id}']"
+    pane = "[data-testid='program-status-#{bid}']"
+
+    refute has_element?(view, pane)
+    refute has_element?(view, tab)
+
+    changes = [
+      {"program_status_changed", %{"id" => "", "record" => status_record("idle")}, "Idle"},
+      {"program_status_changed", %{"id" => "agent", "record" => status_record("working")},
+       "Working"},
+      {"program_status_changed", %{"id" => "agent", "record" => status_record("done")}, "Done"},
+      {"program_status_removed", %{"ids" => ["agent"]}, "Idle"},
+      {"program_status_removed", %{"ids" => [""]}, nil}
+    ]
+
+    for {{name, payload, expected}, event_seq} <- Enum.with_index(changes, seq + 1) do
+      event = %{
+        "type" => "event",
+        "seq" => event_seq,
+        "payload" => %{
+          "type" => "session_event",
+          "payload" => %{
+            "session_id" => sid,
+            "event" => %{
+              "type" => "block_event",
+              "payload" => %{"block_id" => bid, "name" => name, "payload" => payload}
+            }
+          }
+        }
+      }
+
+      send(ctrl, {:rex_ex, ref, {:event, event}})
+      _ = :sys.get_state(ctrl)
+
+      if expected do
+        assert has_element?(view, pane, expected)
+        assert has_element?(view, tab, expected)
+      else
+        refute has_element?(view, pane)
+        refute has_element?(view, tab)
+      end
+    end
+  end
+
+  defp status_record(state), do: %{"state" => state, "updated_at" => "2026-01-01T00:00:00Z"}
+
+  test "an Activity poll repairs a missed Done event without accepting an older Working event", %{
+    conn: conn,
+    password: password
+  } do
+    {view, _} = mount_workspace(conn, password)
+
+    %{controller: ctrl, selected_session_id: sid, active_window: window} =
+      :sys.get_state(view.pid).socket.assigns
+
+    %{event_ref: ref, event_seq: seq, client: client} = :sys.get_state(ctrl)
+    [bid] = window.terminal_ids
+    tab = "[data-testid='tab-agent-status-#{window.id}']"
+    pane = "[data-testid='program-status-#{bid}']"
+
+    working = %RexEx.Event{
+      type: "session_event",
+      session_id: sid,
+      block_id: bid,
+      block_event: "program_status_changed",
+      seq: seq + 1,
+      payload: %{"id" => "", "record" => status_record("working")},
+      raw: %{}
+    }
+
+    send(ctrl, {:rex_ex, ref, {:event, working}})
+    _ = :sys.get_state(ctrl)
+    assert has_element?(view, pane, "Working")
+    view |> element("[data-testid='open-activity-btn']") |> render_click()
+
+    {:ok, done} =
+      RexEx.ProgramStatus.from_map(%{"state" => "done", "updated_at" => "2026-01-01T00:00:01Z"})
+
+    key = {RexWeb.RexBackend.Fake, :program_status, client}
+    :persistent_term.put(key, %{"" => done})
+    on_exit(fn -> :persistent_term.erase(key) end)
+
+    reducer =
+      RexWeb.Activity.Reducer.new()
+      |> RexWeb.Activity.Reducer.put_record("local", sid, bid, "", done)
+
+    send(view.pid, {:global_activity_update, reducer})
+    _ = :sys.get_state(view.pid)
+    _ = :sys.get_state(ctrl)
+    assert has_element?(view, pane, "Done")
+    assert has_element?(view, tab, "Done")
+    assert has_element?(view, "[data-testid='activity-drawer'] span.font-medium", "done")
+
+    send(ctrl, {:rex_ex, ref, {:event, %{working | seq: seq + 2}}})
+    _ = :sys.get_state(ctrl)
+    assert has_element?(view, pane, "Done")
+    assert has_element?(view, tab, "Done")
+
+    :persistent_term.put(key, %{})
+    partial = RexWeb.Activity.Reducer.reconcile_host_poll(reducer, "local", [], false)
+    send(view.pid, {:global_activity_update, partial})
+    _ = :sys.get_state(view.pid)
+    _ = :sys.get_state(ctrl)
+    assert has_element?(view, pane, "Done")
+
+    complete = RexWeb.Activity.Reducer.reconcile_host_poll(partial, "local", [], true)
+    send(view.pid, {:global_activity_update, complete})
+    _ = :sys.get_state(view.pid)
+    _ = :sys.get_state(ctrl)
+    refute has_element?(view, pane)
+    refute has_element?(view, tab)
+  end
+
   test "P1 #2 crafted destructive LiveView events cannot bypass server-owned confirmation", %{
     conn: conn,
     password: password

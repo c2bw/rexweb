@@ -12,14 +12,15 @@ defmodule RexWeb.Activity.Reducer do
 
   @max_entries 200
 
-  defstruct entries: %{}, muted_keys: MapSet.new(), stale_hosts: MapSet.new()
+  defstruct entries: %{}, muted_keys: MapSet.new(), stale_hosts: MapSet.new(), complete_polls: %{}
 
   @type key :: {String.t(), String.t(), String.t(), String.t()}
 
   @type t :: %__MODULE__{
           entries: %{key() => map()},
           muted_keys: MapSet.t(key()),
-          stale_hosts: MapSet.t(String.t())
+          stale_hosts: MapSet.t(String.t()),
+          complete_polls: %{String.t() => integer()}
         }
 
   @spec new() :: t()
@@ -50,6 +51,7 @@ defmodule RexWeb.Activity.Reducer do
         seq: seq,
         stale?: false,
         read?: if(prev && prev.state == to_string(raw_state), do: prev.read?, else: false),
+        reported_at: Map.get(record, :updated_at) || Map.get(record, "updated_at"),
         updated_at: System.system_time(:second)
       }
 
@@ -79,7 +81,12 @@ defmodule RexWeb.Activity.Reducer do
       |> Enum.reject(fn {_k, entry} -> entry.host_id == host_id end)
       |> Map.new()
 
-    %{state | entries: entries, stale_hosts: MapSet.delete(state.stale_hosts, host_id)}
+    %{
+      state
+      | entries: entries,
+        stale_hosts: MapSet.delete(state.stale_hosts, host_id),
+        complete_polls: Map.delete(state.complete_polls, host_id)
+    }
   end
 
   @doc """
@@ -116,7 +123,13 @@ defmodule RexWeb.Activity.Reducer do
         end)
         |> Map.new()
 
-      %{updated | entries: entries, stale_hosts: MapSet.delete(updated.stale_hosts, host_id)}
+      %{
+        updated
+        | entries: entries,
+          stale_hosts: MapSet.delete(updated.stale_hosts, host_id),
+          complete_polls:
+            Map.put(updated.complete_polls, host_id, System.unique_integer([:positive]))
+      }
     else
       entries =
         Map.new(updated.entries, fn {k, entry} ->

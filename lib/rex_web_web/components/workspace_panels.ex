@@ -24,7 +24,7 @@ defmodule RexWebWeb.WorkspacePanels do
       data-testid="appearance-modal"
       class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
     >
-      <div class="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-900 shadow-2xl text-xs">
+      <div class="rex-panel w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-xl border shadow-2xl text-xs">
         <div class="px-4 py-3 border-b border-zinc-800 flex items-center justify-between">
           <div>
             <h2 class="font-semibold text-zinc-100">Terminal Appearance</h2>
@@ -181,14 +181,14 @@ defmodule RexWebWeb.WorkspacePanels do
       data-testid="activity-drawer"
       class="fixed inset-0 z-50 bg-black/50 flex justify-end"
     >
-      <div class="w-full max-w-md h-full bg-zinc-900 border-l border-zinc-700 shadow-2xl flex flex-col text-xs">
-        <div class="px-4 py-3 border-b border-zinc-800 flex items-center justify-between">
-          <h2 class="font-semibold text-zinc-100">Hosts &amp; Activity Center</h2>
+      <div class="rex-panel flex h-full w-full max-w-md flex-col border-l shadow-2xl text-xs">
+        <div class="rex-topbar flex shrink-0 items-center justify-between gap-3 border-b px-4 py-3">
+          <h2 class="text-sm font-semibold text-zinc-100">Hosts &amp; Activity</h2>
           <button
             type="button"
             phx-click="close_panel"
             data-testid="close-activity-btn"
-            class="rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-zinc-300 hover:text-white"
+            class="rex-control min-h-8 rounded-md px-2.5"
           >
             Close
           </button>
@@ -196,14 +196,12 @@ defmodule RexWebWeb.WorkspacePanels do
 
         <div class="p-4 border-b border-zinc-800 space-y-2.5 max-h-[58%] overflow-y-auto">
           <div class="flex items-center justify-between">
-            <div class="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
-              Settings → Hosts
-            </div>
+            <h3 class="text-sm font-medium text-zinc-200">Hosts</h3>
             <button
               type="button"
               phx-click={if @host_form_open, do: "close_host_form", else: "open_add_host_form"}
               data-testid="toggle-add-host-btn"
-              class="rounded border border-emerald-700/70 bg-emerald-950/60 px-2 py-0.5 text-[10px] font-medium text-emerald-200 hover:bg-emerald-900/60"
+              class="rex-control min-h-8 rounded-md px-2.5"
             >
               {if @host_form_open, do: "Cancel", else: "+ Add Host"}
             </button>
@@ -625,7 +623,7 @@ defmodule RexWebWeb.WorkspacePanels do
         </div>
 
         <div class="p-4 flex-1 flex flex-col min-h-0 space-y-3">
-          <div class="flex items-center justify-between">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
               Program Activity
             </span>
@@ -726,7 +724,7 @@ defmodule RexWebWeb.WorkspacePanels do
       data-testid="forwards-modal"
       class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
     >
-      <div class="w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-lg border border-zinc-700 bg-zinc-900 shadow-2xl text-xs">
+      <div class="rex-panel w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-xl border shadow-2xl text-xs">
         <div class="px-4 py-3 border-b border-zinc-800 flex items-center justify-between">
           <div>
             <h2 class="font-semibold text-zinc-100">Loopback Forwards &amp; File Transfers</h2>
@@ -943,7 +941,7 @@ defmodule RexWebWeb.WorkspacePanels do
       role="toolbar"
       aria-label="Touch terminal modifier keys"
       data-testid="mobile-toolbar"
-      class="lg:hidden shrink-0 border-t border-zinc-800 bg-zinc-900 px-2 pt-1.5 rex-safe-bottom flex items-center gap-1.5 overflow-x-auto rex-no-scrollbar text-xs font-mono select-none"
+      class="rex-status-bar lg:hidden shrink-0 border-t px-2 pt-1.5 rex-safe-bottom flex items-center gap-1.5 overflow-x-auto rex-no-scrollbar text-xs font-mono select-none"
     >
       <button
         type="button"

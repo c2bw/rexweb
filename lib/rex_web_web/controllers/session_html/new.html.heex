@@ -1,56 +1,57 @@
-<main class="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-6 font-sans">
-  <div class="w-full max-w-sm rounded-lg border border-zinc-800 bg-zinc-900 p-6 shadow-xl">
-    <div class="mb-6">
-      <h1 class="text-lg font-semibold tracking-tight text-zinc-100">RexWeb</h1>
-      <p class="text-xs text-zinc-400 mt-1">Local operator authentication required</p>
+<main class="rex-sign-in grid min-h-dvh place-items-center px-5 py-10 text-zinc-100">
+  <div class="rex-sign-in-card w-full max-w-[25rem] rounded-2xl border p-6 sm:p-8">
+    <div class="mb-7 flex items-center gap-3.5">
+      <img src={~p"/images/rexweb-192.png"} alt="" width="50" height="50" class="rounded-xl" />
+      <div>
+        <h1 class="text-xl font-semibold tracking-tight">RexWeb</h1>
+        <p class="mt-0.5 text-sm text-zinc-400">Sign in to your Rex workspace</p>
+      </div>
     </div>
 
     <div
       :if={@error}
       role="alert"
-      class="mb-4 rounded border border-red-800/70 bg-red-950/60 px-3 py-2 text-xs text-red-200"
+      class="mb-5 rounded-lg border border-red-800/70 bg-red-950/60 px-3 py-2.5 text-sm text-red-200"
     >
       {@error}
     </div>
 
-    <form action="/login" method="post" class="space-y-4">
-      <input type="hidden" name="_csrf_token" value={Plug.CSRFProtection.get_csrf_token()} />
-
+    <.form for={@form} action={~p"/login"} method="post" class="space-y-4">
       <div>
-        <label for="username" class="block text-xs font-medium text-zinc-300 mb-1">
+        <label for="username" class="mb-1.5 block text-sm font-medium text-zinc-200">
           Username
         </label>
         <input
           id="username"
-          name="username"
+          name={@form[:username].name}
+          value={@form[:username].value}
           type="text"
           autocomplete="username"
+          autocapitalize="none"
+          spellcheck="false"
           required
-          autofocus
-          class="w-full rounded border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500 focus:outline-none"
+          autofocus={is_nil(@error)}
+          class="rex-sign-in-field"
         />
       </div>
 
       <div>
-        <label for="password" class="block text-xs font-medium text-zinc-300 mb-1">
+        <label for="password" class="mb-1.5 block text-sm font-medium text-zinc-200">
           Password
         </label>
         <input
           id="password"
-          name="password"
+          name={@form[:password].name}
           type="password"
           autocomplete="current-password"
           required
-          class="w-full rounded border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-emerald-500 focus:outline-none"
+          class="rex-sign-in-field"
         />
       </div>
 
-      <button
-        type="submit"
-        class="w-full rounded bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-400"
-      >
-        Sign in
+      <button type="submit" class="rex-primary mt-2 min-h-11 w-full rounded-lg px-4 text-sm">
+        Sign in <span aria-hidden="true" class="ml-1.5">→</span>
       </button>
-    </form>
+    </.form>
   </div>
 </main>

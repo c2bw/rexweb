@@ -14,8 +14,9 @@ function fixtureLabel(fixture) {
 }
 
 async function selectFixture(page, fixture) {
-  await page.getByRole("button", { name: fixtureLabel(fixture), exact: true }).click();
-  await expect(page.getByText(fixtureLabel(fixture) + " · rev", { exact: false })).toBeVisible();
+  const session = page.getByRole("button", { name: fixtureLabel(fixture), exact: true });
+  await session.click();
+  await expect(session).toHaveAttribute("aria-current", "true");
 }
 
 async function start(page, fixture) {
@@ -35,6 +36,26 @@ async function command(page, value) {
 async function rendered(page, marker) {
   await expect.poll(() => screen(page)).toMatchObject({ text: expect.stringContaining(marker) });
 }
+
+test("updates agent badges when Rex reports Done, Working, and Idle in an open session", async ({ page }) => {
+  await start(page, "agent-status");
+  const tab = page.getByTestId(/^tab-agent-status-/);
+  const paneStatus = page.getByTestId(/^program-status-/);
+  for (const [state, label] of [["done", "Done"], ["working", "Working"], ["idle", "Idle"]]) {
+    await command(page, `printf '\\033]7501;state=${state}:app=rexweb-test\\033\\\\'`);
+    await expect(tab).toHaveText(label);
+    await expect(paneStatus).toHaveText(label);
+  }
+  await command(page, "printf '\\033]7501;id=tool:state=working:app=rexweb-test\\033\\\\'");
+  await expect(tab).toHaveText("Working");
+  await expect(paneStatus).toHaveText("Working");
+  await command(page, "printf '\\033]7501;state=done:app=rexweb-test\\033\\\\'");
+  await expect(tab).toHaveText("Done");
+  await expect(paneStatus).toHaveText("Done");
+  await command(page, "printf '\\033]7501;state=clear\\033\\\\'");
+  await expect(tab).toHaveCount(0);
+  await expect(paneStatus).toHaveCount(0);
+});
 
 test("renders shell ANSI/Unicode, resizes the PTY and retains its process across browser closure", async ({ page, context }) => {
   await start(page, "shell");

@@ -141,8 +141,9 @@ export const TerminalHook = {
     this.liveViewOnline = true;
     this.resizeTimer = null;
     this.resizeObserver = null;
-    this.statusText = "Idle";
+    this.statusText = "Connecting…";
     this.inputNotice = "";
+    this.inputNoticeKind = null;
     this.copyMode = false;
 
     this.readyPromise = this.initTerminal()
@@ -213,7 +214,7 @@ export const TerminalHook = {
         const text = this.term.getSelection();
         if (text && navigator.clipboard?.writeText) {
           navigator.clipboard.writeText(text).then(
-            () => this.setInputNotice("Copied selection (Web Copy Mode)"),
+            () => this.setInputNotice("Copied selection (Web Copy Mode)", "copy"),
             () => this.setInputNotice("Clipboard write unavailable")
           );
         }
@@ -230,11 +231,11 @@ export const TerminalHook = {
     this.copyMode = Boolean(enabled);
     if (this.copyMode) {
       this.el.dataset.copyMode = "true";
-      this.setInputNotice("Web Copy Mode (j/k scroll, a select all, y copy, Esc exit)");
+      this.setInputNotice("Web Copy Mode (j/k scroll, a select all, y copy, Esc exit)", "copy");
       if (this.term) this.term.focus();
     } else {
       delete this.el.dataset.copyMode;
-      this.setInputNotice("");
+      if (this.inputNoticeKind === "copy") this.setInputNotice("");
       if (this.term) {
         this.term.clearSelection();
         this.term.scrollToBottom();
@@ -320,7 +321,8 @@ export const TerminalHook = {
     const sgrMods = (e) => (e.shiftKey ? 4 : 0) + (e.altKey ? 8 : 0) + (e.ctrlKey ? 16 : 0);
 
     const sendSgrMouse = (e, suffix, baseCode = null) => {
-      if (this.phase !== "live" || this.copyMode || !this.term?.hasMouseTracking?.()) return false;
+      if (this.phase !== "live" || this.copyMode || !this.term?.hasMouseTracking?.() ||
+          !this.attempt?.writable || this.attempt.ws.readyState !== WebSocket.OPEN) return false;
       const coords = mouseCoords(e);
       if (!coords) return false;
       const btn = baseCode !== null ? baseCode : e.button === 1 ? 1 : e.button === 2 ? 2 : 0;
@@ -531,6 +533,7 @@ export const TerminalHook = {
         if (!text) return;
         e.preventDefault();
         e.stopPropagation();
+        if (this.copyMode) return;
         this.submitInput("paste", "text", text, 256 * 1024);
       },
       true
@@ -642,7 +645,7 @@ export const TerminalHook = {
       clearTimeout(attempt.deadline);
       clearTimeout(attempt.pongDeadline);
       clearInterval(attempt.heartbeat);
-      if (attempt.inputInFlight) this.setInputNotice("Input outcome unknown after disconnect");
+      if (attempt.inputInFlight) this.setInputNotice("Input outcome unknown after disconnect", "outcome");
       else if (attempt.inputQueue.length) this.setInputNotice("Queued input discarded after disconnect");
       attempt.ws?.close(1000, "client_switch");
     }
@@ -653,6 +656,7 @@ export const TerminalHook = {
     this.cancelRetry();
     this.closeAttempt();
     this.phase = phase;
+    this.clearInputAvailabilityNotice();
     this.setStatus(message);
   },
 
@@ -749,6 +753,7 @@ export const TerminalHook = {
           this.setInputNotice("Queued input discarded after writer lease changed");
         }
         this.updatePermissionBadge();
+        if (attempt.writable && this.phase === "live") this.clearInputAvailabilityNotice();
         break;
 
       case "input_result":
@@ -756,13 +761,22 @@ export const TerminalHook = {
         attempt.inputBytes -= attempt.inputInFlight.bytes;
         attempt.inputInFlight = null;
         if (msg.ok === true) {
+          if (["input", "availability", "outcome"].includes(this.inputNoticeKind)) {
+            this.setInputNotice("");
+          }
           this.sendNextInput(attempt);
         } else {
           attempt.inputQueue = [];
           attempt.inputBytes = 0;
-          const message = msg.error === "outcome_unknown" ? "Input outcome unknown"
-            : `Input rejected: ${msg.error}`;
-          this.setInputNotice(message);
+          if (msg.error === "outcome_unknown") {
+            this.setInputNotice("Input outcome unknown", "outcome");
+          } else if (msg.error === "read_only") {
+            attempt.writable = false;
+            this.updatePermissionBadge();
+            this.setInputNotice("Read-only. Use Take over to type here.", "availability");
+          } else {
+            this.setInputNotice(`Input rejected: ${msg.error}`);
+          }
         }
         break;
 
@@ -786,7 +800,7 @@ export const TerminalHook = {
 
       case "error":
         if (msg.code === "resize_failed") {
-          if (msg.message !== "read_only") this.setInputNotice(`Resize rejected: ${msg.message}`);
+          if (msg.message !== "read_only") this.setInputNotice(`Resize rejected: ${msg.message}`, "resize");
         } else if (BLOCKED_ERRORS.has(msg.code)) {
           this.endAttachment("blocked", msg.message);
         } else {
@@ -820,6 +834,7 @@ export const TerminalHook = {
           this.setStatus("Connected");
           this.drainOutput(attempt);
           this.updatePermissionBadge();
+          this.clearInputAvailabilityNotice();
           this.scheduleResize();
           this.startHeartbeat(attempt);
           if (this.el.dataset.focused === "true") this.term.focus();
@@ -853,6 +868,7 @@ export const TerminalHook = {
       } else if (event.type === "child_exited") {
         attempt.exited = true;
         attempt.writable = false;
+        this.clearInputAvailabilityNotice();
         this.setStatus(`Exited (${event.exit_code})`);
         this.updatePermissionBadge();
       } else {
@@ -898,8 +914,19 @@ export const TerminalHook = {
 
   submitInput(type, key, value, limit) {
     const attempt = this.attempt;
-    if (this.phase !== "live" || attempt?.ws?.readyState !== WebSocket.OPEN || !attempt.writable) {
-      this.setInputNotice("Terminal input unavailable");
+    if (attempt?.exited) {
+      this.setInputAvailabilityNotice("Input skipped because the terminal process exited.");
+      return;
+    }
+    if (this.phase !== "live" || attempt?.ws?.readyState !== WebSocket.OPEN) {
+      const message = ["blocked", "closed"].includes(this.phase)
+        ? "Input skipped because the terminal is disconnected."
+        : "Input skipped while the terminal connects.";
+      this.setInputAvailabilityNotice(message);
+      return;
+    }
+    if (!attempt.writable) {
+      this.setInputAvailabilityNotice("Read-only. Use Take over to type here.");
       return;
     }
     if (value.length > limit) {
@@ -946,8 +973,17 @@ export const TerminalHook = {
     attempt.inputInFlight = entry;
   },
 
-  setInputNotice(text) {
+  setInputAvailabilityNotice(text) {
+    if (this.inputNoticeKind !== "outcome") this.setInputNotice(text, "availability");
+  },
+
+  clearInputAvailabilityNotice() {
+    if (this.inputNoticeKind === "availability") this.setInputNotice("");
+  },
+
+  setInputNotice(text, kind = "input") {
     this.inputNotice = text;
+    this.inputNoticeKind = text ? kind : null;
     const notice = document.querySelector(`[data-pane-notice="${this.blockId}"]`);
     if (notice) {
       notice.textContent = text;

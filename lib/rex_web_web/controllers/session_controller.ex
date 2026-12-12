@@ -9,7 +9,7 @@ defmodule RexWebWeb.SessionController do
     if is_binary(token) and Auth.valid_session?(token) do
       redirect(conn, to: "/")
     else
-      render(conn, :new, error: nil)
+      render_sign_in(conn)
     end
   end
 
@@ -27,19 +27,19 @@ defmodule RexWebWeb.SessionController do
       {:error, :rate_limited} ->
         conn
         |> put_status(429)
-        |> render(:new, error: "Too many login attempts. Please wait and try again.")
+        |> render_sign_in("Too many login attempts. Please wait and try again.", username)
 
       {:error, :invalid_credentials} ->
         conn
         |> put_status(401)
-        |> render(:new, error: "Invalid credentials.")
+        |> render_sign_in("Invalid credentials.", username)
     end
   end
 
   def create(conn, _params) do
     conn
     |> put_status(400)
-    |> render(:new, error: "Invalid credentials.")
+    |> render_sign_in("Invalid credentials.")
   end
 
   def delete(conn, _params) do
@@ -52,5 +52,10 @@ defmodule RexWebWeb.SessionController do
     conn
     |> configure_session(drop: true)
     |> redirect(to: "/login")
+  end
+
+  defp render_sign_in(conn, error \\ nil, username \\ "") do
+    form = Phoenix.Component.to_form(%{"username" => username}, id: "operator-sign-in")
+    render(conn, :new, error: error, form: form, page_title: "Sign in")
   end
 end
