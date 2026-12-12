@@ -375,7 +375,28 @@ button, a, select, input, [role="button"] {
   }
 
   .rex-pane-header {
-    min-height: 1.85rem;
+    min-height: 1.65rem;
+  }
+
+  @media (min-width: 1024px) {
+    .rex-pane-header {
+      min-height: 1.85rem;
+    }
+  }
+
+  @media (max-width: 1023px) {
+    .rex-workspace {
+      overscroll-behavior: none;
+    }
+
+    .rex-terminal-host {
+      overscroll-behavior: contain;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .rex-mobile-solo {
+      flex: 1 1 0% !important;
+    }
   }
 
   .rex-pane-dot {

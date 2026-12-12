@@ -523,7 +523,9 @@ export const TerminalHook = {
     });
 
     this.el.addEventListener("mousedown", (e) => {
-      if (this.term) this.term.focus();
+      if (this.term && (!term.textarea || document.activeElement !== term.textarea)) {
+        this.term.focus();
+      }
       this.activateTerminal();
       this.pushEvent("focus_block", { block_id: this.blockId });
       if (e.button === 2 && term.getSelection()) return;
@@ -565,19 +567,59 @@ export const TerminalHook = {
       { passive: false }
     );
 
-    // Single-finger vertical touch swipe scrolling for mobile browsers
+    // Single-finger touch handling for mobile browsers:
+    // - Tap anywhere in the pane to focus the hidden textarea & raise soft keyboard.
+    // - If the terminal canvas overflows the mobile container (e.g. desktop-sized TUI like AGY),
+    //   let native overflow-auto panning scroll to the bottom/right edges.
+    // - Otherwise, cancel browser pull-to-refresh on the very first vertical touchmove so
+    //   ghostty-web scrollback and SGR mouse-wheel scrolling work reliably.
     let touchLastY = null;
+    let touchStartX = null;
+    let touchStartY = null;
+    let touchMoved = false;
+    let touchNativePan = false;
     let touchAccumY = 0;
     const LINE_HEIGHT_PX = 20;
+
+    const isMobileOverflowing = () =>
+      window.innerWidth < 1024 &&
+      (this.el.scrollHeight > this.el.clientHeight + 2 ||
+        this.el.scrollWidth > this.el.clientWidth + 2);
+
+    this.scrollMobileToBottom = () => {
+      if (window.innerWidth < 1024 && this.el.scrollHeight > this.el.clientHeight + 2) {
+        this.el.scrollTop = this.el.scrollHeight;
+      }
+    };
+
+    const focusMobileInput = () => {
+      this.activateTerminal();
+      if (term.textarea) {
+        try {
+          term.textarea.focus({ preventScroll: true });
+        } catch {
+          term.textarea.focus();
+        }
+      } else if (this.term) {
+        this.term.focus();
+      }
+      this.pushEvent("focus_block", { block_id: this.blockId });
+    };
 
     this.el.addEventListener(
       "touchstart",
       (e) => {
         if (e.touches.length === 1) {
-          touchLastY = e.touches[0].clientY;
+          touchStartX = e.touches[0].clientX;
+          touchStartY = e.touches[0].clientY;
+          touchLastY = touchStartY;
+          touchMoved = false;
+          touchNativePan = isMobileOverflowing();
           touchAccumY = 0;
         } else {
           touchLastY = null;
+          touchMoved = true;
+          touchNativePan = false;
         }
       },
       { passive: true }
@@ -587,7 +629,21 @@ export const TerminalHook = {
       "touchmove",
       (e) => {
         if (e.touches.length !== 1 || touchLastY === null || !this.term) return;
+        const currentX = e.touches[0].clientX;
         const currentY = e.touches[0].clientY;
+        const dx = Math.abs(currentX - (touchStartX ?? currentX));
+        const dy = Math.abs(currentY - (touchStartY ?? currentY));
+        if (dx > 8 || dy > 8) {
+          touchMoved = true;
+        }
+        // Let native overflow-auto scrolling pan large desktop-sized canvases on mobile
+        if (touchNativePan) return;
+
+        // Claim vertical gesture immediately before browser pull-to-refresh / page scroll
+        if (dy >= dx && e.cancelable) {
+          e.preventDefault();
+        }
+
         const deltaY = touchLastY - currentY;
         touchLastY = currentY;
         touchAccumY += deltaY;
@@ -610,7 +666,6 @@ export const TerminalHook = {
         } else if (typeof this.term.scrollLines === "function") {
           this.term.scrollLines(lines);
         }
-        e.preventDefault();
       },
       { passive: false }
     );
@@ -618,11 +673,81 @@ export const TerminalHook = {
     this.el.addEventListener(
       "touchend",
       () => {
+        const wasTap = !touchMoved;
         touchLastY = null;
+        touchStartX = null;
+        touchStartY = null;
+        touchMoved = false;
+        touchNativePan = false;
         touchAccumY = 0;
+        if (wasTap) focusMobileInput();
       },
       { passive: true }
     );
+
+    // Bridge mobile soft-keyboard input (Android keyCode 229 / iOS autocorrect & dictation)
+    // that ghostty-web's keydown-only handler ignores and container beforeinput blocks.
+    if (term.textarea) {
+      const sendSoftKeyboardData = (raw) => {
+        if (!raw || this.phase !== "live" || this.copyMode) return;
+        const modified =
+          typeof window.__rexwebApplyMobileModifiers === "function"
+            ? window.__rexwebApplyMobileModifiers(raw)
+            : raw;
+        this.submitInput("input", "data", modified, 64 * 1024);
+      };
+
+      term.textarea.addEventListener("beforeinput", (e) => {
+        if (this.phase !== "live" || this.copyMode) return;
+
+        if (e.inputType === "insertCompositionText") {
+          // Stop bubbling so ghostty-web's container-level beforeinput preventDefault
+          // does not cancel mobile IME composition before compositionend fires.
+          e.stopPropagation();
+          return;
+        }
+
+        if (
+          (e.inputType === "insertText" || e.inputType === "insertReplacementText") &&
+          !e.isComposing &&
+          typeof e.data === "string" &&
+          e.data.length > 0
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          sendSoftKeyboardData(e.data);
+          return;
+        }
+
+        if (e.inputType === "insertLineBreak" || e.inputType === "insertParagraph") {
+          e.preventDefault();
+          e.stopPropagation();
+          this.submitInput("input", "data", "\r", 64 * 1024);
+          return;
+        }
+
+        if (e.inputType === "deleteContentBackward") {
+          e.preventDefault();
+          e.stopPropagation();
+          this.submitInput("input", "data", "\x7f", 64 * 1024);
+          return;
+        }
+
+        if (e.inputType === "deleteWordBackward") {
+          e.preventDefault();
+          e.stopPropagation();
+          this.submitInput("input", "data", "\x17", 64 * 1024);
+        }
+      });
+
+      term.textarea.addEventListener("input", (e) => {
+        if (e.isComposing) return;
+        const text = term.textarea.value;
+        if (!text) return;
+        term.textarea.value = "";
+        sendSoftKeyboardData(text);
+      });
+    }
 
     const viewportStartRow = () => {
       const buf = term.buffer.active;
@@ -1040,6 +1165,7 @@ export const TerminalHook = {
           this.updatePermissionBadge();
           this.clearInputAvailabilityNotice();
           this.scheduleResize();
+          this.scrollMobileToBottom?.();
           this.startHeartbeat(attempt);
           if (attempt.focusOnConnect && this.el.dataset.focused === "true") this.term.focus();
           this.refreshTheme();
@@ -1218,6 +1344,7 @@ export const TerminalHook = {
     if (this.attempt) this.attempt.lastSentSize = null;
     if (this.term.cols !== cols || this.term.rows !== rows) this.term.resize(cols, rows);
     this.setSize(cols, rows);
+    this.scrollMobileToBottom?.();
     const badge = document.querySelector(`[data-pane-size="${this.blockId}"]`);
     if (badge) {
       const ownerText = typeof owner === "string" ? `Rex size owner: ${owner}` : "Rex terminal size";

@@ -1132,6 +1132,22 @@ defmodule RexWebWeb.WorkspacePanels do
       >
         Copy
       </button>
+      <button
+        type="button"
+        data-mobile-font="-1"
+        aria-label="Decrease terminal font size"
+        class="rex-control shrink-0 min-h-[40px] min-w-[40px] rounded-md px-2 active:opacity-80"
+      >
+        A-
+      </button>
+      <button
+        type="button"
+        data-mobile-font="1"
+        aria-label="Increase terminal font size"
+        class="rex-control shrink-0 min-h-[40px] min-w-[40px] rounded-md px-2 active:opacity-80"
+      >
+        A+
+      </button>
     </div>
     """
   end

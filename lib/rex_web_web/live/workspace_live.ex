@@ -1584,7 +1584,7 @@ defmodule RexWebWeb.WorkspaceLive do
     >
       <header
         :if={not @zen_mode}
-        class="rex-topbar h-11 shrink-0 border-b px-2.5 lg:px-3.5 flex items-center justify-between text-xs gap-2 lg:gap-3"
+        class="rex-topbar h-10 lg:h-11 shrink-0 border-b px-2 lg:px-3.5 flex items-center justify-between text-xs gap-1.5 lg:gap-3"
       >
         <div class="flex items-center gap-1.5 lg:gap-2.5 min-w-0">
           <button
@@ -1594,7 +1594,7 @@ defmodule RexWebWeb.WorkspaceLive do
             aria-expanded={to_string(@mobile_nav_open)}
             aria-controls="workspace-sessions"
             data-testid="mobile-nav-btn"
-            class="rex-control lg:hidden inline-flex size-9 items-center justify-center rounded-lg"
+            class="rex-control lg:hidden inline-flex size-8 items-center justify-center rounded-lg"
           >
             <.ui_icon name={:menu} class="size-4" />
           </button>
@@ -1612,11 +1612,11 @@ defmodule RexWebWeb.WorkspaceLive do
           </button>
           <div class="flex shrink-0 items-center gap-1.5">
             <img src={~p"/images/rexweb-192.png"} alt="" width="24" height="24" class="rounded-md" />
-            <span class="text-sm font-semibold tracking-tight">RexWeb</span>
+            <span class="hidden sm:inline text-sm font-semibold tracking-tight">RexWeb</span>
           </div>
           <span
             :if={@view}
-            class="lg:hidden rex-text-muted truncate max-w-[120px]"
+            class="lg:hidden rex-text-muted truncate max-w-[150px] font-medium"
           >
             {@view.label}
           </span>
@@ -1740,7 +1740,7 @@ defmodule RexWebWeb.WorkspaceLive do
             data-testid="toggle-zen-btn"
             title="Zen Focus Mode (hide chrome)"
             aria-label="Enter Zen Focus Mode"
-            class="rex-quiet-control hidden lg:inline-flex size-7 items-center justify-center rounded-md"
+            class="rex-quiet-control inline-flex size-8 lg:size-7 items-center justify-center rounded-md"
           >
             <.ui_icon name={:zen} class="size-3.5" />
           </button>

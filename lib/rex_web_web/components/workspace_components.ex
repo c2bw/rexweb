@@ -37,7 +37,7 @@ defmodule RexWebWeb.WorkspaceComponents do
       id={"pane-frame-#{@block.id}"}
       data-testid={"pane-#{@block.id}"}
       class={[
-        "rex-pane group/pane relative flex-1 flex-col min-w-0 min-h-0 border",
+        "rex-pane group/pane relative flex-1 flex-col min-w-0 min-h-0 border-0 lg:border",
         if(@mobile_focus_only && not @focused?, do: "hidden lg:flex", else: "flex"),
         if(@focused?, do: "rex-pane-focused")
       ]}
@@ -116,7 +116,7 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-update="ignore"
             data-pane-size={@block.id}
             data-testid={"pane-size-#{@block.id}"}
-            class="rex-pane-size shrink-0 font-mono text-[10px] rex-text-muted"
+            class="rex-pane-size hidden sm:inline shrink-0 font-mono text-[10px] rex-text-muted"
           >
             --×--
           </span>
@@ -258,7 +258,7 @@ defmodule RexWebWeb.WorkspaceComponents do
         data-scrollback-lines={RexWeb.Config.terminal_scrollback_lines()}
         data-focused={to_string(@focused?)}
         data-testid={"terminal-host-#{@block.id}"}
-        class="rex-terminal-host flex-1 min-w-0 min-h-0 p-1 overflow-hidden"
+        class="rex-terminal-host flex-1 min-w-0 min-h-0 p-0.5 lg:p-1 overflow-auto lg:overflow-hidden"
       >
       </div>
 
@@ -316,7 +316,8 @@ defmodule RexWebWeb.WorkspaceComponents do
       <div
         class={[
           "min-w-0 min-h-0",
-          if(@before_hidden_mobile?, do: "hidden lg:flex", else: "flex")
+          if(@before_hidden_mobile?, do: "hidden lg:flex", else: "flex"),
+          if(@after_hidden_mobile?, do: "rex-mobile-solo")
         ]}
         style={"flex: #{@before_flex}"}
       >
@@ -354,7 +355,8 @@ defmodule RexWebWeb.WorkspaceComponents do
       <div
         class={[
           "min-w-0 min-h-0",
-          if(@after_hidden_mobile?, do: "hidden lg:flex", else: "flex")
+          if(@after_hidden_mobile?, do: "hidden lg:flex", else: "flex"),
+          if(@before_hidden_mobile?, do: "rex-mobile-solo")
         ]}
         style={"flex: #{@after_flex}"}
       >

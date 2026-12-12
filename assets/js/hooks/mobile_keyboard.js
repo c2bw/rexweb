@@ -122,6 +122,13 @@ export const MobileToolbarHook = {
     };
     window.__rexwebApplyMobileModifiers = this.applyModifiersFn;
 
+    // Keep terminal textarea focused and mobile soft keyboard open when tapping toolbar keys
+    this.onPointerDown = (e) => {
+      if (e.target.closest("[data-mobile-key], [data-mobile-mod], [data-mobile-copy], [data-mobile-font]")) {
+        e.preventDefault();
+      }
+    };
+
     this.onClick = (e) => {
       const modBtn = e.target.closest("[data-mobile-mod]");
       if (modBtn) {
@@ -151,6 +158,23 @@ export const MobileToolbarHook = {
         return;
       }
 
+      const fontBtn = e.target.closest("[data-mobile-font]");
+      if (fontBtn) {
+        e.preventDefault();
+        const delta = Number(fontBtn.dataset.mobileFont) || 0;
+        let current = 14;
+        try {
+          const parsed = Number(localStorage.getItem("rexweb:font_size"));
+          if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 24) current = parsed;
+          const next = Math.max(10, Math.min(24, current + delta));
+          localStorage.setItem("rexweb:font_size", String(next));
+        } catch {
+          // ignore
+        }
+        window.dispatchEvent(new CustomEvent("rexweb:prefs-changed"));
+        return;
+      }
+
       const keyBtn = e.target.closest("[data-mobile-key]");
       if (keyBtn) {
         e.preventDefault();
@@ -173,15 +197,21 @@ export const MobileToolbarHook = {
       if (!ws || !window.visualViewport) return;
       if (window.innerWidth < 1024) {
         ws.style.height = `${Math.round(window.visualViewport.height)}px`;
+        if (window.visualViewport.offsetTop > 0) {
+          window.scrollTo(0, 0);
+        }
       } else {
         ws.style.height = "";
       }
     };
 
+    this.el.addEventListener("pointerdown", this.onPointerDown);
+    this.el.addEventListener("mousedown", this.onPointerDown);
     this.el.addEventListener("click", this.onClick);
     window.addEventListener("blur", this.onBlur);
     if (window.visualViewport) {
       window.visualViewport.addEventListener("resize", this.syncViewportHeight);
+      window.visualViewport.addEventListener("scroll", this.syncViewportHeight);
       window.addEventListener("resize", this.syncViewportHeight);
       this.syncViewportHeight();
     }
@@ -202,10 +232,15 @@ export const MobileToolbarHook = {
     if (window.__rexwebApplyMobileModifiers === this.applyModifiersFn) {
       delete window.__rexwebApplyMobileModifiers;
     }
+    if (this.onPointerDown) {
+      this.el.removeEventListener("pointerdown", this.onPointerDown);
+      this.el.removeEventListener("mousedown", this.onPointerDown);
+    }
     if (this.onClick) this.el.removeEventListener("click", this.onClick);
     if (this.onBlur) window.removeEventListener("blur", this.onBlur);
     if (window.visualViewport && this.syncViewportHeight) {
       window.visualViewport.removeEventListener("resize", this.syncViewportHeight);
+      window.visualViewport.removeEventListener("scroll", this.syncViewportHeight);
       window.removeEventListener("resize", this.syncViewportHeight);
     }
     const ws = document.getElementById("rexweb-workspace");
