@@ -1,9 +1,10 @@
-# RexWeb local Unix-socket deployment (M26)
+# RexWeb with a Docker-host Rex socket mount. Add and select Unix socket
+# and SSH hosts in Hosts & Activity.
 # Publishes strictly on host loopback (127.0.0.1:4000); put behind private HTTPS
 # (Caddy / Nginx / Tailscale Serve) if accessing from another device.
 services:
   rexweb:
-    image: ${REXWEB_IMAGE:-ghcr.io/c2bw/rexweb:0.1.0}
+    image: ${REXWEB_IMAGE:-ghcr.io/c2bw/rexweb:main}
     restart: unless-stopped
     ports:
       - "127.0.0.1:4000:4000"

@@ -52,7 +52,7 @@ elif [[ $uid != "$(id -u)" || $gid != "$(id -g)" ]]; then
     --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE \
     --security-opt no-new-privileges:true \
     --mount "type=bind,src=$(pwd)/$stage,dst=/secrets" \
-    --entrypoint /usr/bin/chown "${REXWEB_IMAGE:-ghcr.io/c2bw/rexweb:0.1.0}" \
+    --entrypoint /usr/bin/chown "${REXWEB_IMAGE:-ghcr.io/c2bw/rexweb:main}" \
     "$uid:$gid" /secrets/secret_key_base /secrets/operator_password_hash
 fi
 # An existing directory is never overwritten, even during concurrent setup.

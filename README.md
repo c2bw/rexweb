@@ -25,19 +25,20 @@ Press `Alt+Shift+M` to move focus from the terminal to the toolbar. `Tab` and `S
 
 ### Option 1: Docker Compose (Recommended)
 
-Use a Linux host with rootful Docker Engine, Docker Compose v2 or newer, Bash, GNU coreutils, Python 3, and curl. Your Docker user needs permission to run containers. The remote-only setup does not require Rex on the Docker host.
+Use a Linux host with rootful Docker Engine, Docker Compose v2 or newer, Bash, GNU coreutils, Python 3, and curl. Your Docker user needs permission to run containers.
+
+Add and select Rex hosts in **Hosts & Activity**. Use the remote Compose example below for SSH hosts. If you also want to connect directly to a Rex server running on the Docker host, use the [local socket example](docs/container-deployment.md#local-rex-socket) to mount its socket directory.
 
 ```bash
 mkdir rexweb && cd rexweb
 curl -fLO https://raw.githubusercontent.com/c2bw/rexweb/main/setup.sh
 curl -fL https://raw.githubusercontent.com/c2bw/rexweb/main/deploy/docker-compose.remote.yml -o compose.yml
-export REXWEB_IMAGE=ghcr.io/c2bw/rexweb:main
 docker compose pull
 bash setup.sh
 docker compose up -d
 ```
 
-The `:main` image follows successful builds of `main`. Keep the `REXWEB_IMAGE` setting in your Compose `.env` file if you run Compose from another shell. For a fixed build, use its `:sha-<full-commit-sha>` tag and download the setup and Compose files from that same commit.
+Both examples default to `ghcr.io/c2bw/rexweb:main`, which follows successful builds of `main`. For a fixed build, download the setup and Compose files from the same commit, set `REXWEB_IMAGE` in your Compose `.env` file to `ghcr.io/c2bw/rexweb:sha-<full-commit-sha>`, and export the same value before running `setup.sh`.
 
 Open [RexWeb on loopback](http://127.0.0.1:4000/login) and sign in as `operator` with the password you entered during setup. In **Hosts & Activity**, add an SSH profile. Mount an SSH key first using the instructions below. Test the connection, compare the SSH host key fingerprint with a trusted source, and approve it. Test again, confirm the observed Rex host ID against the intended server, and pin the identity. Click **Connect**, choose **Select** on the host and open an existing session.
 

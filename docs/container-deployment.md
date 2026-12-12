@@ -66,7 +66,12 @@ Invalid entries, duplicate IDs, inline private keys/passwords, or unknown/disabl
 docker build -t rexweb:dev .
 ```
 
-See [deploy/docker-compose.local.yml](../deploy/docker-compose.local.yml) and [deploy/docker-compose.remote.yml](../deploy/docker-compose.remote.yml) for ready-to-use Compose configurations.
+Both Compose examples run the same RexWeb image and let you select the active Rex host in **Hosts & Activity**. The difference is which host resources Docker makes available to RexWeb.
+
+| Compose example | When to use it |
+| --- | --- |
+| [Without a local socket mount](../deploy/docker-compose.remote.yml) | Add and select SSH hosts in the browser. A fresh setup starts without any host profiles. |
+| [With a local socket mount](../deploy/docker-compose.local.yml) | Connect directly to Rex on the Docker host. Compose mounts the socket directory and a fresh setup starts with a **Local Rex** profile. You can also add and select SSH hosts in the browser. |
 
 ## Mounted secret permissions
 
@@ -86,7 +91,7 @@ docker compose run --rm --entrypoint /bin/sh rexweb -ec '
 
 Create a dedicated client key for RexWeb and authorize its public key for the remote Linux account that owns and runs Rex. Use an account that permits OpenSSH Unix socket forwarding. For unattended connections, the mounted key must be usable in OpenSSH batch mode.
 
-Mount the private key separately with mode `0400` and owner `10001:10001`. For example, on the Docker host make a private copy and add this Compose override next to `compose.yml`:
+Mount the private key separately with mode `0400` and make it owned by the RexWeb container user. For the remote example, use `10001:10001` as shown below. For the local example, substitute the configured `REXWEB_UID:REXWEB_GID`. Make a private copy on the Docker host and add this Compose override next to `compose.yml`:
 
 ```sh
 install -m 0400 /path/to/dedicated-client-key secrets/rex_ssh_key
@@ -122,6 +127,8 @@ docker compose up -d
 ```
 
 Keep the directory mounted across Rex restarts. Rex can recreate `rex.sock` inside it and RexWeb will resolve the new socket inode. If your Rex socket uses a different filename, update `REXWEB_REX_SOCKET` in Compose. For declarative bridge hosts, mount their dedicated socket directories using the same bind mount pattern.
+
+Select **Local Rex** in **Hosts & Activity**. If your saved host list already has other profiles and **Local Rex** is missing, add a **Local Unix Socket** profile with the container path `/run/rex/rex.sock`.
 
 ## Private HTTPS Deployment (Caddy, Nginx, Tailscale Serve)
 

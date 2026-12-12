@@ -1,8 +1,8 @@
-# RexWeb remote-only deployment (M26/M27) — no local Rex server required.
-# Uses persistent SQLite; add your first host in Settings.
+# RexWeb without a Docker-host Rex socket mount. Add and select SSH hosts
+# in Hosts & Activity. Profiles persist in SQLite.
 services:
   rexweb:
-    image: ${REXWEB_IMAGE:-ghcr.io/c2bw/rexweb:0.1.0}
+    image: ${REXWEB_IMAGE:-ghcr.io/c2bw/rexweb:main}
     restart: unless-stopped
     ports:
       - "127.0.0.1:4000:4000"
