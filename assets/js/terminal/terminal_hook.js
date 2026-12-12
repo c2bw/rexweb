@@ -213,6 +213,53 @@ class RexWebTerminal extends Terminal {
     // ghostty-web 0.4.0 leaves the selection manager on the old WASM terminal.
     this.selectionManager.wasmTerm = this.wasmTerm;
   }
+
+  resize(cols, rows) {
+    this.assertOpen();
+    if (cols === this.cols && rows === this.rows) return;
+    this.cols = cols;
+    this.rows = rows;
+    this.wasmTerm.resize(cols, rows);
+    // ghostty-web 0.4.0's Terminal.resize overwrites canvas.width/height without
+    // devicePixelRatio after renderer.resize(), wiping ctx.scale() and context state.
+    if (this.renderer) {
+      this.renderer.devicePixelRatio = window.devicePixelRatio || 1;
+      this.renderer.resize(cols, rows);
+    }
+    this.resizeEmitter.fire({ cols, rows });
+    this.renderer?.render(this.wasmTerm, true, this.viewportY, this);
+  }
+
+  startRenderLoop() {
+    let syncHoldSince = 0;
+    let wasSyncing = false;
+    const renderFrame = () => {
+      if (this.isDisposed || !this.isOpen) return;
+      const syncing = Boolean(this.wasmTerm?.getMode?.(2026, false));
+      const now = performance.now();
+      if (syncing) {
+        if (!syncHoldSince) syncHoldSince = now;
+        wasSyncing = true;
+        // Defer painting while DEC mode 2026 (Synchronized Output) is active,
+        // with a 150ms safety deadline so an unclosed sequence never stalls rendering.
+        if (now - syncHoldSince < 150) {
+          this.animationFrameId = requestAnimationFrame(renderFrame);
+          return;
+        }
+      }
+      const forceFull = wasSyncing && !syncing;
+      syncHoldSince = 0;
+      wasSyncing = false;
+      this.renderer.render(this.wasmTerm, forceFull, this.viewportY, this, this.scrollbarOpacity);
+      const cursor = this.wasmTerm.getCursor();
+      if (cursor.y !== this.lastCursorY) {
+        this.lastCursorY = cursor.y;
+        this.cursorMoveEmitter.fire();
+      }
+      this.animationFrameId = requestAnimationFrame(renderFrame);
+    };
+    renderFrame();
+  }
 }
 
 function readPrefs() {
@@ -861,6 +908,17 @@ export const TerminalHook = {
       this.scheduleResize();
     });
     this.resizeObserver.observe(this.el);
+
+    if (document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (this.phase === "disposed" || !this.term?.renderer) return;
+        this.term.renderer.devicePixelRatio = window.devicePixelRatio || 1;
+        this.term.renderer.remeasureFont?.();
+        this.term.renderer.resize(this.term.cols, this.term.rows);
+        this.term.renderer.render(this.term.wasmTerm, true, this.term.viewportY, this.term);
+        this.scheduleResize();
+      });
+    }
   },
 
   /**
@@ -1200,12 +1258,28 @@ export const TerminalHook = {
         this.setStatus(`Exited (${event.exit_code})`);
         this.updatePermissionBadge();
       } else {
+        // Coalesce consecutive already-queued output frames (up to 64 KiB) ahead of any
+        // control event so multi-chunk TUI redraws (e.g. AGY) are applied atomically in one tick.
+        const chunks = [event.payload];
+        let batchBytes = event.payload.byteLength;
+        let lastSeq = event.seq;
+        while (
+          attempt.queue.length > 0 &&
+          attempt.queue[0].frameType === FRAME_OUTPUT &&
+          batchBytes + attempt.queue[0].payload.byteLength <= 64 * 1024
+        ) {
+          const next = attempt.queue.shift();
+          chunks.push(next.payload);
+          batchBytes += next.payload.byteLength;
+          lastSeq = next.seq;
+        }
+        const payload = chunks.length === 1 ? chunks[0] : concatUint8Arrays(chunks, batchBytes);
         attempt.rendering = true;
-        this.writeTerminal(event.payload, () => {
+        this.writeTerminal(payload, () => {
           if (this.attempt !== attempt) return;
-          attempt.queuedBytes -= event.payload.byteLength;
+          attempt.queuedBytes -= batchBytes;
           attempt.rendering = false;
-          this.sendAck(attempt, event.seq);
+          this.sendAck(attempt, lastSeq);
           this.updateHistoryBadge();
           this.drainOutput(attempt);
         });
