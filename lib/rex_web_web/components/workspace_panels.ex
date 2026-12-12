@@ -665,7 +665,7 @@ defmodule RexWebWeb.WorkspacePanels do
 
           <div
             class="flex flex-wrap items-center gap-1.5"
-            role="tablist"
+            role="group"
             aria-label="Filter activity by status"
           >
             <button
@@ -678,8 +678,7 @@ defmodule RexWebWeb.WorkspacePanels do
                 ]
               }
               type="button"
-              role="tab"
-              aria-selected={to_string(@activity_filter == val)}
+              aria-pressed={to_string(@activity_filter == val)}
               phx-click="filter_activity"
               phx-value-group={val}
               data-testid={"activity-filter-#{val}"}
