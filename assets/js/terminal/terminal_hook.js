@@ -1204,6 +1204,10 @@ export const TerminalHook = {
     attempt.ws.send(JSON.stringify({ type: "resize", cols, rows }));
   },
 
+  updated() {
+    if (this.statusText) this.setStatus(this.statusText);
+  },
+
   setStatus(text) {
     this.statusText = text;
     const state =

@@ -19,9 +19,9 @@ Drag to select and copy terminal text. Right-click with a selection to copy it a
 
 ## Screenshots
 
-[Sign-in](docs/screenshots/login.png) · [SSH host settings](docs/screenshots/hosts.png)
+[Sign-in](docs/screenshots/login.png) · [Hosts & Activity](docs/screenshots/hosts.png)
 
-![RexWeb workspace with a live terminal connected to an isolated Rex server over SSH](docs/screenshots/workspace.png)
+![RexWeb split-pane workspace with live terminals, sidebar host switcher, and activity badges](docs/screenshots/workspace.png)
 
 ## Quick Start
 

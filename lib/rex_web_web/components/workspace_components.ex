@@ -49,7 +49,6 @@ defmodule RexWebWeb.WorkspaceComponents do
             id={"pane-dot-#{@block.id}"}
             phx-update="ignore"
             data-pane-dot={@block.id}
-            data-pane-state="connecting"
             aria-hidden="true"
             class="rex-pane-dot shrink-0"
           />
@@ -88,7 +87,6 @@ defmodule RexWebWeb.WorkspaceComponents do
             id={"pane-status-#{@block.id}"}
             phx-update="ignore"
             data-pane-status={@block.id}
-            data-pane-state="connecting"
             data-testid={"pane-status-#{@block.id}"}
             class="rex-pane-status min-w-0 truncate text-[11px] rex-text-muted"
           >

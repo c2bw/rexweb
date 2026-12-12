@@ -382,7 +382,7 @@ button, a, select, input, [role="button"] {
     width: 0.45rem;
     height: 0.45rem;
     border-radius: 9999px;
-    background: var(--rex-text-muted);
+    background: #f59e0b;
     transition: background-color 150ms ease, box-shadow 150ms ease;
   }
 
