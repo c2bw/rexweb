@@ -1,11 +1,19 @@
 /**
- * Harmless browser-local UI preferences hook (theme + font size).
- * Stores ONLY `rexweb:theme` ("dark" | "light") and `rexweb:font_size` (11..22)
- * in localStorage — never credentials, tokens, or terminal history.
+ * Browser-local terminal appearance controls.
  */
+const THEME_LABELS = {
+  dark: "Dark",
+  light: "Light",
+  "high-contrast": "High Contrast",
+  nordic: "Nordic Slate",
+  custom: "Custom",
+};
+
 export const PreferencesHook = {
   mounted() {
     this.syncButtons();
+    this.onPrefsChanged = () => this.syncButtons();
+    window.addEventListener("rexweb:prefs-changed", this.onPrefsChanged);
 
     this.el.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-pref-action]");
@@ -18,6 +26,10 @@ export const PreferencesHook = {
     });
   },
 
+  destroyed() {
+    window.removeEventListener("rexweb:prefs-changed", this.onPrefsChanged);
+  },
+
   applyAction(action) {
     if (action === "toggle-theme") {
       const next = this.getTheme() === "light" ? "dark" : "light";
@@ -26,7 +38,6 @@ export const PreferencesHook = {
       } catch {
         // ignore
       }
-      this.syncButtons();
       window.dispatchEvent(new CustomEvent("rexweb:prefs-changed"));
     } else if (action === "font-inc" || action === "font-dec") {
       const delta = action === "font-inc" ? 1 : -1;
@@ -36,14 +47,13 @@ export const PreferencesHook = {
       } catch {
         // ignore
       }
-      this.syncButtons();
       window.dispatchEvent(new CustomEvent("rexweb:prefs-changed"));
     }
   },
 
   getTheme() {
     try {
-      return localStorage.getItem("rexweb:theme") === "light" ? "light" : "dark";
+      return localStorage.getItem("rexweb:theme") || "dark";
     } catch {
       return "dark";
     }
@@ -62,7 +72,7 @@ export const PreferencesHook = {
     const theme = this.getTheme();
     const size = this.getFontSize();
     const themeLabel = this.el.querySelector("[data-pref-theme-label]");
-    if (themeLabel) themeLabel.textContent = theme === "light" ? "Light" : "Dark";
+    if (themeLabel) themeLabel.textContent = Object.hasOwn(THEME_LABELS, theme) ? THEME_LABELS[theme] : "Dark";
     const sizeLabel = this.el.querySelector("[data-pref-size-label]");
     if (sizeLabel) sizeLabel.textContent = `${size}px`;
   },

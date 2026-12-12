@@ -31,7 +31,7 @@ defmodule RexWebWeb.WorkspacePanels do
           <div>
             <h2 class="font-semibold text-zinc-100">Terminal Appearance</h2>
             <p class="text-[11px] text-zinc-400">
-              Saved locally in this browser. Does not modify Rex server config.
+              Saved in this browser. Changing the theme refreshes open panes and clears browser scrollback.
             </p>
           </div>
           <button

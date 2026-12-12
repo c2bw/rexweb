@@ -98,14 +98,44 @@ const TERMINAL_THEMES = {
   },
 };
 
+const THEME_COLORS = Object.keys(TERMINAL_THEMES.dark);
+
+class RexWebTerminal extends Terminal {
+  handleOptionChange(key, value, previous) {
+    if (key === "theme") {
+      // ghostty-web 0.4.0 only configures the WASM colors when creating a
+      // terminal. Update the canvas colors as well before resetting for hydration.
+      this.renderer?.setTheme(value);
+    } else {
+      super.handleOptionChange(key, value, previous);
+    }
+  }
+
+  parseColorToHex(color) {
+    // The pinned WASM uses zero for an unspecified color and reads RGB
+    // from the low 24 bits. Keep explicit black distinct from an unset color.
+    return color === "#000000" ? 0x1000000 : super.parseColorToHex(color);
+  }
+
+  reset() {
+    this.clearSelection();
+    super.reset();
+    // ghostty-web 0.4.0 leaves the selection manager on the old WASM terminal.
+    this.selectionManager.wasmTerm = this.wasmTerm;
+  }
+}
+
 function readPrefs() {
   try {
     const rawTheme = localStorage.getItem("rexweb:theme") || "dark";
-    let themeObj = TERMINAL_THEMES[rawTheme] || TERMINAL_THEMES.dark;
+    let themeObj = Object.hasOwn(TERMINAL_THEMES, rawTheme) ? TERMINAL_THEMES[rawTheme] : TERMINAL_THEMES.dark;
     if (rawTheme === "custom") {
       const custom = JSON.parse(localStorage.getItem("rexweb:custom_theme") || "null");
-      if (custom && typeof custom.background === "string" && typeof custom.foreground === "string") {
-        themeObj = custom;
+      if (parseHexColor(custom?.background) !== null && parseHexColor(custom?.foreground) !== null) {
+        themeObj = { ...TERMINAL_THEMES.dark };
+        for (const key of THEME_COLORS) {
+          if (parseHexColor(custom[key]) !== null) themeObj[key] = custom[key];
+        }
       }
     }
     const rawSize = parseInt(localStorage.getItem("rexweb:font_size") || "14", 10);
@@ -113,10 +143,9 @@ function readPrefs() {
     const fontFamily = localStorage.getItem("rexweb:font_family") || "monospace";
     const cursorStyle = localStorage.getItem("rexweb:cursor_style") || "block";
     const cursorBlink = localStorage.getItem("rexweb:cursor_blink") !== "false";
-    return { theme: rawTheme, themeObj, fontSize, fontFamily, cursorStyle, cursorBlink };
+    return { themeObj, fontSize, fontFamily, cursorStyle, cursorBlink };
   } catch {
     return {
-      theme: "dark",
       themeObj: TERMINAL_THEMES.dark,
       fontSize: 14,
       fontFamily: "monospace",
@@ -168,7 +197,7 @@ export const TerminalHook = {
 
     this.handleEvent("terminal:takeover", (payload) => {
       if (payload.block_id === this.blockId) {
-        this.restart(true);
+        this.restart({ takeover: true });
       }
     });
 
@@ -282,11 +311,11 @@ export const TerminalHook = {
     if (this.phase === "disposed") return;
 
     const prefs = readPrefs();
-    const term = new Terminal({
+    const term = new RexWebTerminal({
       ghostty,
       cursorBlink: prefs.cursorBlink,
       cursorStyle: prefs.cursorStyle,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+      fontFamily: prefs.fontFamily,
       fontSize: prefs.fontSize,
       scrollback: Number(this.el.dataset.scrollbackLines ?? 5000),
       theme: prefs.themeObj,
@@ -297,6 +326,7 @@ export const TerminalHook = {
     term.loadAddon(fitAddon);
     this.suppressTerminalQueryReplies(term);
     term.open(this.el);
+    this.el.style.backgroundColor = prefs.themeObj.background;
 
     this.term = term;
     this.fitAddon = fitAddon;
@@ -568,14 +598,14 @@ export const TerminalHook = {
     };
   },
 
-  restart(takeover = false) {
+  restart({ takeover = false, focusOnConnect = true } = {}) {
     this.cancelRetry();
     this.closeAttempt();
     this.retryCount = 0;
-    this.requestGrant(takeover);
+    this.requestGrant(takeover, focusOnConnect);
   },
 
-  requestGrant(takeover) {
+  requestGrant(takeover, focusOnConnect = true) {
     if (!this.liveViewOnline || this.phase === "disposed") return;
     this.phase = "connecting";
     const attempt = {
@@ -592,7 +622,7 @@ export const TerminalHook = {
       inputBytes: 0,
       inputInFlight: null,
       lastSentSize: null,
-      theme: null,
+      focusOnConnect,
     };
     this.attempt = attempt;
     this.setStatus("Requesting grant…");
@@ -741,8 +771,11 @@ export const TerminalHook = {
       }
 
       case "resize":
-      case "theme":
         if (["hydrating", "live"].includes(this.phase)) this.enqueue(attempt, msg);
+        break;
+
+      case "theme":
+        // The browser's palette is a local presentation preference.
         break;
 
       case "permission":
@@ -778,6 +811,7 @@ export const TerminalHook = {
             this.setInputNotice(`Input rejected: ${msg.error}`);
           }
         }
+        this.refreshTheme();
         break;
 
       case "pong":
@@ -820,8 +854,11 @@ export const TerminalHook = {
       // Fence previous render frame before resetting terminal state.
       requestAnimationFrame(() => {
         if (this.attempt !== attempt || !this.term) return;
+        const prefs = readPrefs();
+        this.term.options.theme = prefs.themeObj;
+        this.el.style.backgroundColor = prefs.themeObj.background;
         this.term.reset();
-        this.applyPrefs();
+        this.applyPrefs(prefs);
         this.applyResize(decoded);
         // Clear any recycled WASM buffer cells before writing the fresh snapshot
         this.writeTerminal("\x1b[2J\x1b[3J\x1b[H");
@@ -837,7 +874,8 @@ export const TerminalHook = {
           this.clearInputAvailabilityNotice();
           this.scheduleResize();
           this.startHeartbeat(attempt);
-          if (this.el.dataset.focused === "true") this.term.focus();
+          if (attempt.focusOnConnect && this.el.dataset.focused === "true") this.term.focus();
+          this.refreshTheme();
         });
       });
     } catch (error) {
@@ -862,10 +900,7 @@ export const TerminalHook = {
     while (attempt.queue.length > 0) {
       const event = attempt.queue.shift();
       if (event.type === "resize") this.applyResize(event);
-      else if (event.type === "theme") {
-        attempt.theme = event;
-        this.applyPrefs();
-      } else if (event.type === "child_exited") {
+      else if (event.type === "child_exited") {
         attempt.exited = true;
         attempt.writable = false;
         this.clearInputAvailabilityNotice();
@@ -991,20 +1026,23 @@ export const TerminalHook = {
     }
   },
 
-  applyPrefs() {
+  applyPrefs(prefs = readPrefs()) {
     if (!this.term) return;
-    const prefs = readPrefs();
     this.term.options.fontSize = prefs.fontSize;
     this.term.options.fontFamily = prefs.fontFamily;
     this.term.options.cursorStyle = prefs.cursorStyle;
     this.term.options.cursorBlink = prefs.cursorBlink;
-    const { foreground, background, cursor } = this.attempt?.theme || {};
-    const theme = { ...prefs.themeObj };
-    for (const [key, color] of Object.entries({ foreground, background, cursor })) {
-      if (typeof color === "string" && HEX_COLOR.test(color)) theme[key] = color;
-    }
-    this.term.options.theme = theme;
+    this.preferredTheme = prefs.themeObj;
+    this.refreshTheme();
     this.scheduleResize();
+  },
+
+  refreshTheme() {
+    const attempt = this.attempt;
+    if (this.phase !== "live" || !attempt || attempt.exited || attempt.inputInFlight || attempt.inputQueue.length) return;
+    if (THEME_COLORS.some((key) => this.term.options.theme[key] !== this.preferredTheme[key])) {
+      this.restart({ focusOnConnect: false });
+    }
   },
 
   applyResize({ cols, rows, owner, cell_width_px, cell_height_px }) {

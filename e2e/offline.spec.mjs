@@ -478,31 +478,68 @@ test("Escape dismisses workspace UI while terminal keys still reach Rex", async 
   await expect(page.getByTestId("open-forwards-btn")).toBeFocused();
 });
 
-test("interactive UI panels: appearance & Ghostty theme import, hosts/activity drawer, forwards/downloads, and mobile toolbar", async ({ page }) => {
+test("repaints the attached terminal for the toolbar toggle, curated themes and Ghostty import", async ({ page }) => {
+  const wire = observeWire(page, "THEME_INPUT");
+  await login(page);
+  await connected(page);
+  const background = () => host(page).locator("canvas").evaluate((canvas) =>
+    Array.from(canvas.getContext("2d").getImageData(0, 0, 1, 1).data)
+  );
+  const toggle = page.getByTitle("Toggle terminal dark/light theme");
+
+  await expect.poll(background).toEqual([9, 9, 11, 255]);
+  await toggle.click();
+  await expect(toggle).toHaveText("Light");
+  await expect.poll(background).toEqual([250, 250, 250, 255]);
+
+  await page.getByTestId("open-appearance-btn").click();
+  const select = page.getByTestId("pref-theme-select");
+  await expect(select).toHaveValue("light");
+  await select.focus();
+  await select.selectOption("nordic");
+  await expect.poll(background).toEqual([15, 23, 42, 255]);
+  await expect(toggle).toHaveText("Nordic Slate");
+  await expect(select).toBeFocused();
+  await page.getByTestId("ghostty-theme-textarea").fill("background = #1e1e2e\nforeground = #000000\ncursor-color = #f5e0dc");
+  await page.getByTestId("ghostty-theme-submit").click();
+  await expect(page.getByTestId("ghostty-import-notice")).toBeVisible();
+  await expect.poll(background).toEqual([30, 30, 46, 255]);
+  await expect(toggle).toHaveText("Custom");
+  await page.getByTestId("close-appearance-btn").click();
+  await expect(page.getByTestId("open-appearance-btn")).toBeFocused();
+  await connected(page);
+  await expect.poll(() => wire.writable).toBe(true);
+
+  await host(page).focus();
+  await expect(host(page)).toBeFocused();
+  await page.keyboard.type("THEME_INPUT");
+  await expect.poll(() => screen(page)).toMatchObject({
+    alternate: true, text: expect.stringContaining("THEME_INPUT"),
+  });
+  await expect.poll(() => page.evaluate(() => window.__rexwebTerminal.getForeground(2, 4))).toBe(2);
+  await expect.poll(() => page.evaluate(() => window.__rexwebTerminal.getForeground(5, 7))).toBe(0);
+
+  await page.reload();
+  await connected(page);
+  await expect.poll(background).toEqual([30, 30, 46, 255]);
+  await page.getByTestId("open-appearance-btn").click();
+  await page.getByTestId("pref-reset-btn").click();
+  await expect.poll(background).toEqual([9, 9, 11, 255]);
+  await expect(toggle).toHaveText("Dark");
+});
+
+test("interactive UI panels: hosts/activity drawer, forwards/downloads, and mobile toolbar", async ({ page }) => {
   await login(page);
   await connected(page);
 
-  // 1. Appearance modal & Ghostty theme import
-  await page.getByTestId("open-appearance-btn").click();
-  await expect(page.getByTestId("appearance-modal")).toBeVisible();
-  await page.getByTestId("pref-theme-select").selectOption("nordic");
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("rexweb:theme"))).toBe("nordic");
-  await page.getByTestId("ghostty-theme-textarea").fill("background = #1e1e2e\nforeground = #cdd6f4\ncursor-color = #f5e0dc");
-  await page.getByTestId("ghostty-theme-submit").click();
-  await expect(page.getByTestId("ghostty-import-notice")).toBeVisible();
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("rexweb:theme"))).toBe("custom");
-  await page.getByTestId("pref-reset-btn").click();
-  await page.getByTestId("close-appearance-btn").click();
-  await expect(page.getByTestId("appearance-modal")).toHaveCount(0);
-
-  // 2. Hosts & Activity drawer
+  // Hosts & Activity drawer
   await page.getByTestId("open-activity-btn").click();
   await expect(page.getByTestId("activity-drawer")).toBeVisible();
   await expect(page.getByTestId("host-item-local")).toBeVisible();
   await page.getByTestId("close-activity-btn").click();
   await expect(page.getByTestId("activity-drawer")).toHaveCount(0);
 
-  // 3. Loopback Forwards & Download path validation modal
+  // Loopback Forwards & Download path validation modal
   await page.getByTestId("open-forwards-btn").click();
   await expect(page.getByTestId("forwards-modal")).toBeVisible();
   await page.getByTestId("forward-target-port").fill("3000");

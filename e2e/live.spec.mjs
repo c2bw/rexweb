@@ -59,17 +59,28 @@ test("updates agent badges when Rex reports Done, Working, and Idle in an open s
 
 test("renders shell ANSI/Unicode, resizes the PTY and retains its process across browser closure", async ({ page, context }) => {
   await start(page, "shell");
+  const marker = `M6_SHELL_${test.info().project.name}:`;
+  const outputLine = async () => (await screen(page)).text.split("\n").find((line) => line.startsWith(marker));
   await page.keyboard.type("export M6_PROCESS=$$");
   await page.keyboard.press("Enter");
-  await command(page, "printf '\\033[32mM6_SHELL:%s 日本語\\033[0m\\n' \"$M6_PROCESS\"");
-  await rendered(page, "日本語");
-  await expect.poll(async () => (await screen(page)).text).toMatch(/M6_SHELL:\d+ 日本語/);
-  const original = (await screen(page)).text.match(/M6_SHELL:(\d+) 日本語/)[1];
-  await expect.poll(() => page.evaluate(() => {
+  await command(page, `printf '\\033[32m${marker}%s 日本語\\033[0m\\n' "$M6_PROCESS"`);
+  await expect.poll(outputLine).toMatch(/:\d+ 日本語/);
+  const original = (await outputLine()).match(/:(\d+) 日本語/)[1];
+  await expect.poll(() => page.evaluate((marker) => {
     const term = window.__rexwebTerminal;
-    const row = term.getViewportText().split("\n").findIndex((line) => /^M6_SHELL:\d+ 日本語/.test(line));
+    const row = term.getViewportText().split("\n").findIndex((line) => line.startsWith(marker));
     return row >= 0 ? term.getForeground(row, 0) : null;
-  })).toBe(2); // ANSI green
+  }, marker)).toBe(2); // ANSI green
+
+  await page.getByTitle("Toggle terminal dark/light theme").click();
+  await expect.poll(() => host(page).locator("canvas").evaluate((canvas) =>
+    Array.from(canvas.getContext("2d").getImageData(0, 0, 1, 1).data)
+  )).toEqual([250, 250, 250, 255]);
+  await connected(page);
+  await rendered(page, `${marker}${original} 日本語`);
+  await command(page, "printf 'M6_THEME_PID:%s\\n' \"$$\"");
+  await rendered(page, `M6_THEME_PID:${original}`);
+
   const initialSize = (await screen(page)).size;
   await page.setViewportSize({ width: 1030, height: 670 });
   await expect.poll(async () => (await screen(page)).size).not.toEqual(initialSize);

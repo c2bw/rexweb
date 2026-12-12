@@ -15,7 +15,7 @@ export const GHOSTTY_WEB_WASM_SHA256 =
 export const GHOSTTY_WEB_WASM_INTEGRITY =
   "sha256-1vAybxh0rSzp8onjpKDF81B9TLONh0fksofe9HCgxgo=";
 
-let ghosttyPromise = null;
+let modulePromise = null;
 
 async function sha256HexIfAvailable(buffer) {
   const subtle = globalThis.crypto?.subtle;
@@ -24,9 +24,9 @@ async function sha256HexIfAvailable(buffer) {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export function loadGhosttyWeb(wasmUrl = GHOSTTY_WEB_WASM_URL) {
-  if (!ghosttyPromise) {
-    ghosttyPromise = (async () => {
+export async function loadGhosttyWeb(wasmUrl = GHOSTTY_WEB_WASM_URL) {
+  if (!modulePromise) {
+    modulePromise = (async () => {
       const response = await fetch(wasmUrl, {
         credentials: "same-origin",
         integrity: GHOSTTY_WEB_WASM_INTEGRITY,
@@ -45,18 +45,16 @@ export function loadGhosttyWeb(wasmUrl = GHOSTTY_WEB_WASM_URL) {
         );
       }
 
-      const mod = await WebAssembly.compile(bytes);
-      const instance = await WebAssembly.instantiate(mod, {
-        env: {
-          log: () => {},
-        },
-      });
-      return new Ghostty(instance);
+      return WebAssembly.compile(bytes);
     })().catch((err) => {
-      ghosttyPromise = null;
+      modulePromise = null;
       throw err;
     });
   }
 
-  return ghosttyPromise;
+  // Cache the verified code and give each pane its own WASM memory.
+  const instance = await WebAssembly.instantiate(await modulePromise, {
+    env: { log: () => {} },
+  });
+  return new Ghostty(instance);
 }
