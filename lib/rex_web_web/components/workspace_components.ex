@@ -388,21 +388,16 @@ defmodule RexWebWeb.WorkspaceComponents do
       :if={@state}
       data-testid={@test_id}
       data-agent-state={@state}
+      data-state={to_string(@state)}
       title={"Agent: #{String.capitalize(to_string(@state))}"}
-      class={[
-        "inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.25 text-[10px] font-medium",
-        agent_status_class(@state)
-      ]}
+      class="rex-activity-badge inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.25 text-[10px] font-medium"
     >
-      <span class="size-1.5 rounded-full bg-current" aria-hidden="true" />
+      <span
+        class={["size-1.5 rounded-full bg-current", if(@state == :working, do: "animate-pulse")]}
+        aria-hidden="true"
+      />
       {String.capitalize(to_string(@state))}
     </span>
     """
   end
-
-  defp agent_status_class(:working), do: "border-sky-700/60 bg-sky-900/60 text-sky-200"
-  defp agent_status_class(:done), do: "border-emerald-700/60 bg-emerald-900/60 text-emerald-200"
-  defp agent_status_class(:blocked), do: "border-amber-700/60 bg-amber-900/60 text-amber-200"
-  defp agent_status_class(:error), do: "border-red-700/60 bg-red-900/60 text-red-200"
-  defp agent_status_class(:idle), do: "border-zinc-700 bg-zinc-800 text-zinc-300"
 end

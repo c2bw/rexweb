@@ -478,4 +478,86 @@ button, a, select, input, [role="button"] {
   .rex-status-connecting {
     background: #f59e0b;
   }
+
+  .rex-activity-badge {
+    border: 1px solid var(--rex-border-strong);
+    background: var(--rex-elevated);
+    color: var(--rex-text-secondary);
+  }
+
+  .rex-activity-badge[data-state="working"] {
+    border-color: rgb(56 189 248 / 42%);
+    background: rgb(14 165 233 / 15%);
+    color: #7dd3fc;
+  }
+
+  .rex-activity-badge[data-state="done"] {
+    border-color: rgb(52 211 153 / 42%);
+    background: rgb(16 185 129 / 15%);
+    color: #6ee7b7;
+  }
+
+  .rex-activity-badge[data-state="blocked"] {
+    border-color: rgb(251 191 36 / 45%);
+    background: rgb(245 158 11 / 16%);
+    color: #fcd34d;
+  }
+
+  .rex-activity-badge[data-state="error"] {
+    border-color: rgb(251 113 133 / 48%);
+    background: rgb(244 63 94 / 16%);
+    color: #fda4af;
+  }
+
+  :root[data-rex-theme="light"] .rex-activity-badge[data-state="working"] {
+    border-color: rgb(2 132 199 / 32%);
+    background: rgb(14 165 233 / 12%);
+    color: #0369a1;
+  }
+
+  :root[data-rex-theme="light"] .rex-activity-badge[data-state="done"] {
+    border-color: rgb(5 150 105 / 32%);
+    background: rgb(16 185 129 / 12%);
+    color: #047857;
+  }
+
+  :root[data-rex-theme="light"] .rex-activity-badge[data-state="blocked"] {
+    border-color: rgb(217 119 6 / 35%);
+    background: rgb(245 158 11 / 14%);
+    color: #b45309;
+  }
+
+  :root[data-rex-theme="light"] .rex-activity-badge[data-state="error"] {
+    border-color: rgb(225 29 72 / 35%);
+    background: rgb(244 63 94 / 12%);
+    color: #be123c;
+  }
+
+  .rex-activity-card {
+    border: 1px solid var(--rex-border);
+    border-left-width: 3px;
+    border-left-color: var(--rex-border-strong);
+    background: var(--rex-bg);
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+
+  .rex-activity-card:hover {
+    background: var(--rex-raised);
+  }
+
+  .rex-activity-card[data-state="working"] {
+    border-left-color: #38bdf8;
+  }
+
+  .rex-activity-card[data-state="done"] {
+    border-left-color: #34d399;
+  }
+
+  .rex-activity-card[data-state="blocked"] {
+    border-left-color: #fbbf24;
+  }
+
+  .rex-activity-card[data-state="error"] {
+    border-left-color: #fb7185;
+  }
 }

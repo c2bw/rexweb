@@ -654,66 +654,117 @@ defmodule RexWebWeb.WorkspacePanels do
         </div>
 
         <div class="p-4 flex-1 flex flex-col min-h-0 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-xs font-semibold uppercase tracking-wider rex-text-muted">
               Program Activity
+            </h3>
+            <span class="text-[10px] font-mono rex-text-muted">
+              {@activity_counts.working + @activity_counts.attention + @activity_counts.finished} tracked
             </span>
-            <div class="flex items-center gap-1.5 text-[10px]">
-              <span class="rounded bg-sky-900/60 px-1.5 py-0.5 text-sky-200">
-                Working: {@activity_counts.working}
-              </span>
-              <span class="rounded bg-amber-900/60 px-1.5 py-0.5 text-amber-200">
-                Attention: {@activity_counts.attention}
-              </span>
-              <span class="rounded bg-emerald-900/60 px-1.5 py-0.5 text-emerald-200">
-                Done: {@activity_counts.finished}
-              </span>
-            </div>
           </div>
 
-          <div class="flex items-center gap-1">
+          <div
+            class="flex flex-wrap items-center gap-1.5"
+            role="tablist"
+            aria-label="Filter activity by status"
+          >
             <button
               :for={
-                {val, label} <- [
-                  {"all", "All"},
-                  {"working", "Working"},
-                  {"attention", "Attention"},
-                  {"finished", "Done"}
+                {val, label, dot_class, count} <- [
+                  {"all", "All", nil, length(@activity_entries)},
+                  {"working", "Working", "bg-sky-400", @activity_counts.working},
+                  {"attention", "Attention", "bg-amber-400", @activity_counts.attention},
+                  {"finished", "Done", "bg-emerald-400", @activity_counts.finished}
                 ]
               }
               type="button"
+              role="tab"
+              aria-selected={to_string(@activity_filter == val)}
               phx-click="filter_activity"
               phx-value-group={val}
+              data-testid={"activity-filter-#{val}"}
               class={[
-                "rounded px-2 py-0.5 text-[11px] border",
+                "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium cursor-pointer transition-colors",
                 if(@activity_filter == val,
-                  do: "border-emerald-500 bg-emerald-600/20 text-emerald-200",
-                  else: "border-zinc-700 bg-zinc-800 text-zinc-400 hover:text-zinc-200"
+                  do: "rex-tab-selected",
+                  else: "rex-control"
                 )
               ]}
             >
-              {label}
+              <span :if={dot_class} class={["size-1.5 rounded-full", dot_class]} aria-hidden="true" />
+              <span>{label}</span>
+              <span
+                :if={val != "all"}
+                class="rounded px-1 text-[10px] font-mono opacity-80"
+              >
+                {count}
+              </span>
             </button>
           </div>
 
-          <div class="flex-1 overflow-y-auto space-y-1.5">
-            <div :if={@activity_entries == []} class="py-6 text-center text-zinc-500">
-              No reported program status records yet.
+          <div class="flex-1 overflow-y-auto space-y-2 pr-0.5">
+            <div
+              :if={@activity_entries == []}
+              class="rex-card rounded-lg px-4 py-8 text-center text-xs rex-text-muted"
+            >
+              No reported program status records{if @activity_filter != "all",
+                do: " in this filter",
+                else: " yet"}.
             </div>
             <div
               :for={entry <- @activity_entries}
-              class="rounded border border-zinc-800 bg-zinc-950/70 p-2.5 flex items-center justify-between gap-2"
+              data-testid={"activity-entry-#{entry.block_id}"}
+              data-state={activity_state_key(entry.state)}
+              class={[
+                "rex-activity-card rounded-lg px-3 py-2.5 flex items-center justify-between gap-2.5",
+                if(entry.stale? || entry.muted?, do: "opacity-75")
+              ]}
             >
-              <div class="min-w-0">
-                <div class="flex items-center gap-1.5">
-                  <span class="rounded bg-zinc-800 px-1 py-0.5 text-[10px] text-zinc-300 font-mono">
+              <div class="min-w-0 space-y-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span
+                    data-state={activity_state_key(entry.state)}
+                    data-testid={"activity-state-#{entry.block_id}"}
+                    class="rex-activity-badge inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium capitalize"
+                  >
+                    <span
+                      class={[
+                        "size-1.5 rounded-full bg-current",
+                        if(activity_state_key(entry.state) == "working" && not entry.stale?,
+                          do: "animate-pulse"
+                        )
+                      ]}
+                      aria-hidden="true"
+                    />
+                    {entry.state}
+                  </span>
+                  <span class="rex-kbd rounded px-1.5 py-0.5 text-[10px] font-mono">
                     {entry.host_id}
                   </span>
-                  <span class="font-medium text-zinc-200">{entry.state}</span>
-                  <span :if={entry.stale?} class="text-[10px] text-amber-400">(stale)</span>
-                  <span :if={entry.muted?} class="text-[10px] text-zinc-500">(muted)</span>
+                  <span
+                    :if={is_binary(entry[:program_key]) && entry[:program_key] != ""}
+                    class="text-[10px] font-mono rex-text-muted truncate max-w-[120px]"
+                    title={entry[:program_key]}
+                  >
+                    {entry[:program_key]}
+                  </span>
+                  <span
+                    :if={entry.stale?}
+                    class="rounded border border-amber-600/50 bg-amber-500/15 px-1.5 py-0.25 text-[9px] font-medium text-amber-400"
+                  >
+                    Stale
+                  </span>
+                  <span
+                    :if={entry.muted?}
+                    class="rounded border rex-border px-1.5 py-0.25 text-[9px] rex-text-muted"
+                  >
+                    Muted
+                  </span>
                 </div>
-                <div class="text-[11px] text-zinc-400 truncate">
+                <div
+                  class="text-xs rex-text-secondary truncate"
+                  title={entry.summary || entry.block_id}
+                >
                   {entry.summary || entry.block_id}
                 </div>
               </div>
@@ -723,7 +774,7 @@ defmodule RexWebWeb.WorkspacePanels do
                 phx-value-host_id={entry.host_id}
                 phx-value-session_id={entry.session_id}
                 phx-value-block_id={entry.block_id}
-                class="shrink-0 rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-700"
+                class="rex-control shrink-0 rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer"
               >
                 Focus
               </button>
@@ -1085,4 +1136,20 @@ defmodule RexWebWeb.WorkspacePanels do
     </div>
     """
   end
+
+  defp activity_state_key(state) when is_atom(state),
+    do: state |> Atom.to_string() |> activity_state_key()
+
+  defp activity_state_key(state) when is_binary(state) do
+    case String.downcase(String.trim(state)) do
+      s when s in ["working", "running", "busy"] -> "working"
+      s when s in ["done", "finished", "completed"] -> "done"
+      s when s in ["blocked", "waiting", "needs_input"] -> "blocked"
+      s when s in ["error", "failed"] -> "error"
+      s when s in ["idle"] -> "idle"
+      _ -> "other"
+    end
+  end
+
+  defp activity_state_key(_), do: "other"
 end
