@@ -89,7 +89,7 @@ docker compose run --rm --entrypoint /bin/sh rexweb -ec '
 
 ## Remote SSH key
 
-Create a dedicated client key for RexWeb and authorize its public key for the remote Linux account that owns and runs Rex. Use an account that permits OpenSSH Unix socket forwarding. For unattended connections, the mounted key must be usable in OpenSSH batch mode.
+RexWeb runs OpenSSH in non-interactive batch mode (`BatchMode=yes`), so **SSH password login is not supported**. Create a dedicated passphrase-less client key for RexWeb (e.g. `ssh-keygen -t ed25519 -N "" -f rex_ssh_key`) and authorize its public key for the remote Linux account that owns and runs Rex. Use an account that permits OpenSSH Unix socket forwarding (`AllowStreamLocalForwarding`).
 
 Mount the private key separately with mode `0400` and make it owned by the RexWeb container user. For the remote example, use `10001:10001` as shown below. For the local example, substitute the configured `REXWEB_UID:REXWEB_GID`. Make a private copy on the Docker host and add this Compose override next to `compose.yml`:
 
@@ -111,7 +111,18 @@ services:
           create_host_path: false
 ```
 
-Run `docker compose up -d` again, then enter `/run/keys/rex_ssh_key` as the profile's Identity File. Set the SSH address as reachable from inside Docker. Enter the absolute remote Rex socket path if SSH's noninteractive PATH cannot find Rex. Verify the SSH fingerprint and Rex host identity through a trusted channel before approving either.
+Run `docker compose up -d` again, then enter the **in-container path** (`/run/keys/rex_ssh_key`) in **Mounted Key Path** (never paste private key contents). For security, RexWeb never sends server-side paths back to the browser — when you reopen **Edit**, **Mounted Key Path** and **Remote Socket** appear blank and keep their saved values if left blank. Set the SSH address as reachable from inside Docker. Enter the absolute remote Rex socket path if SSH's non-interactive `PATH` cannot find `rex`. Verify the SSH fingerprint and Rex host identity through a trusted channel before approving either.
+
+### Troubleshooting SSH tunnels in Docker
+
+- **Local socket bind failure (`/run/rexweb`):** Ensure the `/run/rexweb` `tmpfs` mount in `compose.yml` uses the exact container UID/GID (`uid=10001,gid=10001` for `docker-compose.remote.yml`, or `uid=${REXWEB_UID},gid=${REXWEB_GID}` for `docker-compose.local.yml`), then run `docker compose up -d --force-recreate`.
+- **Key path / auth debugging:** Test the exact non-interactive command RexWeb runs from inside the container (RexWeb stores approved host keys in `/var/lib/rexweb/known_hosts`):
+  ```sh
+  docker compose exec rexweb ssh -v \
+    -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile=/var/lib/rexweb/known_hosts -o GlobalKnownHostsFile=/dev/null \
+    -i /run/keys/rex_ssh_key -p 22 <user>@<host> rex server status --json
+  ```
 
 ## Local Rex socket
 

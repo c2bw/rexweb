@@ -151,4 +151,36 @@ defmodule RexWeb.SSHTrustAndTunnelTest do
     assert_receive {:result, {:error, :ssh_command_cancelled}}, 2_000
     assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
   end
+
+  test "Tunnel.classify_ssh_exit distinguishes local socket bind, key access, and forwarding errors from auth failure" do
+    assert :local_socket_bind_failed ==
+             Tunnel.classify_ssh_exit(
+               255,
+               "unix_listener: cannot bind to path /run/rexweb/bridge-1.sock: Permission denied\nCould not request local forwarding.\n"
+             )
+
+    assert :identity_file_not_accessible ==
+             Tunnel.classify_ssh_exit(
+               255,
+               "Warning: Identity file /run/keys/missing not accessible: No such file or directory.\nuser@host: Permission denied (publickey).\n"
+             )
+
+    assert :identity_file_permissions ==
+             Tunnel.classify_ssh_exit(
+               255,
+               "Permissions 0644 for '/run/keys/key' are too open.\nWARNING: UNPROTECTED PRIVATE KEY FILE!\nuser@host: Permission denied (publickey).\n"
+             )
+
+    assert :port_forwarding_failed ==
+             Tunnel.classify_ssh_exit(
+               255,
+               "channel 0: open failed: administratively prohibited: open failed\nCould not request local forwarding.\n"
+             )
+
+    assert :permission_denied ==
+             Tunnel.classify_ssh_exit(255, "raven@raven.lan: Permission denied (publickey).\n")
+
+    assert :host_key_verification_failed ==
+             Tunnel.classify_ssh_exit(255, "Host key verification failed.\n")
+  end
 end

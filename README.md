@@ -15,6 +15,8 @@ A fast, self-hosted browser client for [Rex](https://www.superlogical.com/rex/do
 
 Press `Alt+Shift+M` to move focus from the terminal to the toolbar. `Tab` and `Shift+Tab` navigate the controls. `Esc` closes the active panel, drawer, or prompt and returns focus. In a normal focused terminal, `Esc` and `Tab` are sent to Rex.
 
+Drag to select and copy terminal text. Right-click with a selection to copy it again, or right-click with no selection to open the browser's Paste menu.
+
 ## Screenshots
 
 [Sign-in](docs/screenshots/login.png) · [SSH host settings](docs/screenshots/hosts.png)
@@ -40,7 +42,7 @@ docker compose up -d
 
 Both examples default to `ghcr.io/c2bw/rexweb:main`, which follows successful builds of `main`. For a fixed build, download the setup and Compose files from the same commit, set `REXWEB_IMAGE` in your Compose `.env` file to `ghcr.io/c2bw/rexweb:sha-<full-commit-sha>`, and export the same value before running `setup.sh`.
 
-Open [RexWeb on loopback](http://127.0.0.1:4000/login) and sign in as `operator` with the password you entered during setup. In **Hosts & Activity**, add an SSH profile. Mount an SSH key first using the instructions below. Test the connection, compare the SSH host key fingerprint with a trusted source, and approve it. Test again, confirm the observed Rex host ID against the intended server, and pin the identity. Click **Connect**, choose **Select** on the host and open an existing session.
+Open [RexWeb on loopback](http://127.0.0.1:4000/login) and sign in as `operator` with the password you entered during setup. In **Hosts & Activity**, add an SSH profile. SSH password authentication is not supported (OpenSSH runs in non-interactive `BatchMode`), so mount a dedicated passphrase-less SSH key first using the instructions below (or enable **Allow SSH Agent** for native installs) and enter the **in-container** key path in **Mounted Key Path**. Test the connection, compare the SSH host key fingerprint with a trusted source, and approve it. Test again, confirm the observed Rex host ID against the intended server, and pin the identity. Click **Connect**, choose **Select** on the host and open an existing session.
 
 The [container deployment guide](docs/container-deployment.md) covers [mounting a dedicated SSH key](docs/container-deployment.md#remote-ssh-key), [using a local Rex socket](docs/container-deployment.md#local-rex-socket), declarative configuration, and private HTTPS.
 

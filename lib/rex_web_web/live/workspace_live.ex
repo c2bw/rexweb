@@ -2705,9 +2705,29 @@ defmodule RexWebWeb.WorkspaceLive do
     do:
       "Rex server identity is not pinned yet. Click Test Connection and pin the observed Rex Host ID."
 
+  defp format_host_error(:local_socket_bind_failed),
+    do:
+      "SSH connected, but could not create the local tunnel socket. Check permissions and UID/GID ownership of /run/rexweb (e.g. uid=10001,gid=10001 in Docker Compose)."
+
+  defp format_host_error(:port_forwarding_failed),
+    do:
+      "SSH connected, but Unix socket forwarding failed. Verify the remote Rex socket path and that OpenSSH AllowStreamLocalForwarding is enabled."
+
+  defp format_host_error(:identity_file_not_accessible),
+    do:
+      "Mounted SSH key file was not found or is not readable by RexWeb. Verify the exact path (in-container path for Docker) and file ownership/permissions (0400/0600)."
+
+  defp format_host_error(:identity_file_permissions),
+    do:
+      "Mounted SSH key file permissions are too open. Restrict the key file to mode 0400 or 0600."
+
+  defp format_host_error(:remote_socket_discovery_failed),
+    do:
+      "SSH connected, but Rex socket discovery failed. Ensure 'rex' is running and on the remote PATH, or set Remote Socket explicitly."
+
   defp format_host_error(:permission_denied),
     do:
-      "SSH authentication failed (permission denied). Check SSH username, mounted key permissions (0600), or agent."
+      "SSH authentication failed (permission denied). Check SSH username, authorized_keys on the remote host, passphrase-less key (BatchMode), or SSH Agent."
 
   defp format_host_error(:ssh_tunnel_not_started),
     do: "SSH tunnel is not connected. Click Connect or Test first."

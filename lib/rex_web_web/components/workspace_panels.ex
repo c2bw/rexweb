@@ -174,6 +174,14 @@ defmodule RexWebWeb.WorkspacePanels do
   attr :server_version, :map, default: nil
 
   def activity_and_hosts_drawer(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :editing_host,
+        assigns.host_form_editing_id &&
+          Enum.find(assigns.hosts, &(&1.id == assigns.host_form_editing_id))
+      )
+
     ~H"""
     <div
       :if={@open}
@@ -353,7 +361,12 @@ defmodule RexWebWeb.WorkspacePanels do
                   />
                 </label>
                 <label class="space-y-0.5">
-                  <span class="text-[10px] text-zinc-400">Remote Socket (optional)</span>
+                  <span class="text-[10px] text-zinc-400">
+                    Remote Socket {if @editing_host &&
+                                        Map.get(@editing_host, :has_remote_socket_path),
+                                      do: "(saved — leave blank to keep)",
+                                      else: "(optional)"}
+                  </span>
                   <input
                     type="text"
                     id="host-input-remote-socket"
@@ -367,18 +380,23 @@ defmodule RexWebWeb.WorkspacePanels do
               </div>
               <label class="block space-y-0.5">
                 <span class="text-[10px] text-zinc-400">
-                  Mounted Key Path (never paste private keys)
+                  Mounted Key Path {if @editing_host && Map.get(@editing_host, :has_identity_file),
+                    do: "(saved — leave blank to keep)",
+                    else: "(file path; never paste private keys)"}
                 </span>
                 <input
                   type="text"
                   id="host-input-identity-file"
                   name="host[identity_file]"
                   value={@host_form[:identity_file].value}
-                  placeholder="/run/secrets/id_ed25519"
+                  placeholder="/run/keys/rex_ssh_key"
                   data-testid="host-input-identity-file"
                   class="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100 font-mono text-[11px]"
                 />
               </label>
+              <p class="text-[10px] text-zinc-400">
+                Uses SSH key auth in non-interactive BatchMode (passwords are not supported). In Docker, enter the in-container path.
+              </p>
               <label class="flex items-center gap-2 text-[11px] text-zinc-300">
                 <input
                   type="checkbox"
@@ -393,9 +411,16 @@ defmodule RexWebWeb.WorkspacePanels do
 
             <label :if={@host_form_kind in ["bridge", "ssh"]} class="block space-y-0.5">
               <span class="text-[10px] text-zinc-400">
-                Pinned Rex Host ID {if @host_form_kind == "ssh",
-                  do: "(optional; pin on first test)",
-                  else: "(required)"}
+                Pinned Rex Host ID {cond do
+                  @editing_host && Map.get(@editing_host, :has_expected_host_id) ->
+                    "(saved — leave blank to keep)"
+
+                  @host_form_kind == "ssh" ->
+                    "(optional; pin on first test)"
+
+                  true ->
+                    "(required)"
+                end}
               </span>
               <input
                 type="text"

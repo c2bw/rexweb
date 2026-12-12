@@ -306,7 +306,13 @@ defmodule RexWeb.SSH.Tunnel do
 
     state = %{state | port: nil, os_pid: nil, poll_timer: nil, stderr_tail: ""}
 
-    if reason in [:host_key_verification_failed, :permission_denied] do
+    if reason in [
+         :host_key_verification_failed,
+         :permission_denied,
+         :identity_file_not_accessible,
+         :identity_file_permissions,
+         :local_socket_bind_failed
+       ] do
       {:noreply, fail_terminal(state, reason)}
     else
       {:noreply, schedule_reconnect(state, reason)}
@@ -424,13 +430,35 @@ defmodule RexWeb.SSH.Tunnel do
     end
   end
 
-  defp classify_ssh_exit(_code, output) do
+  @doc false
+  @spec classify_ssh_exit(integer(), String.t()) :: atom()
+  def classify_ssh_exit(_code, output) do
     down = String.downcase(output)
 
     cond do
       String.contains?(down, "host key verification failed") or
           String.contains?(down, "remote host identification has changed") ->
         :host_key_verification_failed
+
+      String.contains?(down, "unix_listener:") or
+          String.contains?(down, "cannot bind to path") ->
+        :local_socket_bind_failed
+
+      String.contains?(down, "unprotected private key file") or
+          String.contains?(down, "are too open") ->
+        :identity_file_permissions
+
+      (String.contains?(down, "identity file") and
+         (String.contains?(down, "not accessible") or
+            String.contains?(down, "no such file or directory") or
+            String.contains?(down, "permission denied"))) or
+          String.contains?(down, "no such identity:") ->
+        :identity_file_not_accessible
+
+      String.contains?(down, "could not request local forwarding") or
+        String.contains?(down, "forwarding failed") or
+          String.contains?(down, "administratively prohibited") ->
+        :port_forwarding_failed
 
       String.contains?(down, "permission denied") ->
         :permission_denied
@@ -440,9 +468,6 @@ defmodule RexWeb.SSH.Tunnel do
 
       String.contains?(down, "could not resolve hostname") ->
         :dns_resolution_failed
-
-      String.contains?(down, "forwarding failed") ->
-        :port_forwarding_failed
 
       true ->
         :ssh_disconnected
