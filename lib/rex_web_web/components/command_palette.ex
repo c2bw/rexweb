@@ -33,6 +33,8 @@ defmodule RexWebWeb.CommandPalette do
       <div
         :if={@pending_confirm}
         id="action-confirm-dialog"
+        tabindex="-1"
+        data-dismiss-event="palette_close"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="action-confirm-title"
@@ -61,6 +63,7 @@ defmodule RexWebWeb.CommandPalette do
             type="button"
             phx-click="cancel_confirm"
             data-testid="confirm-cancel-btn"
+            data-overlay-focus
             class="rounded border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-zinc-200 hover:bg-zinc-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             Cancel
@@ -69,7 +72,6 @@ defmodule RexWebWeb.CommandPalette do
             type="button"
             phx-click="confirm_pending_action"
             data-testid="confirm-accept-btn"
-            autofocus
             class="rounded bg-red-600 px-3 py-1.5 font-medium text-white hover:bg-red-500 focus:outline-none focus:ring-2 focus:ring-red-400"
           >
             Confirm
@@ -80,6 +82,8 @@ defmodule RexWebWeb.CommandPalette do
       <div
         :if={@open && is_nil(@pending_confirm)}
         id="command-palette-dialog"
+        tabindex="-1"
+        data-dismiss-event="palette_close"
         role="dialog"
         aria-modal="true"
         aria-label="Command Palette"
@@ -100,12 +104,14 @@ defmodule RexWebWeb.CommandPalette do
           <form phx-submit="submit_palette_input" class="flex items-center gap-2">
             <input
               id="palette-param-input"
+              data-overlay-focus
               type="text"
               name={@pending_input.action.input_prompt.field}
               placeholder={@pending_input.action.input_prompt.placeholder}
               autofocus
               autocomplete="off"
               data-testid="palette-param-input"
+              data-overlay-focus
               class="flex-1 rounded border border-zinc-600 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
             />
             <button
@@ -124,6 +130,7 @@ defmodule RexWebWeb.CommandPalette do
             <form phx-change="palette_search" phx-submit="palette_submit" class="flex-1">
               <input
                 id="command-palette-input"
+                data-overlay-focus
                 type="text"
                 name="query"
                 value={@query}
@@ -136,6 +143,7 @@ defmodule RexWebWeb.CommandPalette do
                 aria-controls="command-palette-list"
                 aria-activedescendant={@active_descendant}
                 data-testid="command-palette-input"
+                data-overlay-focus
                 class="w-full bg-transparent text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none"
               />
             </form>

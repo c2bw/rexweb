@@ -80,6 +80,10 @@ defmodule RexWeb.Actions.Dispatcher do
 
   # --- Execution ---
 
+  defp execute(%Action{id: "workspace.focus_controls"}, _args, _ctx, _ctrl, _mod) do
+    {:ok, %{action_id: "workspace.focus_controls", ui_effect: :focus_workspace_controls}}
+  end
+
   defp execute(%Action{id: "workspace.refresh"}, _args, _ctx, ctrl, mod) do
     if ctrl, do: mod.refresh(ctrl)
     {:ok, %{action_id: "workspace.refresh"}}

@@ -13,6 +13,8 @@ A fast, self-hosted browser client for [Rex](https://www.superlogical.com/rex/do
 - **Port forwards, downloads & activity:** One-click IPv4 loopback port forwards (`127.0.0.1` only) with auto-detected listening ports, staged Linux single-file downloads, and a non-blocking global Activity Center.
 - **Mobile-friendly & safe by default:** Keyboard-aware responsive layout, touch-swipe canvas scrolling, 40px modifier/Copy toolbar, PBKDF2-SHA256 operator login, strict Host/Origin/CSP checks, server-enforced destructive confirmations, and borrowed-session ownership (closing RexWeb never kills your Rex sessions).
 
+Press `Alt+Shift+M` to move focus from the terminal to the toolbar. `Tab` and `Shift+Tab` navigate the controls. `Esc` closes the active panel, drawer, or prompt and returns focus. In a normal focused terminal, `Esc` and `Tab` are sent to Rex.
+
 ## Screenshots
 
 [Sign-in](docs/screenshots/login.png) · [SSH host settings](docs/screenshots/hosts.png)

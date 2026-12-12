@@ -189,7 +189,7 @@ export const TerminalHook = {
     });
 
     this.onCopyKeyDown = (e) => {
-      if (!this.copyMode || !this.term) return;
+      if (!this.copyMode || !this.term || e.defaultPrevented || !this.el.contains(e.target)) return;
       if (e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       e.stopPropagation();

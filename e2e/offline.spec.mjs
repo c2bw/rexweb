@@ -375,7 +375,7 @@ test("command palette drives workspace, splits, tabs, search, zoom, and destruct
   // Open search via palette
   await runPalette("Find in Terminal");
   await expect(page.getByPlaceholder("Find in terminal…")).toBeVisible();
-  await runPalette("Find in Terminal");
+  await page.getByPlaceholder("Find in terminal…").press("Escape");
   await expect(page.getByPlaceholder("Find in terminal…")).toHaveCount(0);
 
   // Destructive action requires confirmation dialog even from palette
@@ -394,11 +394,88 @@ test("command palette drives workspace, splits, tabs, search, zoom, and destruct
     page.evaluate(() => Boolean(document.activeElement?.closest(".rex-terminal-host")))
   ).toBe(true);
 
+  await page.keyboard.press("Control+Shift+P");
+  const search = page.getByTestId("command-palette-input");
+  await expect(search).toBeFocused();
+  await search.fill("Rename Current Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("palette-param-input")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(search).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("command-palette")).toHaveCount(0);
+
   // Clean up created tab via palette confirm flow
   await runPalette("Close Current Tab");
   await expect(page.getByTestId("action-confirm-dialog")).toBeVisible();
   await page.getByTestId("confirm-accept-btn").click();
   await expect(tabs(page)).toHaveCount(initialTabs);
+});
+
+test("Escape dismisses workspace UI while terminal keys still reach Rex", async ({ page }) => {
+  const inputFrames = [];
+  await page.routeWebSocket("**/ws/terminal", (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((data) => {
+      if (typeof data === "string") {
+        const message = JSON.parse(data);
+        if (message.type === "input") inputFrames.push(message.data);
+      }
+      server.send(data);
+    });
+  });
+
+  await login(page);
+  await connected(page);
+  await expect(host(page)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Tab");
+  await expect.poll(() => inputFrames.join("")).toContain("\x1b\t");
+
+  await page.keyboard.press("Alt+Shift+M");
+  await expect(page.getByTestId("open-palette-btn")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  const activity = page.getByTestId("open-activity-btn");
+  await expect(activity).toBeFocused();
+  const terminalInput = inputFrames.join("");
+
+  await page.keyboard.press("Enter");
+  const drawer = page.getByTestId("activity-drawer");
+  const close = page.getByTestId("close-activity-btn");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(drawer.getByRole("button", { name: "Done" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+  await expect(activity).toBeFocused();
+  expect(inputFrames.join("")).toBe(terminalInput);
+
+  for (const [launcherId, dialogId, closeId] of [
+    ["open-appearance-btn", "appearance-modal", "close-appearance-btn"],
+    ["open-forwards-btn", "forwards-modal", "close-forwards-btn"],
+  ]) {
+    const launcher = page.getByTestId(launcherId);
+    await launcher.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId(closeId)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId(dialogId)).toHaveCount(0);
+    await expect(launcher).toBeFocused();
+  }
+
+  await page.keyboard.press("Control+Shift+P");
+  const palette = page.getByTestId("command-palette-input");
+  await expect(palette).toBeFocused();
+  await palette.fill("Keyboard Shortcuts");
+  await page.keyboard.press("Enter");
+  const shortcuts = page.getByTestId("keymap-dialog");
+  await expect(shortcuts.getByRole("button", { name: "Close", exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(shortcuts).toHaveCount(0);
+  await expect(page.getByTestId("open-forwards-btn")).toBeFocused();
 });
 
 test("interactive UI panels: appearance & Ghostty theme import, hosts/activity drawer, forwards/downloads, and mobile toolbar", async ({ page }) => {
@@ -479,8 +556,9 @@ test("interactive UI panels: appearance & Ghostty theme import, hosts/activity d
   await renameTab.click();
   const renameForm = page.locator('[phx-submit="submit_rename_window"]');
   await expect(renameForm).toBeVisible();
-  await renameForm.locator('[phx-click="cancel_rename"]').click();
+  await renameForm.getByRole("textbox").press("Escape");
   await expect(renameForm).toHaveCount(0);
+  await expect(tabs(page).first()).toBeFocused();
 
   // Terminal occupies full width on mobile
   const termBox = await host(page).boundingBox();

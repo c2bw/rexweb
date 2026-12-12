@@ -346,6 +346,15 @@ defmodule RexWeb.Actions.Registry do
 
       # --- Workspace actions ---
       %Action{
+        id: "workspace.focus_controls",
+        group: :workspace,
+        title: "Focus Workspace Controls",
+        description: "Move keyboard focus from the terminal to the toolbar",
+        shortcut: "Alt+Shift+M",
+        availability: fn _ctx -> :available end,
+        validate_args: &no_args/2
+      },
+      %Action{
         id: "workspace.refresh",
         group: :workspace,
         title: "Refresh Workspace",

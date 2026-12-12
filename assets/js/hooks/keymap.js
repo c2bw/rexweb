@@ -3,7 +3,7 @@
  *
  * Single-route contract:
  * - Workspace shortcuts and prefix sequences are intercepted here in capture
- *   phase ONLY when matched; unmatched keys flow directly to xterm.js without
+ *   phase only when matched; unmatched keys flow directly to the terminal without
  *   ever duplicating input or firing during IME composition or password entry.
  */
 
@@ -43,6 +43,7 @@ export const REPEATABLE_ACTIONS = new Set([
 export const DEFAULT_BINDINGS = [
   { combo: "Ctrl+Shift+P", actionId: "palette.toggle", context: "global", prefix: null },
   { combo: "Meta+Shift+P", actionId: "palette.toggle", context: "global", prefix: null },
+  { combo: "Alt+Shift+M", actionId: "workspace.focus_controls", context: "workspace", prefix: null },
   { combo: "Alt+Shift+N", actionId: "session.create", context: "workspace", prefix: null },
   { combo: "Alt+Shift+T", actionId: "window.create", context: "workspace", prefix: null },
   { combo: "Alt+]", actionId: "window.next", context: "workspace", prefix: null },
@@ -243,6 +244,9 @@ export const KeymapHook = {
       mergeBindingsWithOverrides(DEFAULT_BINDINGS, readStoredOverrides())
     );
     this.prefixTimer = null;
+    this.overlay = null;
+    this.returnFocus = null;
+    this.dismissedEscape = false;
 
     if (typeof this.handleEvent === "function") {
       this.handleEvent("keymap:overrides", ({ overrides }) => {
@@ -255,6 +259,11 @@ export const KeymapHook = {
         }
         this.engine = createKeymapEngine(mergeBindingsWithOverrides(DEFAULT_BINDINGS, next));
       });
+      this.handleEvent("workspace:focus_control", ({ id }) => {
+        const target = document.getElementById(id);
+        const overlay = this.currentOverlay();
+        if (this.el.contains(target) && (!overlay || overlay.contains(target))) this.focusControl(target);
+      });
     }
 
     this.setPrefixIndicator = (active) => {
@@ -263,9 +272,37 @@ export const KeymapHook = {
     };
 
     this.onKeyDown = (e) => {
-      const paletteOpen = Boolean(document.getElementById("command-palette-backdrop"));
-      const copyMode = Boolean(document.querySelector('[data-copy-mode="true"]'));
-      const context = detectContext(e.target, { paletteOpen, copyMode });
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+
+      const overlay = this.currentOverlay();
+      if (normalizeKeyEvent(e) === "Escape") {
+        if (!e.repeat) this.dismissedEscape = false;
+        const scope = e.target.closest?.("[data-escape-scope]");
+        const inlineDismiss = scope && (!overlay || overlay.contains(scope))
+          ? scope.querySelector("[data-escape-dismiss]")
+          : null;
+
+        if (overlay || inlineDismiss || this.dismissedEscape) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          this.dismissedEscape = true;
+          if (!e.repeat) {
+            if (inlineDismiss) inlineDismiss.click();
+            else if (overlay) this.pushEvent(overlay.dataset.dismissEvent, {});
+          }
+          return;
+        }
+      }
+
+      if (overlay) {
+        if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          this.wrapOverlayFocus(e, overlay);
+        }
+        return;
+      }
+
+      const copyMode = Boolean(e.target.closest?.('[data-copy-mode="true"]'));
+      const context = detectContext(e.target, { copyMode });
       const result = this.engine.handleKeyDown(e, context, Date.now());
       if (!result.handled) return;
 
@@ -294,11 +331,80 @@ export const KeymapHook = {
       }
     };
 
+    this.onFocusIn = (e) => {
+      const overlay = this.currentOverlay();
+      if (overlay && !overlay.contains(e.target)) this.focusOverlay(overlay);
+    };
+    this.onKeyUp = (e) => {
+      if (e.key === "Escape" && this.dismissedEscape) {
+        this.dismissedEscape = false;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    };
+    this.onResize = () => this.syncOverlay();
     window.addEventListener("keydown", this.onKeyDown, true);
+    window.addEventListener("keyup", this.onKeyUp, true);
+    this.el.addEventListener("focusin", this.onFocusIn);
+    window.addEventListener("resize", this.onResize);
+    this.syncOverlay();
   },
 
   destroyed() {
     clearTimeout(this.prefixTimer);
     if (this.onKeyDown) window.removeEventListener("keydown", this.onKeyDown, true);
+    window.removeEventListener("keyup", this.onKeyUp, true);
+    this.el.removeEventListener("focusin", this.onFocusIn);
+    window.removeEventListener("resize", this.onResize);
+  },
+
+  currentOverlay() {
+    const overlay = document.getElementById(this.el.dataset.overlay || "");
+    if (!overlay || !overlay.getClientRects().length) return null;
+    if (overlay.hasAttribute("data-mobile-overlay") && getComputedStyle(overlay).position !== "fixed") return null;
+    return overlay;
+  },
+
+  syncOverlay(previousFocus = document.activeElement) {
+    const overlay = this.currentOverlay();
+    if (overlay !== this.overlay) {
+      if (overlay && !this.overlay) {
+        this.returnFocus = previousFocus;
+        this.engine.cancelPrefix();
+        clearTimeout(this.prefixTimer);
+        this.setPrefixIndicator(false);
+      } else if (!overlay) {
+        this.focusControl(this.returnFocus);
+        this.returnFocus = null;
+      }
+      this.overlay = overlay;
+      if (overlay) this.focusOverlay(overlay);
+    } else if (overlay && !overlay.contains(document.activeElement)) {
+      this.focusOverlay(overlay);
+    }
+  },
+
+  focusControl(target) {
+    if (target && this.el.contains(target) && target.getClientRects().length && !target.matches(":disabled")) {
+      target.focus({ preventScroll: true });
+    } else {
+      const terminal = this.el.querySelector('.rex-terminal-host[data-focused="true"]');
+      (terminal || this.el.querySelector("#workspace-palette-button"))?.focus({ preventScroll: true });
+    }
+  },
+
+  focusOverlay(overlay) {
+    (overlay.querySelector("[data-overlay-focus]") || overlay).focus({ preventScroll: true });
+  },
+
+  wrapOverlayFocus(event, overlay) {
+    const controls = Array.from(overlay.querySelectorAll("a[href], button, input, select, textarea, [tabindex]"))
+      .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.getClientRects().length);
+    const active = document.activeElement;
+    if (!controls.length || !controls.includes(active) ||
+        active === (event.shiftKey ? controls[0] : controls.at(-1))) {
+      event.preventDefault();
+      (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
+    }
   },
 };

@@ -403,7 +403,7 @@ defmodule RexWebWeb.WorkspaceLive do
   @impl true
   def handle_event("palette_toggle", _params, socket) do
     if socket.assigns.palette_open or not is_nil(socket.assigns.pending_confirm) do
-      {:noreply, close_palette_and_focus(socket)}
+      {:noreply, close_palette(socket)}
     else
       {:noreply, open_palette(socket)}
     end
@@ -416,16 +416,12 @@ defmodule RexWebWeb.WorkspaceLive do
 
   @impl true
   def handle_event("palette_close", _params, socket) do
-    cond do
-      not is_nil(socket.assigns.pending_input) ->
-        {:noreply, assign(socket, :pending_input, nil)}
+    socket =
+      if socket.assigns.pending_input,
+        do: assign(socket, :pending_input, nil),
+        else: close_palette(socket)
 
-      not is_nil(socket.assigns.pending_confirm) ->
-        {:noreply, close_palette_and_focus(socket)}
-
-      true ->
-        {:noreply, close_palette_and_focus(socket)}
-    end
+    {:noreply, socket}
   end
 
   @impl true
@@ -501,7 +497,7 @@ defmodule RexWebWeb.WorkspaceLive do
 
   @impl true
   def handle_event("cancel_confirm", _params, socket) do
-    {:noreply, close_palette_and_focus(socket)}
+    {:noreply, close_palette(socket)}
   end
 
   @impl true
@@ -676,7 +672,23 @@ defmodule RexWebWeb.WorkspaceLive do
 
   @impl true
   def handle_event("cancel_rename", _params, socket) do
-    {:noreply, socket |> assign(:renaming_session_id, nil) |> assign(:renaming_window_id, nil)}
+    focus_id =
+      case socket.assigns do
+        %{renaming_session_id: id} when is_binary(id) -> "session-item-#{id}"
+        %{renaming_window_id: id} when is_binary(id) -> "window-tab-#{id}"
+        _ -> nil
+      end
+
+    socket =
+      socket
+      |> assign(:renaming_session_id, nil)
+      |> assign(:renaming_window_id, nil)
+
+    {:noreply,
+     if(focus_id,
+       do: push_event(socket, "workspace:focus_control", %{id: focus_id}),
+       else: socket
+     )}
   end
 
   @impl true
@@ -713,7 +725,8 @@ defmodule RexWebWeb.WorkspaceLive do
        socket
        |> assign(:search_block_id, nil)
        |> assign(:search_query, "")
-       |> push_event("terminal:search", %{block_id: block_id, action: "clear"})}
+       |> push_event("terminal:search", %{block_id: block_id, action: "clear"})
+       |> restore_terminal_focus(block_id)}
     else
       {:noreply, socket |> assign(:search_block_id, block_id) |> assign(:search_query, "")}
     end
@@ -743,8 +756,7 @@ defmodule RexWebWeb.WorkspaceLive do
      socket
      |> assign(:keymap_open, false)
      |> assign(:keymap_error, nil)
-     |> assign(:keymap_notice, nil)
-     |> restore_terminal_focus(nil)}
+     |> assign(:keymap_notice, nil)}
   end
 
   @impl true
@@ -1166,8 +1178,7 @@ defmodule RexWebWeb.WorkspaceLive do
      |> assign(:panel_error, nil)
      |> assign(:panel_notice, nil)
      |> assign(:ghostty_import_error, nil)
-     |> assign(:ghostty_import_notice, nil)
-     |> restore_terminal_focus(nil)}
+     |> assign(:ghostty_import_notice, nil)}
   end
 
   @impl true
@@ -1439,6 +1450,7 @@ defmodule RexWebWeb.WorkspaceLive do
   def render(assigns) do
     assigns =
       assign(assigns,
+        overlay_id: workspace_overlay(assigns),
         pane_statuses: if(assigns.stale?, do: %{}, else: assigns.program_statuses),
         visible_sessions: filter_sessions(assigns.sessions, assigns.session_filter),
         selected_host: Enum.find(assigns.hosts, &(&1.id == assigns.selected_host_id))
@@ -1449,6 +1461,7 @@ defmodule RexWebWeb.WorkspaceLive do
       id="rexweb-workspace"
       phx-hook="WorkspaceSelection"
       data-session-id={@selected_session_id}
+      data-overlay={@overlay_id}
       class="rex-workspace h-dvh w-full text-zinc-100 flex flex-col overflow-hidden font-sans"
     >
       <header class="rex-topbar h-[3.25rem] shrink-0 border-b px-2.5 lg:px-4 flex items-center justify-between text-xs gap-2 lg:gap-4">
@@ -1579,6 +1592,7 @@ defmodule RexWebWeb.WorkspaceLive do
           <button
             type="button"
             phx-click="palette_open"
+            id="workspace-palette-button"
             data-testid="open-palette-btn"
             title="Open Command Palette (Ctrl+Shift+P)"
             class="rex-control flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 lg:min-h-8"
@@ -1636,8 +1650,9 @@ defmodule RexWebWeb.WorkspaceLive do
         <aside
           id="workspace-sessions"
           aria-label="Sessions"
-          phx-window-keydown={if @mobile_nav_open, do: "close_mobile_nav"}
-          phx-key="Escape"
+          tabindex="-1"
+          data-mobile-overlay
+          data-dismiss-event="close_mobile_nav"
           data-testid="sessions-sidebar"
           class={[
             "rex-sidebar shrink-0 border-r flex-col min-h-0",
@@ -1664,6 +1679,7 @@ defmodule RexWebWeb.WorkspaceLive do
                 type="button"
                 phx-click="close_mobile_nav"
                 aria-label="Close sessions drawer"
+                data-overlay-focus
                 class="rex-control lg:hidden size-9 rounded-md text-lg"
               >
                 ×
@@ -1707,6 +1723,7 @@ defmodule RexWebWeb.WorkspaceLive do
               <form
                 :if={@renaming_session_id == session.id}
                 phx-submit="submit_rename_session"
+                data-escape-scope
                 class="flex-1 min-w-0 flex items-center gap-1"
               >
                 <input type="hidden" name="session_id" value={session.id} />
@@ -1718,7 +1735,13 @@ defmodule RexWebWeb.WorkspaceLive do
                   aria-label="Session name"
                   class="rex-filter w-full min-w-0 rounded px-1.5 py-0.5 text-base text-zinc-100 lg:text-xs"
                 />
-                <button type="button" phx-click="cancel_rename" class="text-zinc-400 hover:text-white">
+                <button
+                  type="button"
+                  phx-click="cancel_rename"
+                  data-escape-dismiss
+                  aria-label="Cancel rename"
+                  class="text-zinc-400 hover:text-white"
+                >
                   ×
                 </button>
               </form>
@@ -1727,6 +1750,7 @@ defmodule RexWebWeb.WorkspaceLive do
                 type="button"
                 phx-click="select_session"
                 phx-value-session_id={session.id}
+                id={"session-item-#{session.id}"}
                 data-testid={"session-item-#{session.id}"}
                 aria-current={if @selected_session_id == session.id, do: "true"}
                 class="flex-1 min-w-0 truncate py-2 text-left lg:py-1"
@@ -1815,6 +1839,7 @@ defmodule RexWebWeb.WorkspaceLive do
               <form
                 :if={@renaming_window_id == win.id}
                 phx-submit="submit_rename_window"
+                data-escape-scope
                 class="flex items-center gap-1"
               >
                 <input type="hidden" name="window_id" value={win.id} />
@@ -1825,7 +1850,13 @@ defmodule RexWebWeb.WorkspaceLive do
                   autofocus
                   class="w-28 rounded border border-zinc-600 bg-zinc-950 px-1 py-0.5 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
                 />
-                <button type="button" phx-click="cancel_rename" class="text-zinc-400 hover:text-white">
+                <button
+                  type="button"
+                  phx-click="cancel_rename"
+                  data-escape-dismiss
+                  aria-label="Cancel rename"
+                  class="text-zinc-400 hover:text-white"
+                >
                   ×
                 </button>
               </form>
@@ -1834,6 +1865,7 @@ defmodule RexWebWeb.WorkspaceLive do
                 type="button"
                 phx-click="select_window"
                 phx-value-window_id={win.id}
+                id={"window-tab-#{win.id}"}
                 data-testid={"window-tab-#{win.id}"}
                 aria-current={if @active_window && @active_window.id == win.id, do: "true"}
                 class="max-w-40 truncate py-1 text-left"
@@ -2077,6 +2109,9 @@ defmodule RexWebWeb.WorkspaceLive do
       </div>
       <div
         :if={@keymap_open}
+        id="workspace-keymap-dialog"
+        tabindex="-1"
+        data-dismiss-event="close_keymap"
         role="dialog"
         aria-modal="true"
         aria-label="Keyboard Shortcuts"
@@ -2096,6 +2131,7 @@ defmodule RexWebWeb.WorkspaceLive do
             <button
               type="button"
               phx-click="close_keymap"
+              data-overlay-focus
               class="rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-zinc-300 hover:text-white"
             >
               Close
@@ -2230,6 +2266,17 @@ defmodule RexWebWeb.WorkspaceLive do
     """
   end
 
+  defp workspace_overlay(%{pending_confirm: confirm}) when not is_nil(confirm),
+    do: "action-confirm-dialog"
+
+  defp workspace_overlay(%{palette_open: true}), do: "command-palette-dialog"
+  defp workspace_overlay(%{active_panel: :forwards}), do: "forwards-transfers-modal"
+  defp workspace_overlay(%{active_panel: :activity}), do: "activity-hosts-drawer"
+  defp workspace_overlay(%{active_panel: :appearance}), do: "appearance-settings-modal"
+  defp workspace_overlay(%{keymap_open: true}), do: "workspace-keymap-dialog"
+  defp workspace_overlay(%{mobile_nav_open: true}), do: "workspace-sessions"
+  defp workspace_overlay(_), do: nil
+
   defp open_palette(socket) do
     socket
     |> assign(:palette_open, true)
@@ -2239,16 +2286,10 @@ defmodule RexWebWeb.WorkspaceLive do
     |> assign(:pending_confirm, nil)
   end
 
-  defp close_palette_and_focus(socket) do
-    socket =
-      socket
-      |> assign(:palette_open, false)
-      |> assign(:palette_query, "")
-      |> assign(:palette_selected_index, 0)
-      |> assign(:pending_input, nil)
-      |> assign(:pending_confirm, nil)
-
-    restore_terminal_focus(socket, nil)
+  defp close_palette(socket) do
+    socket
+    |> maybe_close_palette(true)
+    |> assign(:pending_confirm, nil)
   end
 
   defp trigger_palette_action(socket, action) do
@@ -2340,13 +2381,17 @@ defmodule RexWebWeb.WorkspaceLive do
     push_event(socket, "terminal:copy_mode", %{block_id: block_id})
   end
 
+  defp apply_ui_effect(socket, :focus_workspace_controls) do
+    push_event(socket, "workspace:focus_control", %{id: "workspace-palette-button"})
+  end
+
   defp apply_ui_effect(socket, :toggle_keymap) do
     assign(socket, :keymap_open, not socket.assigns.keymap_open)
   end
 
   defp apply_ui_effect(socket, :palette_toggle) do
     if socket.assigns.palette_open or not is_nil(socket.assigns.pending_confirm) do
-      close_palette_and_focus(socket)
+      close_palette(socket)
     else
       open_palette(socket)
     end

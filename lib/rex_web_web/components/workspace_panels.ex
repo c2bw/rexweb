@@ -18,6 +18,8 @@ defmodule RexWebWeb.WorkspacePanels do
     <div
       :if={@open}
       id="appearance-settings-modal"
+      tabindex="-1"
+      data-dismiss-event="close_panel"
       role="dialog"
       aria-modal="true"
       aria-label="Terminal Appearance Settings"
@@ -36,6 +38,7 @@ defmodule RexWebWeb.WorkspacePanels do
             type="button"
             phx-click="close_panel"
             data-testid="close-appearance-btn"
+            data-overlay-focus
             class="rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-zinc-300 hover:text-white"
           >
             Close
@@ -175,6 +178,8 @@ defmodule RexWebWeb.WorkspacePanels do
     <div
       :if={@open}
       id="activity-hosts-drawer"
+      tabindex="-1"
+      data-dismiss-event="close_panel"
       role="dialog"
       aria-modal="true"
       aria-label="Hosts and Activity Center"
@@ -188,6 +193,7 @@ defmodule RexWebWeb.WorkspacePanels do
             type="button"
             phx-click="close_panel"
             data-testid="close-activity-btn"
+            data-overlay-focus
             class="rex-control min-h-8 rounded-md px-2.5"
           >
             Close
@@ -718,6 +724,8 @@ defmodule RexWebWeb.WorkspacePanels do
     <div
       :if={@open}
       id="forwards-transfers-modal"
+      tabindex="-1"
+      data-dismiss-event="close_panel"
       role="dialog"
       aria-modal="true"
       aria-label="Port Forwards and File Downloads"
@@ -736,6 +744,7 @@ defmodule RexWebWeb.WorkspacePanels do
             type="button"
             phx-click="close_panel"
             data-testid="close-forwards-btn"
+            data-overlay-focus
             class="rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-zinc-300 hover:text-white"
           >
             Close

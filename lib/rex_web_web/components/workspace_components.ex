@@ -187,7 +187,11 @@ defmodule RexWebWeb.WorkspaceComponents do
         :if={@block.terminal? && @searching?}
         class="rex-pane-header shrink-0 border-b px-2 py-1 text-xs"
       >
-        <form phx-submit="search_next" class="flex min-w-0 flex-wrap items-center gap-1.5">
+        <form
+          phx-submit="search_next"
+          data-escape-scope
+          class="flex min-w-0 flex-wrap items-center gap-1.5"
+        >
           <input type="hidden" name="block_id" value={@block.id} />
           <input
             type="text"
@@ -217,6 +221,7 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-click="toggle_search"
             phx-value-block_id={@block.id}
             aria-label="Close scrollback search"
+            data-escape-dismiss
             class="rex-quiet-control rounded px-1.5 py-0.5"
           >
             ×

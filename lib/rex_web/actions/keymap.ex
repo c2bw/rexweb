@@ -32,6 +32,12 @@ defmodule RexWeb.Actions.Keymap do
 
   @default_bindings [
     %{combo: "Ctrl+Shift+P", action_id: "palette.toggle", context: :global, prefix: nil},
+    %{
+      combo: "Alt+Shift+M",
+      action_id: "workspace.focus_controls",
+      context: :workspace,
+      prefix: nil
+    },
     %{combo: "Alt+Shift+N", action_id: "session.create", context: :workspace, prefix: nil},
     %{combo: "Alt+Shift+T", action_id: "window.create", context: :workspace, prefix: nil},
     %{combo: "Alt+]", action_id: "window.next", context: :workspace, prefix: nil},

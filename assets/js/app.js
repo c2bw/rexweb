@@ -33,11 +33,17 @@ import {TabDragHook} from "./hooks/tab_drag"
 
 const selectionKey = "rexweb:workspace_session"
 const WorkspaceSelection = {
+  ...KeymapHook,
   mounted() {
-    this.updated()
     KeymapHook.mounted.call(this)
+    this.updated()
+  },
+  beforeUpdate() {
+    this.beforePatchFocus = document.activeElement
   },
   updated() {
+    this.syncOverlay(this.beforePatchFocus)
+    this.beforePatchFocus = null
     try {
       const session = this.el.dataset.sessionId
       if (session) sessionStorage.setItem(selectionKey, session)
@@ -45,9 +51,6 @@ const WorkspaceSelection = {
     } catch {
       // Navigation works with browser storage disabled.
     }
-  },
-  destroyed() {
-    KeymapHook.destroyed.call(this)
   },
 }
 
