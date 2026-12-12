@@ -14,6 +14,7 @@ RexWeb is a **single-operator** self-hosted client. The Phoenix process connects
 | --- | --- |
 | Mandatory authentication | Single-operator PBKDF2-HMAC-SHA256 (`210,000` iterations, random 16-byte salt, constant-time `:crypto.hash_equals/2`) in `RexWeb.Auth`. No default password is ever shipped; production refuses to boot without `REXWEB_OPERATOR_PASSWORD_HASH`. |
 | Login hardening | Per-IP rate limiting (`10` failures / `60s`), generic failure message, session ID rotation on login, `HttpOnly` + `SameSite=Strict` cookies, CSRF protection on all state-changing routes. |
+| Login lifetime | Each successful password sign-in starts a seven-day window. Closing the browser preserves the cookie. Restarting RexWeb clears the in-memory session registry and requires a new sign-in. |
 | Immediate logout revocation | `POST /logout` revokes the session token in `RexWeb.Auth` and sends `:session_revoked` to terminate all active `TerminalSocket` connections immediately. |
 | Host & Origin validation | `RexWebWeb.Plugs.Security.validate_host/2` enforces `allowed_hosts` on every request (DNS rebinding defense). `/ws/terminal` enforces exact `Origin` matching (rejecting missing, `null`, or mismatched origins) plus an active session cookie before upgrade. |
 | Single-use terminal grants | LiveView verifies `{session_id, block_id}` against the authoritative `session.view` before issuing a 30s single-use grant. Redeemed atomically in `RexWeb.Auth` on the first JSON `auth` frame (5s pre-auth timeout; never in query strings). |

@@ -51,18 +51,28 @@ defmodule RexWebWeb.SecurityTest do
     assert response(conn_unauth, 401) =~ "Unauthorized"
   end
 
-  test "login, access /, and logout revokes session", %{conn: conn, password: password} do
+  test "login issues a seven-day cookie, access works, and logout revokes the session", %{
+    conn: conn,
+    password: password
+  } do
     conn =
       %{conn | host: "127.0.0.1"}
       |> post("/login", %{"username" => "operator", "password" => password})
 
     assert redirected_to(conn) == "/"
 
+    assert %{max_age: 604_800, http_only: true, same_site: "Strict"} =
+             conn.resp_cookies["_rex_web_key"]
+
+    token = get_session(conn, :session_token)
+    assert Auth.valid_session?(token)
+
     conn2 = %{recycle(conn) | host: "127.0.0.1"} |> get("/")
     assert html_response(conn2, 200) =~ "RexWeb"
 
     conn3 = %{recycle(conn2) | host: "127.0.0.1"} |> post("/logout")
     assert redirected_to(conn3) == "/login"
+    refute Auth.valid_session?(token)
 
     conn4 = %{recycle(conn3) | host: "127.0.0.1"} |> get("/")
     assert redirected_to(conn4) == "/login"

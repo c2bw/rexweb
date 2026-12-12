@@ -3,6 +3,8 @@ defmodule RexWeb.Config do
   Centralized runtime configuration for RexWeb.
   """
 
+  @operator_session_ttl_seconds 7 * 24 * 60 * 60
+
   @default_limits %{
     max_input_bytes: 64 * 1024,
     max_paste_bytes: 256 * 1024,
@@ -12,7 +14,7 @@ defmodule RexWeb.Config do
     pre_auth_timeout_ms: 5_000,
     grant_ttl_ms: 30_000,
     max_pending_grants: 256,
-    operator_session_ttl_ms: 12 * 60 * 60 * 1000,
+    operator_session_ttl_ms: :timer.seconds(@operator_session_ttl_seconds),
     snapshot_timeout_ms: 15_000,
     min_cols: 20,
     max_cols: 300,
@@ -72,6 +74,8 @@ defmodule RexWeb.Config do
   def operator_password_hash do
     Application.get_env(:rex_web, :operator_password_hash)
   end
+
+  def default_operator_session_ttl_seconds, do: @operator_session_ttl_seconds
 
   def terminal_scrollback_lines do
     Application.get_env(:rex_web, :terminal_scrollback_lines, 5_000)

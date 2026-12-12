@@ -8,6 +8,7 @@ defmodule RexWebWeb.Endpoint do
     store: :cookie,
     key: "_rex_web_key",
     signing_salt: "XP8+XS9L",
+    max_age: RexWeb.Config.default_operator_session_ttl_seconds(),
     same_site: "Strict",
     http_only: true
   ]
