@@ -322,7 +322,7 @@ defmodule RexWeb.WorkspaceController do
       when is_binary(sid) and direction in [:horizontal, :vertical] do
     with {:ok, client} <- ensure_client(state),
          {:ok, target} <- state.backend.bind_target(client, sid, block_id),
-         {:ok, _res} <- state.backend.split_block(client, target, direction, focus: true) do
+         {:ok, _res} <- split_block_preserving_cwd(state.backend, client, target, direction) do
       state = maybe_refresh_selected_view(state)
       notify_owner(state)
       {:reply, :ok, state}
@@ -1090,6 +1090,26 @@ defmodule RexWeb.WorkspaceController do
 
   defp resolve_zoom(nil, _block_id, :toggle), do: true
   defp resolve_zoom(_view, _block_id, zoom), do: zoom
+
+  defp split_block_preserving_cwd(backend, client, target, direction) do
+    cwd =
+      case backend.terminal_cwd(client, target) do
+        {:ok, path} when is_binary(path) and byte_size(path) > 0 -> path
+        _ -> nil
+      end
+
+    if cwd do
+      case backend.split_block(client, target, direction, focus: true, cwd: cwd) do
+        {:ok, _res} = ok ->
+          ok
+
+        {:error, _reason} ->
+          backend.split_block(client, target, direction, focus: true)
+      end
+    else
+      backend.split_block(client, target, direction, focus: true)
+    end
+  end
 
   defp format_reason(%{outcome: :outcome_unknown}), do: :outcome_unknown
   defp format_reason(:outcome_unknown), do: :outcome_unknown

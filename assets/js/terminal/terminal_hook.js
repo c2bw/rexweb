@@ -13,7 +13,7 @@
  *   without double-wrapping bracketed paste.
  */
 
-import { Terminal, FitAddon } from "ghostty-web";
+import { Terminal, FitAddon, KeyEncoderOption } from "ghostty-web";
 import { loadGhosttyWeb } from "./ghostty_web_loader.js";
 import { BufferSearch } from "./buffer_search.js";
 import { decodeGhosttySnapshotToVT } from "./ghostty_snapshot.js";
@@ -173,6 +173,10 @@ function selectedTerminalText(wasm, start, end) {
 class RexWebTerminal extends Terminal {
   open(element) {
     super.open(element);
+    this.inputHandler?.encoder?.setOption?.(
+      KeyEncoderOption.ALT_ESC_PREFIX,
+      this.wasmTerm?.getMode?.(1036, false) ?? true
+    );
     const selection = this.selectionManager;
     const finishSelection = selection.boundMouseUpHandler;
     document.removeEventListener("mouseup", finishSelection);
@@ -395,6 +399,51 @@ export const TerminalHook = {
     window.addEventListener("rexweb:prefs-changed", this.onPrefsChanged);
   },
 
+  handleTerminalKey(event) {
+    if (this.handleCopyShortcut(event)) return true;
+
+    const wasm = this.term?.wasmTerm;
+    const altEscPrefix = wasm?.getMode ? wasm.getMode(1036, false) : true;
+    const encoder = this.term?.inputHandler?.encoder;
+    if (encoder) {
+      encoder.setOption(KeyEncoderOption.ALT_ESC_PREFIX, altEscPrefix);
+      if (wasm?.getMode) {
+        encoder.setOption(KeyEncoderOption.KEYPAD_KEY_APPLICATION, wasm.getMode(66, false));
+      }
+    }
+
+    // ghostty-web 0.4.0 drops Alt+<key> when macOS Option produces a non-ASCII
+    // character (e.g. Option+M -> "µ") and lowercases Alt+Shift+[A-Z].
+    if (
+      altEscPrefix &&
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.getModifierState?.("AltGraph") &&
+      typeof event.key === "string"
+    ) {
+      let altChar = null;
+      if (event.key.length === 1 && event.key.charCodeAt(0) >= 128 && typeof event.code === "string") {
+        if (/^Key[A-Z]$/.test(event.code)) {
+          const letter = event.code.slice(3);
+          altChar = event.shiftKey ? letter : letter.toLowerCase();
+        } else if (/^Digit[0-9]$/.test(event.code) && !event.shiftKey) {
+          altChar = event.code.slice(5);
+        }
+      } else if (event.shiftKey && event.key.length === 1 && event.key >= "A" && event.key <= "Z") {
+        altChar = event.key;
+      }
+
+      if (altChar !== null) {
+        event.stopPropagation();
+        this.sendInputFn?.(`\x1b${altChar}`);
+        return true;
+      }
+    }
+
+    return false;
+  },
+
   handleCopyShortcut(event) {
     if (event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "c") return false;
     const text = this.term.getSelection();
@@ -506,7 +555,7 @@ export const TerminalHook = {
     this.fitAddon = fitAddon;
     this.searchAddon = searchAddon;
     term.selectionManager.copyToClipboard = (text) => this.copyText(text);
-    term.attachCustomKeyEventHandler((event) => this.handleCopyShortcut(event));
+    term.attachCustomKeyEventHandler((event) => this.handleTerminalKey(event));
     this.el.addEventListener("copy", (event) => {
       const text = term.getSelection();
       if (!text || !event.clipboardData) return;

@@ -8,9 +8,50 @@ defmodule RexWeb.WorkspaceControllerTest do
 
     on_exit(fn ->
       Application.delete_env(:rex_web, :fake_test_pid)
+      Application.delete_env(:rex_web, :fake_terminal_cwd)
+      Application.delete_env(:rex_web, :fake_split_fail_with_cwd)
     end)
 
     :ok
+  end
+
+  test "split_block forwards anchor terminal cwd and falls back if cwd split fails" do
+    Application.put_env(:rex_web, :fake_terminal_cwd, "/home/raven/code")
+
+    {:ok, ctrl} =
+      WorkspaceController.start_link(backend: RexWeb.RexBackend.Fake, owner_pid: self())
+
+    assert_receive {:fake_client_started, _}
+    assert_receive {:workspace_state, %{connection_status: :connected}}
+
+    assert :ok = WorkspaceController.split_block(ctrl, "block:fake-term-1", :vertical)
+
+    assert_receive {:fake_split_block, %{block_id: "block:fake-term-1"}, :vertical,
+                    [focus: true, cwd: "/home/raven/code"]}
+
+    Application.put_env(:rex_web, :fake_split_fail_with_cwd, true)
+    assert :ok = WorkspaceController.split_block(ctrl, "block:fake-term-1", :horizontal)
+
+    assert_receive {:fake_split_block, %{block_id: "block:fake-term-1"}, :horizontal,
+                    [focus: true, cwd: "/home/raven/code"]}
+
+    assert_receive {:fake_split_block, %{block_id: "block:fake-term-1"}, :horizontal,
+                    [focus: true]}
+
+    GenServer.stop(ctrl)
+  end
+
+  test "SDK.normalize_terminal_pwd decodes OSC 7 file URIs and plain paths" do
+    alias RexWeb.RexBackend.SDK
+
+    assert SDK.normalize_terminal_pwd("file://localhost/home/raven/code") == "/home/raven/code"
+
+    assert SDK.normalize_terminal_pwd("file://raven.lan/home/raven/my%20project") ==
+             "/home/raven/my project"
+
+    assert SDK.normalize_terminal_pwd("/var/tmp") == "/var/tmp"
+    assert SDK.normalize_terminal_pwd("   ") == nil
+    assert SDK.normalize_terminal_pwd("file://localhost") == nil
   end
 
   test "connects, discovers sessions, auto-selects first session, and cleans up on stop" do

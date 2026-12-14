@@ -88,6 +88,7 @@ defmodule RexWeb.RexBackend do
   # Terminals
   @callback terminal_size(client(), target()) :: {:ok, map()} | {:error, term()}
   @callback terminal_ports(client(), target()) :: {:ok, map()} | {:error, term()}
+  @callback terminal_cwd(client(), target()) :: {:ok, String.t() | nil} | {:error, term()}
   @callback request_size(client(), target(), pos_integer(), pos_integer(), keyword()) ::
               :ok | {:ok, term()} | {:error, term()}
   @callback write(client(), target(), binary()) :: {:ok, non_neg_integer()} | {:error, term()}

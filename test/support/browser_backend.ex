@@ -365,4 +365,6 @@ defmodule RexWeb.BrowserBackend do
 
   def terminal_ports(_client, _target),
     do: {:ok, %{"status" => "ok", "ports" => [], "processes" => []}}
+
+  def terminal_cwd(_client, _target), do: {:ok, nil}
 end

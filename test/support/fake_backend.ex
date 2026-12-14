@@ -123,8 +123,18 @@ defmodule RexWeb.RexBackend.Fake do
   end
 
   @impl true
-  def split_block(_client, _target, _direction, _opts) do
-    {:ok, %{data: %{"block_ids" => ["block:fake-term-2"], "revision" => 2}, blocks: []}}
+  def split_block(_client, target, direction, opts) do
+    if pid = Application.get_env(:rex_web, :fake_test_pid) do
+      send(pid, {:fake_split_block, target, direction, opts})
+    end
+
+    case {Application.get_env(:rex_web, :fake_split_fail_with_cwd), Keyword.has_key?(opts, :cwd)} do
+      {true, true} ->
+        {:error, :invalid_cwd}
+
+      _ ->
+        {:ok, %{data: %{"block_ids" => ["block:fake-term-2"], "revision" => 2}, blocks: []}}
+    end
   end
 
   @impl true
@@ -276,6 +286,11 @@ defmodule RexWeb.RexBackend.Fake do
   @impl true
   def terminal_ports(_client, _target),
     do: {:ok, %{"status" => "ok", "ports" => [], "processes" => []}}
+
+  @impl true
+  def terminal_cwd(_client, _target) do
+    {:ok, Application.get_env(:rex_web, :fake_terminal_cwd)}
+  end
 
   defp fake_view(session_id) do
     %{

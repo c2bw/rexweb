@@ -193,7 +193,9 @@ defmodule RexWeb.RexBackend.SDK do
   @impl true
   def split_block(client, target, direction, opts \\ [])
       when direction in [:horizontal, :vertical] do
-    RexEx.Blocks.split(client, target, direction, RexEx.Layout.terminal(), opts)
+    {cwd, split_opts} = Keyword.pop(opts, :cwd)
+    layout_opts = maybe_put_cwd([], cwd)
+    RexEx.Blocks.split(client, target, direction, RexEx.Layout.terminal(layout_opts), split_opts)
   end
 
   @impl true
@@ -311,6 +313,21 @@ defmodule RexWeb.RexBackend.SDK do
   end
 
   @impl true
+  def terminal_cwd(client, target) do
+    case RexEx.Terminals.list_dir(client, target, ".", limit: 1) do
+      {:ok, %{"status" => "ok", "path" => path}} when is_binary(path) and byte_size(path) > 0 ->
+        {:ok, path}
+
+      _ ->
+        case RexEx.Terminals.pwd(client, target) do
+          {:ok, %{"pwd" => raw}} when is_binary(raw) -> {:ok, normalize_terminal_pwd(raw)}
+          {:ok, _} -> {:ok, nil}
+          {:error, reason} -> {:error, reason}
+        end
+    end
+  end
+
+  @impl true
   def request_size(client, target, cols, rows, opts \\ []) do
     RexEx.Terminals.request_size(client, target, cols, rows, opts)
   end
@@ -354,4 +371,35 @@ defmodule RexWeb.RexBackend.SDK do
   end
 
   defp maybe_put_label(opts, _), do: opts
+
+  defp maybe_put_cwd(opts, cwd) when is_binary(cwd) and byte_size(cwd) > 0 do
+    Keyword.put(opts, :cwd, cwd)
+  end
+
+  defp maybe_put_cwd(opts, _), do: opts
+
+  @doc false
+  def normalize_terminal_pwd(raw) when is_binary(raw) do
+    trimmed = String.trim(raw)
+
+    cond do
+      trimmed == "" ->
+        nil
+
+      String.starts_with?(trimmed, "file://") ->
+        case URI.parse(trimmed) do
+          %URI{path: path} when is_binary(path) and byte_size(path) > 0 ->
+            decoded = URI.decode(path)
+            if byte_size(decoded) > 0, do: decoded, else: nil
+
+          _ ->
+            nil
+        end
+
+      true ->
+        trimmed
+    end
+  end
+
+  def normalize_terminal_pwd(_), do: nil
 end
