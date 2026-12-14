@@ -46,6 +46,43 @@ defmodule RexWeb.ActivityBridgeDeepLinkTest do
     assert Reducer.counts(stale_idx) == %{working: 0, attention: 0, finished: 0}
   end
 
+  test "Activity.Reducer.session_statuses/2 aggregates highest non-stale status per session on host" do
+    idx =
+      Reducer.new()
+      |> Reducer.put_record("local", "s1", "b1", "agent", %{
+        state: "working",
+        seq: 1,
+        updated_at: "2026-01-01T00:00:01Z"
+      })
+      |> Reducer.put_record("local", "s1", "b2", "agent", %{
+        state: "blocked",
+        seq: 1,
+        updated_at: "2026-01-01T00:00:01Z"
+      })
+      |> Reducer.put_record("local", "s2", "b3", "old", %{
+        state: "working",
+        seq: 1,
+        updated_at: "2026-01-01T00:00:01Z"
+      })
+      |> Reducer.put_record("local", "s2", "b3", "new", %{
+        state: "done",
+        seq: 1,
+        updated_at: "2026-01-01T00:00:02Z"
+      })
+      |> Reducer.put_record("remote", "s1", "b9", "agent", %{
+        state: "error",
+        seq: 1,
+        updated_at: "2026-01-01T00:00:03Z"
+      })
+
+    assert Reducer.session_statuses(idx, "local") == %{"s1" => :blocked, "s2" => :done}
+    assert Reducer.session_statuses(idx, "remote") == %{"s1" => :error}
+
+    stale_local = Reducer.mark_host_stale(idx, "local")
+    assert Reducer.session_statuses(stale_local, "local") == %{}
+    assert Reducer.session_statuses(stale_local, "remote") == %{"s1" => :error}
+  end
+
   test "M18 RexBridge maps allowlisted upstream actions, blocks untrusted/native/duplicate events" do
     ctx =
       Context.from_assigns(%{

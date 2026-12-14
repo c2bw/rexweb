@@ -179,6 +179,35 @@ defmodule RexWeb.Activity.Reducer do
     end)
   end
 
+  @doc """
+  Computes the highest-priority non-stale program status per session on `host_id`,
+  first resolving each pane's latest status and then aggregating across panes.
+  """
+  @spec session_statuses(t(), String.t()) :: %{String.t() => atom()}
+  def session_statuses(%__MODULE__{entries: entries}, host_id) when is_binary(host_id) do
+    entries
+    |> Map.values()
+    |> Enum.filter(fn e -> not e.stale? and e.host_id == host_id end)
+    |> Enum.group_by(fn e -> {e.session_id, e.block_id} end)
+    |> Enum.reduce(%{}, fn {{session_id, _block_id}, pane_entries}, acc ->
+      reports =
+        for e <- pane_entries,
+            state = RexWeb.ProgramStatus.from_string(e.state),
+            not is_nil(state),
+            do: {state, e.reported_at}
+
+      case RexWeb.ProgramStatus.latest(reports) do
+        nil -> acc
+        state -> Map.update(acc, session_id, [state], &[state | &1])
+      end
+    end)
+    |> Map.new(fn {session_id, states} ->
+      {session_id, RexWeb.ProgramStatus.highest(states)}
+    end)
+  end
+
+  def session_statuses(_, _), do: %{}
+
   @spec list(t(), keyword()) :: [map()]
   def list(%__MODULE__{entries: entries, muted_keys: muted}, opts \\ []) do
     host_filter = Keyword.get(opts, :host_id)

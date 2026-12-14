@@ -77,9 +77,11 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
     %{event_ref: ref, event_seq: seq} = :sys.get_state(ctrl)
     tab = "[data-testid='tab-agent-status-#{window.id}']"
     pane = "[data-testid='program-status-#{bid}']"
+    session_badge = "[data-testid='session-agent-status-#{sid}']"
 
     refute has_element?(view, pane)
     refute has_element?(view, tab)
+    refute has_element?(view, session_badge)
 
     changes = [
       {"program_status_changed", %{"id" => "", "record" => status_record("idle")}, "Idle"},
@@ -112,9 +114,11 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
       if expected do
         assert has_element?(view, pane, expected)
         assert has_element?(view, tab, expected)
+        assert has_element?(view, session_badge, expected)
       else
         refute has_element?(view, pane)
         refute has_element?(view, tab)
+        refute has_element?(view, session_badge)
       end
     end
   end

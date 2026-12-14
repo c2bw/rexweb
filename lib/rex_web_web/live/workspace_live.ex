@@ -1562,11 +1562,23 @@ defmodule RexWebWeb.WorkspaceLive do
   def render(assigns) do
     activity_counts = ActivityReducer.counts(assigns.activity_index)
     enabled_hosts = Enum.filter(assigns.hosts, & &1.enabled?)
+    pane_statuses = if(assigns.stale?, do: %{}, else: assigns.program_statuses)
+
+    session_statuses =
+      assigns.activity_index
+      |> ActivityReducer.session_statuses(assigns.selected_host_id)
+      |> merge_selected_session_status(
+        assigns.selected_session_id,
+        assigns.view,
+        assigns.stale?,
+        pane_statuses
+      )
 
     assigns =
       assign(assigns,
         overlay_id: workspace_overlay(assigns),
-        pane_statuses: if(assigns.stale?, do: %{}, else: assigns.program_statuses),
+        pane_statuses: pane_statuses,
+        session_statuses: session_statuses,
         visible_sessions: filter_sessions(assigns.sessions, assigns.session_filter),
         selected_host: Enum.find(assigns.hosts, &(&1.id == assigns.selected_host_id)),
         enabled_hosts: enabled_hosts,
@@ -1978,11 +1990,17 @@ defmodule RexWebWeb.WorkspaceLive do
                 title={session.id}
               >
                 <span class="truncate">{session.label}</span>
-                <span
-                  :if={@selected_session_id == session.id && @view && length(@view.windows) > 1}
-                  class="shrink-0 rounded px-1 py-0.25 text-[10px] font-mono opacity-75"
-                >
-                  {length(@view.windows)}
+                <span class="flex shrink-0 items-center gap-1">
+                  <.agent_status
+                    state={Map.get(@session_statuses, session.id)}
+                    test_id={"session-agent-status-#{session.id}"}
+                  />
+                  <span
+                    :if={@selected_session_id == session.id && @view && length(@view.windows) > 1}
+                    class="shrink-0 rounded px-1 py-0.25 text-[10px] font-mono opacity-75"
+                  >
+                    {length(@view.windows)}
+                  </span>
                 </span>
               </button>
               <div
@@ -2870,6 +2888,17 @@ defmodule RexWebWeb.WorkspaceLive do
   end
 
   defp filter_sessions(sessions, _), do: sessions
+
+  defp merge_selected_session_status(session_statuses, sid, view, false, pane_statuses)
+       when is_binary(sid) and not is_nil(view) do
+    case ProgramStatus.highest(Map.values(pane_statuses)) do
+      nil -> Map.delete(session_statuses, sid)
+      state -> Map.put(session_statuses, sid, state)
+    end
+  end
+
+  defp merge_selected_session_status(session_statuses, _sid, _view, _stale?, _pane_statuses),
+    do: session_statuses
 
   defp switch_controller_host(socket, host_id, target_session_id, pending_focus) do
     next_gen =
