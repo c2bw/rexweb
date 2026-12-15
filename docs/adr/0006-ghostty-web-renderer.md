@@ -16,6 +16,7 @@ Moving to `ghostty-web` (`0.4.0`, MIT) brings Ghostty's actual `libghostty-vt` V
 3. **Preserve authoritative Rex PTY query ownership:** Override `term.processTerminalResponses` to drain `wasmTerm.readResponse()` without emitting duplicate DA1/DSR/OSC query replies into `onData`, keeping Rex's server-side `libghostty-vt` as the single authoritative responder.
 4. **Preserve end-to-end backpressure:** Keep `RexEx.Terminals.ack_stream/2` driven strictly by `ghostty-web`'s `term.write(bytes, callback)` (which fires on `requestAnimationFrame` after WASM VT ingestion).
 5. **Retain `priv/static/wasm/ghostty-vt-small.wasm` for `GHOSTSNP` v1 snapshot decoding** until upstream `ghostty-web` exposes native `GHOSTSNP` binary snapshot loading directly into a live `GhosttyTerminal` instance.
+6. **Backport upstream page-buffer initialization to the browser WASM build.** Zero reused page buffers before initializing them so stale cells cannot reappear when a column resize reflows styled text. The JavaScript package and WASM interface stay at `ghostty-web` 0.4.0. [Build provenance](../ghostty-wasm.md#browser-renderer)
 
 ## Consequences
 - **Benefits:** Native Ghostty VT parsing, grapheme cluster handling, SGR stack fidelity (`XTPUSHSGR`/`XTPOPSGR`), and predictable WASM throughput; removes `@xterm/*` dependencies.

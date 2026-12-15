@@ -4,7 +4,7 @@
 - Rex server: `1.0.1` (`commit: fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0`, `built: 2026-12-03T16:21:45Z`, `platform: linux_amd64`)
 - Negotiated Rex API revision: `31` (server range `0..31`)
 - Published Elixir SDK: `rex_ex` `0.1.2` (from Hex.pm)
-- Browser renderer: `ghostty-web` `0.4.0` (self-hosted `priv/static/wasm/ghostty-web-vt.wasm`)
+- Browser renderer: `ghostty-web` `0.4.0` with a [locally built, SHA-256-pinned WASM module](ghostty-wasm.md#browser-renderer)
 - Snapshot decoder: official upstream `ghostty-org/ghostty` `ghostty-vt-small.wasm` (`855 KiB`, MIT, SHA-256 `058b8abc648d43e01bcdbc6e97d26bf11b5b32ea30400d72527eede6ded95732`)
 - Browser tested: Google Chrome `158.0.8127.36` (Linux x86_64)
 
