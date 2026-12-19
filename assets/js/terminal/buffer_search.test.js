@@ -55,6 +55,35 @@ test("BufferSearch finds next/previous matches case-insensitively and wraps arou
   assert.equal(term.getSelected(), null);
 });
 
+test("BufferSearch selects the original columns after a lowercase expansion", () => {
+  const term = makeFakeTerm(["İstanbul OK ok"]);
+  const search = new BufferSearch(term);
+
+  assert.equal(search.findNext("OK"), true);
+  assert.deepEqual(term.getSelected(), { col: 9, row: 0, len: 2 });
+  assert.equal(search.getSelectedText(), "OK");
+
+  assert.equal(search.findNext("OK"), true);
+  assert.deepEqual(term.getSelected(), { col: 12, row: 0, len: 2 });
+  assert.equal(search.getSelectedText(), "ok");
+
+  assert.equal(search.findPrevious("OK"), true);
+  assert.deepEqual(term.getSelected(), { col: 9, row: 0, len: 2 });
+});
+
+test("BufferSearch uses the original text span when the query and match differ in length", () => {
+  const term = makeFakeTerm(["İK i\u0307k"]);
+  const search = new BufferSearch(term);
+
+  assert.equal(search.findNext("i\u0307k"), true);
+  assert.deepEqual(term.getSelected(), { col: 0, row: 0, len: 2 });
+  assert.equal(search.getSelectedText(), "İK");
+
+  assert.equal(search.findPrevious("İK"), true);
+  assert.deepEqual(term.getSelected(), { col: 3, row: 0, len: 3 });
+  assert.equal(search.getSelectedText(), "i\u0307k");
+});
+
 test("pinned priv/static/wasm/ghostty-web-vt.wasm matches expected SHA-256 and SRI integrity", () => {
   const wasmBytes = fs.readFileSync("../priv/static/wasm/ghostty-web-vt.wasm");
   const digest = crypto.createHash("sha256").update(wasmBytes).digest("hex");

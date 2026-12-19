@@ -10,6 +10,7 @@ Moving to `ghostty-web` (`0.4.0`, MIT) brings Ghostty's actual `libghostty-vt` V
 
 ## Decision
 1. **Replace `@xterm/xterm`, `@xterm/addon-fit`, and `@xterm/addon-search` with `ghostty-web@0.4.0`** and a local, zero-dependency `BufferSearch` helper (`assets/js/terminal/buffer_search.js`).
+   - Case-insensitive search maps lowercase match offsets back to the original text before selecting terminal cells. This handles characters such as `İ`, whose lowercase form spans two code points.
 2. **Self-host and SHA-256-verify the `ghostty-web` WASM module** at `priv/static/wasm/ghostty-web-vt.wasm` via `assets/js/terminal/ghostty_web_loader.js`:
    - Avoids `ghostty-web`'s default `fetch("data:application/wasm;base64,...")` fallback, preserving RexWeb's strict CSP (`connect-src 'self' <allowed ws/wss origins>`, `script-src 'self' 'wasm-unsafe-eval'`).
    - Refuses instantiation if the WASM SHA-256 digest does not match the pinned hash.

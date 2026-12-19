@@ -57,6 +57,19 @@ function readAlignedLine(line, fallbackCols, wasmTerm = null, rowIndex = 0, scro
   };
 }
 
+function originalSpansForLowercase(text) {
+  const spans = [];
+  let start = 0;
+  for (const char of text) {
+    const end = start + char.length;
+    const span = { start, end };
+    const lowerLength = char.toLowerCase().length;
+    for (let i = 0; i < lowerLength; i++) spans.push(span);
+    start = end;
+  }
+  return spans;
+}
+
 export class BufferSearch {
   constructor(term) {
     this.term = term;
@@ -108,15 +121,21 @@ export class BufferSearch {
       const { text, charToCol, charToEndCol } = readAlignedLine(line, cols, wasmTerm, row, scrollbackLen);
       const lower = text.toLowerCase();
       let idx = lower.indexOf(needle);
+      if (idx === -1) continue;
+
+      // Lowercase the whole line for context-sensitive casing, then map any expansions.
+      const spans = lower.length === text.length ? null : originalSpansForLowercase(text);
       while (idx !== -1) {
-        const endIdx = Math.min(text.length - 1, idx + rawQuery.length - 1);
-        const startCol = charToCol[idx] ?? idx;
-        const endCol = charToEndCol[endIdx] ?? startCol + rawQuery.length;
+        const lastIdx = idx + needle.length - 1;
+        const start = spans?.[idx].start ?? idx;
+        const end = spans?.[lastIdx].end ?? lastIdx + 1;
+        const startCol = charToCol[start];
+        const endCol = charToEndCol[end - 1];
         matches.push({
           row,
           col: startCol,
           length: Math.max(1, endCol - startCol),
-          text: text.slice(idx, idx + rawQuery.length),
+          text: text.slice(start, end),
         });
         idx = lower.indexOf(needle, idx + 1);
       }

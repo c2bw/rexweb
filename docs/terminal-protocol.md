@@ -91,6 +91,8 @@ Custom script launches are workspace control operations. RexWeb joins the saved 
 
 Clipboard copies are browser-local. Dragging over terminal text copies the selection on release. Right-clicking with a selection copies it again. A click that only focuses the pane leaves the clipboard alone. With no selection, `Ctrl+C` reaches the PTY and right-click opens the browser's context menu. The browser sends plain clipboard text in a single `paste` request so Rex handles bracketed paste.
 
+Scrollback search runs in the browser. It maps case-insensitive matches back to the original terminal cells and preserves the original text when copying a match.
+
 RexWeb uses the browser's saved appearance for the canvas and WASM terminal colors. The wire `theme` message carries Rex's theme metadata. Each pane has its own WASM renderer instance, created from the shared integrity-checked module. Changing the browser theme on a live pane waits for pending input acknowledgments and reattaches for a fresh snapshot because ghostty-web 0.4.0 sets its WASM colors at creation. The Rex session keeps running while the browser rebuilds the terminal from that snapshot. Scrollback cached only in the browser is cleared.
 
 ## 4. Redacted Fixture Inventory & Actual M0 Verification Results
