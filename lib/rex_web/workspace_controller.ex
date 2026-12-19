@@ -106,6 +106,12 @@ defmodule RexWeb.WorkspaceController do
   def float_block(ctrl, block_id, bounds \\ {0.15, 0.12, 0.65, 0.65}),
     do: GenServer.call(ctrl, {:float_block, block_id, bounds}, 10_000)
 
+  def move_layer(ctrl, layer_id, x, y),
+    do: GenServer.call(ctrl, {:move_layer, layer_id, x, y}, 10_000)
+
+  def dock_block(ctrl, block_id),
+    do: GenServer.call(ctrl, {:dock_block, block_id}, 10_000)
+
   def set_layer_state(ctrl, layer_id, mode),
     do: GenServer.call(ctrl, {:set_layer_state, layer_id, mode}, 10_000)
 
@@ -552,6 +558,56 @@ defmodule RexWeb.WorkspaceController do
       {:reply, :ok, state}
     else
       {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:move_layer, layer_id, x, y}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(layer_id) and is_number(x) and is_number(y) do
+    with {:ok, client} <- ensure_client(state),
+         %{floating_layers: layers} <- Layout.active_window(state.view),
+         %{bounds: {_, _, width, height}} <-
+           Enum.find(layers, &(&1.id == layer_id and &1.state != "minimized")),
+         x = x |> max(0.0) |> min(max(0.0, 1.0 - width)),
+         y = y |> max(0.0) |> min(max(0.0, 1.0 - height)),
+         {:ok, _} <- state.backend.resize_layer(client, sid, layer_id, {x, y, width, height}) do
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      nil -> {:reply, {:error, "Floating layer is no longer visible"}, state}
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call({:dock_block, block_id}, _from, %{selected_session_id: sid} = state)
+      when is_binary(sid) and is_binary(block_id) do
+    window = Layout.active_window(state.view)
+
+    with {:ok, client} <- ensure_client(state),
+         %{floating_layers: layers} <- window,
+         true <- Enum.any?(layers, &Map.has_key?(&1.blocks, block_id)),
+         {:ok, target} <- state.backend.bind_target(client, sid, block_id) do
+      result =
+        with {:ok, anchor} <- dock_anchor(state.backend, client, sid, window.tree),
+             {:ok, _} <-
+               state.backend.move_block(client, target, anchor,
+                 direction: :horizontal,
+                 side: :after,
+                 ratio: 0.5
+               ) do
+          :ok
+        end
+
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+
+      case result do
+        :ok -> {:reply, :ok, state}
+        {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+      end
+    else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+      _ -> {:reply, {:error, "Pane is no longer floating in this tab"}, state}
     end
   end
 
@@ -1218,6 +1274,18 @@ defmodule RexWeb.WorkspaceController do
       backend.split_block(client, target, direction, focus: true)
     end
   end
+
+  defp dock_anchor(backend, client, sid, nil) do
+    # Rex moves a block beside an existing anchor. An empty tiled layer has none.
+    case backend.create_window(client, sid, focus: true) do
+      {:ok, %{blocks: [anchor | _]}} -> {:ok, anchor}
+      {:ok, _} -> {:error, "The new tab did not provide a tiled pane"}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp dock_anchor(backend, client, sid, tree),
+    do: backend.bind_target(client, sid, Layout.first_leaf_id(tree))
 
   defp format_reason(%{outcome: :outcome_unknown}), do: :outcome_unknown
   defp format_reason(:outcome_unknown), do: :outcome_unknown

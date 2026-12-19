@@ -7,6 +7,8 @@ defmodule RexWebWeb.WorkspaceComponents do
   import RexWebWeb.Icons
 
   attr :node, :any, required: true
+  attr :dockable, :boolean, default: false
+  attr :dock_in_new_tab, :boolean, default: false
   attr :host_id, :string, default: "local"
   attr :session_id, :string, required: true
   attr :focused_block_id, :string, default: nil
@@ -122,12 +124,28 @@ defmodule RexWebWeb.WorkspaceComponents do
           </span>
         </div>
 
-        <div class={[
-          "rex-pane-actions rex-no-scrollbar flex shrink-0 items-center gap-0.5 transition-opacity",
-          if(not @focused?,
-            do: "lg:opacity-60 lg:group-hover/pane:opacity-100 lg:group-focus-within/pane:opacity-100"
-          )
-        ]}>
+        <div
+          id={"pane-actions-#{@block.id}"}
+          data-preserve-scroll
+          class={[
+            "rex-pane-actions rex-no-scrollbar flex shrink-0 items-center gap-0.5 transition-opacity",
+            if(not @focused?,
+              do:
+                "lg:opacity-60 lg:group-hover/pane:opacity-100 lg:group-focus-within/pane:opacity-100"
+            )
+          ]}
+        >
+          <button
+            :if={@dockable}
+            type="button"
+            phx-click="dock_block"
+            phx-value-block_id={@block.id}
+            title={if @dock_in_new_tab, do: "Dock pane in a new tab", else: "Dock pane"}
+            data-testid={"dock-pane-#{@block.id}"}
+            class="rex-quiet-control rounded px-1.5 py-1 text-[10px]"
+          >
+            {if @dock_in_new_tab, do: "Dock in new tab", else: "Dock"}
+          </button>
           <button
             :if={@block.terminal?}
             type="button"
@@ -330,6 +348,8 @@ defmodule RexWebWeb.WorkspaceComponents do
           search_block_id={@search_block_id}
           search_query={@search_query}
           mobile_focus_only={@mobile_focus_only}
+          dockable={@dockable}
+          dock_in_new_tab={@dock_in_new_tab}
         />
       </div>
 
@@ -369,6 +389,8 @@ defmodule RexWebWeb.WorkspaceComponents do
           search_block_id={@search_block_id}
           search_query={@search_query}
           mobile_focus_only={@mobile_focus_only}
+          dockable={@dockable}
+          dock_in_new_tab={@dock_in_new_tab}
         />
       </div>
     </div>

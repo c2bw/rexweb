@@ -114,3 +114,5 @@ The [browser and isolated Rex test guide](../e2e/README.md) documents the checke
 ## M7 recovery and fidelity evidence
 
 The browser suite includes restart, input, renderer, and capacity checks. Browser retention defaults to 5,000 scrollback lines and can be set with `REXWEB_SCROLLBACK_LINES`. The indicator marks when the browser's history limit is reached. The pinned Ghostty formatter formats the active screen, so prior contents of an inactive screen are outside the verified restore contract. [Pinned formatter API](https://github.com/ghostty-org/ghostty/blob/90c60853de95b1131cb560f443e429b22950bf1f/include/ghostty/vt/formatter.h)
+
+Floating pane movement and docking use LiveView control events. A position update sends normalized coordinates on drag release or a keyboard move. Docking moves the existing Rex block, and any renderer attachment follows the existing terminal grant and snapshot flow.

@@ -612,3 +612,7 @@ button, a, select, input, [role="button"] {
     border-left-color: #fb7185;
   }
 }
+
+[data-preserve-scroll] {
+  overflow-anchor: none;
+}

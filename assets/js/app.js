@@ -24,6 +24,8 @@ import {Socket} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/rex_web"
 import {TerminalHook} from "./terminal/terminal_hook"
+import {workspacePatchState} from "./hooks/workspace_patch_state"
+import {FloatingLayerHook} from "./hooks/floating_layer"
 import {SplitPaneHook} from "./hooks/split_pane"
 import {PreferencesHook, AppearanceControlsHook, applyChromeTheme} from "./hooks/preferences"
 import {CommandPaletteHook} from "./hooks/command_palette"
@@ -61,6 +63,7 @@ const WorkspaceSelection = {
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
+  dom: workspacePatchState,
   params: () => {
     let workspace_session = null
     try {
@@ -74,6 +77,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     ...colocatedHooks,
     TerminalHook,
     SplitPaneHook,
+    FloatingLayerHook,
     PreferencesHook,
     AppearanceControlsHook,
     CommandPaletteHook,

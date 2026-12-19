@@ -10,13 +10,12 @@ defmodule RexWebWeb.CommandPalette do
   attr :open, :boolean, required: true
   attr :query, :string, default: ""
   attr :entries, :list, default: []
-  attr :selected_index, :integer, default: 0
+  attr :selected_id, :string, default: nil
   attr :pending_confirm, :map, default: nil
   attr :pending_input, :map, default: nil
 
   def command_palette(assigns) do
-    selected_entry = Enum.at(assigns.entries, assigns.selected_index)
-    active_descendant = if selected_entry, do: "palette-opt-#{selected_entry.id}", else: nil
+    active_descendant = if assigns.selected_id, do: "palette-opt-#{assigns.selected_id}"
 
     assigns =
       assigns
@@ -153,6 +152,7 @@ defmodule RexWebWeb.CommandPalette do
 
           <div
             id="command-palette-list"
+            data-preserve-scroll
             role="listbox"
             aria-label="Available commands"
             class="max-h-80 overflow-y-auto py-1.5"
@@ -167,29 +167,24 @@ defmodule RexWebWeb.CommandPalette do
               </div>
 
               <button
-                :for={{entry, idx} <- section_entries}
+                :for={entry <- section_entries}
                 id={"palette-opt-#{entry.id}"}
                 type="button"
                 role="option"
-                aria-selected={to_string(idx == @selected_index)}
+                aria-selected={to_string(entry.id == @selected_id)}
                 aria-disabled={to_string(not entry.available?)}
                 disabled={not entry.available?}
                 phx-click="palette_select"
                 phx-value-action_id={entry.id}
                 data-testid={"palette-item-#{entry.id}"}
-                data-selected={to_string(idx == @selected_index)}
+                data-selected={to_string(entry.id == @selected_id)}
                 class={[
                   "w-full text-left px-3 py-2 flex items-center justify-between gap-3 transition-colors border-l-2",
-                  cond do
-                    not entry.available? ->
-                      "opacity-50 cursor-not-allowed rex-text-muted border-transparent"
-
-                    idx == @selected_index ->
-                      "rex-session-selected border-[var(--rex-mint)]"
-
-                    true ->
-                      "border-transparent hover:bg-[var(--rex-elevated)]"
-                  end
+                  if(!entry.available?, do: "opacity-50 cursor-not-allowed rex-text-muted"),
+                  if(entry.id == @selected_id,
+                    do: "rex-session-selected border-[var(--rex-mint)]",
+                    else: "border-transparent enabled:hover:bg-[var(--rex-elevated)]"
+                  )
                 ]}
               >
                 <div class="min-w-0">
@@ -230,22 +225,21 @@ defmodule RexWebWeb.CommandPalette do
 
   defp group_entries(entries, query) do
     trimmed = String.trim(query || "")
-    indexed = Enum.with_index(entries)
 
     if trimmed == "" do
-      {recents, rest} = Enum.split_with(indexed, fn {entry, _idx} -> entry.recent? end)
+      {recents, rest} = Enum.split_with(entries, & &1.recent?)
 
       recent_group =
         if recents == [], do: [], else: [{"Recent", recents}]
 
       other_groups =
         rest
-        |> Enum.chunk_by(fn {entry, _idx} -> entry.group_label end)
-        |> Enum.map(fn [{first, _} | _] = chunk -> {first.group_label, chunk} end)
+        |> Enum.chunk_by(& &1.group_label)
+        |> Enum.map(fn [first | _] = chunk -> {first.group_label, chunk} end)
 
       recent_group ++ other_groups
     else
-      if indexed == [], do: [], else: [{"Matching Commands", indexed}]
+      if entries == [], do: [], else: [{"Matching Commands", entries}]
     end
   end
 end

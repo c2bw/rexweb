@@ -539,6 +539,31 @@ test("resnapshots after the browser is suspended during a terminal disconnect", 
   });
 });
 
+test("keeps the palette choice, focus, and manual scroll through a LiveView patch", async ({ page }) => {
+  await login(page);
+  await connected(page);
+  await page.getByTestId("open-palette-btn").click();
+  const input = page.getByTestId("command-palette-input");
+  const list = page.getByRole("listbox", { name: "Available commands" });
+  await expect(input).toBeFocused();
+  const first = await input.getAttribute("aria-activedescendant");
+  await input.press("ArrowDown");
+  await expect(input).not.toHaveAttribute("aria-activedescendant", first);
+  const choice = await input.getAttribute("aria-activedescendant");
+  const top = await list.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  });
+  expect(top).toBeGreaterThan(0);
+
+  // Trigger a workspace patch while the palette has keyboard focus.
+  await page.getByTestId("toggle-zen-btn").evaluate((button) => button.click());
+  await expect(page.locator("#rexweb-workspace")).toHaveAttribute("data-zen", "true");
+  await expect(input).toBeFocused();
+  await expect(input).toHaveAttribute("aria-activedescendant", choice);
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(top);
+});
+
 test("command palette drives workspace, splits, tabs, search, zoom, and destructive confirm via keyboard only", async ({ page }) => {
   await login(page);
   await connected(page);

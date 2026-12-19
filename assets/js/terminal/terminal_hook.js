@@ -339,7 +339,7 @@ export const TerminalHook = {
     });
 
     this.handleEvent("terminal:focus", (payload) => {
-      if (payload.block_id === this.blockId && this.term) {
+      if (payload.block_id === this.blockId && this.term && !this.hasActiveOverlay()) {
         this.activateTerminal();
         this.term.focus();
       }
@@ -986,6 +986,13 @@ export const TerminalHook = {
     };
   },
 
+  hasActiveOverlay() {
+    const workspace = this.el.closest("#rexweb-workspace");
+    const overlay = document.getElementById(workspace?.dataset.overlay || "");
+    return overlay?.getClientRects().length &&
+      (!overlay.hasAttribute("data-mobile-overlay") || getComputedStyle(overlay).position === "fixed");
+  },
+
   restart({ takeover = false, focusOnConnect = true } = {}) {
     if (!this.term) {
       this.pendingRestart = {
@@ -1282,7 +1289,11 @@ export const TerminalHook = {
           this.scheduleResize();
           this.scrollMobileToBottom?.();
           this.startHeartbeat(attempt);
-          if (attempt.focusOnConnect && this.el.dataset.focused === "true") this.term.focus();
+          const active = document.activeElement;
+          if (attempt.focusOnConnect && this.el.dataset.focused === "true" &&
+              !this.hasActiveOverlay() && (active === document.body || this.el.contains(active))) {
+            this.term.focus();
+          }
           this.refreshTheme();
         });
       });

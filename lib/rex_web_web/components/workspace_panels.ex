@@ -33,7 +33,11 @@ defmodule RexWebWeb.WorkspacePanels do
       aria-labelledby="custom-scripts-heading"
       class="rex-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-[1px]"
     >
-      <div class="rex-panel w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-xl border text-sm">
+      <div
+        id="custom-scripts-scroll"
+        data-preserve-scroll
+        class="rex-panel w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-xl border text-sm"
+      >
         <div class="rex-panel-header flex items-center justify-between gap-3 border-b px-4 py-3">
           <h2 id="custom-scripts-heading" class="font-semibold">Custom scripts</h2>
           <button
@@ -274,7 +278,11 @@ defmodule RexWebWeb.WorkspacePanels do
             class="space-y-3"
           >
             <h3 class="font-semibold wrap-anywhere">{@selection["title"]}</h3>
-            <pre class="rex-input max-h-32 overflow-y-auto rounded-md px-3 py-2 font-sans whitespace-pre-wrap wrap-anywhere">{@selection["script_prompt"]}</pre>
+            <pre
+              id="script-prompt-scroll"
+              data-preserve-scroll={@selection["id"]}
+              class="rex-input max-h-32 overflow-y-auto rounded-md px-3 py-2 font-sans whitespace-pre-wrap wrap-anywhere"
+            >{@selection["script_prompt"]}</pre>
             <div class="space-y-2">
               <div
                 :for={
@@ -436,7 +444,11 @@ defmodule RexWebWeb.WorkspacePanels do
       data-testid="appearance-modal"
       class="rex-backdrop fixed inset-0 z-50 backdrop-blur-[1px] flex items-center justify-center p-4"
     >
-      <div class="rex-panel w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-xl border text-xs">
+      <div
+        id="appearance-scroll"
+        data-preserve-scroll
+        class="rex-panel w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-xl border text-xs"
+      >
         <div class="rex-panel-header px-4 py-3 border-b flex items-center justify-between gap-3">
           <div>
             <h2 class="text-sm font-semibold">Terminal Appearance</h2>
@@ -618,7 +630,11 @@ defmodule RexWebWeb.WorkspacePanels do
           </button>
         </div>
 
-        <div class="p-4 border-b rex-border space-y-2.5 max-h-[58%] overflow-y-auto">
+        <div
+          id="hosts-scroll"
+          data-preserve-scroll
+          class="p-4 border-b rex-border space-y-2.5 max-h-[58%] overflow-y-auto"
+        >
           <div class="flex items-center justify-between">
             <h3 class="text-xs font-semibold uppercase tracking-wider rex-text-muted">Hosts</h3>
             <button
@@ -1111,7 +1127,11 @@ defmodule RexWebWeb.WorkspacePanels do
             </button>
           </div>
 
-          <div class="flex-1 overflow-y-auto space-y-2 pr-0.5">
+          <div
+            id="activity-scroll"
+            data-preserve-scroll={@activity_filter}
+            class="flex-1 overflow-y-auto space-y-2 pr-0.5"
+          >
             <div
               :if={@activity_entries == []}
               class="rex-card rounded-lg px-4 py-8 text-center text-xs rex-text-muted"
@@ -1217,7 +1237,11 @@ defmodule RexWebWeb.WorkspacePanels do
       data-testid="forwards-modal"
       class="rex-backdrop fixed inset-0 z-50 backdrop-blur-[1px] flex items-center justify-center p-4"
     >
-      <div class="rex-panel w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-xl border text-xs">
+      <div
+        id="forwards-transfers-scroll"
+        data-preserve-scroll
+        class="rex-panel w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-xl border text-xs"
+      >
         <div class="rex-panel-header px-4 py-3 border-b flex items-center justify-between gap-3">
           <div>
             <h2 class="text-sm font-semibold">Loopback Forwards &amp; File Transfers</h2>
@@ -1317,7 +1341,11 @@ defmodule RexWebWeb.WorkspacePanels do
               </button>
             </div>
 
-            <div class="space-y-1.5 max-h-40 overflow-y-auto">
+            <div
+              id="forwards-scroll"
+              data-preserve-scroll
+              class="space-y-1.5 max-h-40 overflow-y-auto"
+            >
               <div :if={@forwards == []} class="text-zinc-500 py-2">
                 No active loopback forwards.
               </div>
@@ -1381,7 +1409,12 @@ defmodule RexWebWeb.WorkspacePanels do
               </button>
             </form>
 
-            <div :if={@transfers != []} class="space-y-1.5 max-h-36 overflow-y-auto">
+            <div
+              :if={@transfers != []}
+              id="transfers-scroll"
+              data-preserve-scroll
+              class="space-y-1.5 max-h-36 overflow-y-auto"
+            >
               <div
                 :for={tr <- @transfers}
                 data-testid={"transfer-row-#{tr.id}"}

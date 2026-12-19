@@ -64,6 +64,26 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
     assert render(explicit) =~ "Requested host &#39;missing-host&#39; is unavailable"
   end
 
+  test "replaying a palette query retains the highlighted command", %{
+    conn: conn,
+    password: password
+  } do
+    {view, _} = mount_workspace(conn, password)
+    view |> element("#workspace-palette-button") |> render_click()
+    render_hook(view, "palette_search", %{"query" => "pane"})
+    initial = :sys.get_state(view.pid).socket.assigns.palette_selected_id
+    render_hook(view, "palette_move", %{"delta" => 1})
+    selected = :sys.get_state(view.pid).socket.assigns.palette_selected_id
+    assert is_binary(selected) and selected != initial
+
+    render_hook(view, "palette_search", %{"query" => "pane"})
+
+    assert has_element?(
+             view,
+             ~s([role="option"][data-selected="true"][id="palette-opt-#{selected}"])
+           )
+  end
+
   test "reported agent state updates its pane and tab through change and removal events", %{
     conn: conn,
     password: password

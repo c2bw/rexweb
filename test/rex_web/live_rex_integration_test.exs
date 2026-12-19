@@ -299,11 +299,21 @@ defmodule RexWeb.LiveRexIntegrationTest do
       {:ok, %{blocks: [target2 | _]}} = SDK.split_block(client, target1, :horizontal, focus: true)
       assert {:ok, _} = SDK.swap_blocks(client, target1, target2)
 
-      # Float a pane, minimize, restore, and close layer
+      # Float and reposition a live pane, then move that same block back into the tiled tree.
       {:ok, %{id: layer_id}} = SDK.float_block(client, target2, {0.2, 0.2, 0.5, 0.5})
+      assert {:ok, _} = SDK.resize_layer(client, sid1, layer_id, {0.35, 0.1, 0.5, 0.5})
+      assert {:ok, floated} = SDK.session_view(client, sid1)
+
+      assert Enum.any?(hd(floated["windows"])["layers"], fn layer ->
+               layer["layer_id"] == layer_id and layer["bounds"] == [0.35, 0.1, 0.5, 0.5]
+             end)
+
       assert {:ok, _} = SDK.set_layer_state(client, sid1, layer_id, :minimized, [])
       assert {:ok, _} = SDK.set_layer_state(client, sid1, layer_id, :normal, focus: true)
-      assert {:ok, _} = SDK.close_layer(client, sid1, layer_id)
+      assert {:ok, _} = SDK.move_block(client, target2, target1, direction: :horizontal)
+      assert {:ok, docked} = SDK.session_view(client, sid1)
+      assert [%{"kind" => "tiled", "blocks" => blocks}] = hd(docked["windows"])["layers"]
+      assert Enum.any?(blocks, &(&1["block_id"] == target2.block_id))
 
       # Create second tab, reorder it, and transfer it to session 2
       {:ok, win2} = SDK.create_window(client, sid1, label: "transfer-tab", focus: true)

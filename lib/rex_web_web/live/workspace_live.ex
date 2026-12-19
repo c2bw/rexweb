@@ -57,7 +57,7 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:search_query, "")
       |> assign(:palette_open, false)
       |> assign(:palette_query, "")
-      |> assign(:palette_selected_index, 0)
+      |> assign(:palette_selected_id, nil)
       |> assign(:recent_actions, [])
       |> assign(:pending_confirm, nil)
       |> assign(:pending_input, nil)
@@ -509,32 +509,37 @@ defmodule RexWebWeb.WorkspaceLive do
 
   @impl true
   def handle_event("palette_search", %{"query" => query}, socket) when is_binary(query) do
-    {:noreply,
-     socket
-     |> assign(:palette_query, query)
-     |> assign(:palette_selected_index, 0)}
+    {:noreply, change_palette_query(socket, query)}
   end
 
   @impl true
-  def handle_event("palette_move", %{"delta" => delta}, socket) when is_integer(delta) do
+  def handle_event("palette_move", %{"delta" => delta}, socket) when delta in [-1, 1] do
     entries = palette_entries(socket)
-    count = length(entries)
+    selected = selected_palette_entry(entries, socket.assigns.palette_selected_id)
+    available = Enum.filter(entries, & &1.available?)
 
-    next_index =
-      if count == 0 do
-        0
-      else
-        rem(socket.assigns.palette_selected_index + delta + count, count)
-      end
+    case available do
+      [] ->
+        {:noreply, socket}
 
-    {:noreply, assign(socket, :palette_selected_index, next_index)}
+      _ ->
+        index = Enum.find_index(available, &(&1.id == selected.id))
+
+        next =
+          if index,
+            do: Enum.at(available, Integer.mod(index + delta, length(available))),
+            else: hd(available)
+
+        {:noreply,
+         socket |> assign(:palette_selected_id, next.id) |> push_event("palette:reveal", %{})}
+    end
   end
 
   @impl true
-  def handle_event("palette_submit", _params, socket) do
-    entries = palette_entries(socket)
+  def handle_event("palette_submit", params, socket) do
+    socket = change_palette_query(socket, Map.get(params, "query", socket.assigns.palette_query))
 
-    case Enum.at(entries, socket.assigns.palette_selected_index) do
+    case selected_palette_entry(palette_entries(socket), socket.assigns.palette_selected_id) do
       %{available?: true, action: action} ->
         {:noreply, trigger_palette_action(socket, action)}
 
@@ -941,6 +946,38 @@ defmodule RexWebWeb.WorkspaceLive do
           {:error, reason} ->
             {:noreply, assign(socket, :error_banner, "Move tab failed: #{reason}")}
         end
+    end
+  end
+
+  @impl true
+  def handle_event("layer_move", %{"layer_id" => lid, "x" => x, "y" => y}, socket)
+      when is_binary(lid) and is_number(x) and is_number(y) do
+    result =
+      case socket.assigns.controller do
+        nil -> {:error, "Workspace not connected"}
+        ctrl -> WorkspaceController.move_layer(ctrl, lid, x, y)
+      end
+
+    case result do
+      :ok ->
+        {:reply, %{ok: true}, assign(socket, :error_banner, nil)}
+
+      {:error, reason} ->
+        {:reply, %{ok: false}, assign(socket, :error_banner, "Move layer failed: #{reason}")}
+    end
+  end
+
+  @impl true
+  def handle_event("dock_block", %{"block_id" => bid}, socket) when is_binary(bid) do
+    result =
+      case socket.assigns.controller do
+        nil -> {:error, "Workspace not connected"}
+        ctrl -> WorkspaceController.dock_block(ctrl, bid)
+      end
+
+    case result do
+      :ok -> {:noreply, assign(socket, :error_banner, nil)}
+      {:error, reason} -> {:noreply, assign(socket, :error_banner, "Dock pane failed: #{reason}")}
     end
   end
 
@@ -1863,6 +1900,14 @@ defmodule RexWebWeb.WorkspaceLive do
         activity_counts: activity_counts
       )
 
+    entries = if assigns.palette_open, do: palette_entries(assigns), else: []
+
+    assigns =
+      assign(assigns,
+        palette_entries: entries,
+        palette_selection: selected_palette_entry(entries, assigns.palette_selected_id)
+      )
+
     ~H"""
     <div
       id="rexweb-workspace"
@@ -2228,6 +2273,7 @@ defmodule RexWebWeb.WorkspaceLive do
 
           <div
             id="workspace-session-list"
+            data-preserve-scroll={@host_generation}
             phx-hook="SessionDragHook"
             data-host-generation={@host_generation}
             class="flex-1 overflow-y-auto px-2 pb-2 space-y-1"
@@ -2388,9 +2434,14 @@ defmodule RexWebWeb.WorkspaceLive do
             phx-hook="TabDragHook"
             class="rex-tab-bar min-w-0 shrink-0 border-b px-2 flex items-center justify-between gap-2 text-xs"
           >
-            <div class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rex-no-scrollbar">
+            <div
+              id="workspace-tabs"
+              data-preserve-scroll={@selected_session_id}
+              class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rex-no-scrollbar"
+            >
               <div
                 :for={win <- @view.windows}
+                id={"workspace-tab-#{win.id}"}
                 draggable="true"
                 data-window-id={win.id}
                 class={[
@@ -2506,9 +2557,14 @@ defmodule RexWebWeb.WorkspaceLive do
             data-testid="mobile-pane-switcher"
             class="rex-pane-switcher lg:hidden shrink-0 border-b px-2 py-1 flex items-center gap-2 text-xs"
           >
-            <div class="rex-no-scrollbar flex flex-1 items-center gap-1 overflow-x-auto min-w-0">
+            <div
+              id="mobile-pane-list"
+              data-preserve-scroll={@active_window.id}
+              class="rex-no-scrollbar flex flex-1 items-center gap-1 overflow-x-auto min-w-0"
+            >
               <button
                 :for={{bid, idx} <- Enum.with_index(@active_window.terminal_ids, 1)}
+                id={"mobile-pane-#{bid}"}
                 type="button"
                 phx-click="focus_block"
                 phx-value-block_id={bid}
@@ -2622,11 +2678,22 @@ defmodule RexWebWeb.WorkspaceLive do
               }
               id={"floating-layer-#{layer.id}"}
               data-testid={"floating-layer-#{layer.id}"}
+              phx-hook="FloatingLayerHook"
+              data-layer-id={layer.id}
+              data-bounds={layer.bounds |> Tuple.to_list() |> Enum.join(",")}
               style={floating_layer_style(layer.bounds, z_idx)}
               class="absolute rounded-md border border-emerald-600/60 bg-zinc-950/95 shadow-2xl flex flex-col overflow-hidden"
             >
               <div class="rex-pane-header h-7 shrink-0 border-b px-2 flex items-center justify-between text-[10px]">
-                <span class="truncate font-mono">Floating · {layer.id}</span>
+                <button
+                  type="button"
+                  data-layer-drag-handle
+                  aria-label="Move floating layer with the arrow keys"
+                  title="Drag to move, or use the arrow keys"
+                  class="rex-quiet-control touch-none select-none cursor-grab active:cursor-grabbing flex-1 min-w-0 h-full truncate text-left font-mono"
+                >
+                  Floating · {layer.id}
+                </button>
                 <div class="flex items-center gap-0.5">
                   <button
                     type="button"
@@ -2663,6 +2730,8 @@ defmodule RexWebWeb.WorkspaceLive do
               <div class="flex-1 flex min-w-0 min-h-0">
                 <.layout_node
                   node={layer.tree}
+                  dockable={true}
+                  dock_in_new_tab={is_nil(@active_window.tree)}
                   host_id={@selected_host_id}
                   session_id={@selected_session_id}
                   focused_block_id={@active_window.focused_block_id}
@@ -2800,6 +2869,8 @@ defmodule RexWebWeb.WorkspaceLive do
             <form phx-submit="save_keymap_override" class="flex flex-wrap items-center gap-2">
               <select
                 name="action_id"
+                id="keymap-action-select"
+                data-preserve-choice
                 data-testid="keymap-action-select"
                 class="rex-input flex-1 min-w-[160px] rounded-md px-2 py-1 font-mono"
               >
@@ -2835,7 +2906,7 @@ defmodule RexWebWeb.WorkspaceLive do
               </button>
             </form>
           </div>
-          <div class="flex-1 overflow-y-auto p-4 space-y-2">
+          <div id="keymap-bindings" data-preserve-scroll class="flex-1 overflow-y-auto p-4 space-y-2">
             <div
               :for={b <- Keymap.defaults()}
               class="flex items-center justify-between border-b rex-border pb-1.5"
@@ -2916,8 +2987,8 @@ defmodule RexWebWeb.WorkspaceLive do
       <.command_palette
         open={@palette_open}
         query={@palette_query}
-        entries={if(@palette_open, do: palette_entries(assigns), else: [])}
-        selected_index={@palette_selected_index}
+        entries={@palette_entries}
+        selected_id={@palette_selection && @palette_selection.id}
         pending_confirm={@pending_confirm}
         pending_input={@pending_input}
       />
@@ -2941,9 +3012,12 @@ defmodule RexWebWeb.WorkspaceLive do
     socket
     |> assign(:palette_open, true)
     |> assign(:palette_query, "")
-    |> assign(:palette_selected_index, 0)
     |> assign(:pending_input, nil)
     |> assign(:pending_confirm, nil)
+    |> then(fn socket ->
+      selected = selected_palette_entry(palette_entries(socket), nil)
+      assign(socket, :palette_selected_id, selected && selected.id)
+    end)
   end
 
   defp close_palette(socket) do
@@ -3017,7 +3091,7 @@ defmodule RexWebWeb.WorkspaceLive do
     socket
     |> assign(:palette_open, false)
     |> assign(:palette_query, "")
-    |> assign(:palette_selected_index, 0)
+    |> assign(:palette_selected_id, nil)
     |> assign(:pending_input, nil)
   end
 
@@ -3317,6 +3391,23 @@ defmodule RexWebWeb.WorkspaceLive do
   defp palette_entries(assigns) when is_map(assigns) do
     ctx = Context.from_assigns(assigns)
     Registry.list_for_palette(ctx, assigns.palette_query, assigns.recent_actions)
+  end
+
+  defp change_palette_query(socket, query)
+       when is_binary(query) and query != socket.assigns.palette_query do
+    socket = assign(socket, :palette_query, query)
+    selected = selected_palette_entry(palette_entries(socket), socket.assigns.palette_selected_id)
+
+    socket
+    |> assign(:palette_selected_id, selected && selected.id)
+    |> push_event("palette:reveal", %{})
+  end
+
+  defp change_palette_query(socket, _query), do: socket
+
+  defp selected_palette_entry(entries, selected_id) do
+    Enum.find(entries, &(&1.id == selected_id)) ||
+      Enum.find(entries, & &1.available?) || List.first(entries)
   end
 
   defp floating_layer_style({x, y, w, h}, z_idx) do

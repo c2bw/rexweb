@@ -16,10 +16,9 @@ export const CommandPaletteHook = {
 
     this.el.addEventListener("keydown", this.onKeyDown);
     this.el.addEventListener("click", this.onClickBackdrop);
-  },
-
-  updated() {
-    this.el.querySelector('[data-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    this.handleEvent("palette:reveal", () => {
+      this.el.querySelector('[data-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    });
   },
 
   destroyed() {

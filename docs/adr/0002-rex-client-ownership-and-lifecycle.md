@@ -24,3 +24,5 @@ In `rex_ex` 0.1.0, `RexEx.Terminals.subscribe_stream/3` shares one Rex data conn
 M7 adds bounded reconnect with a fresh terminal attachment and a fresh control client after a workspace event gap. The browser retains the selected session in per-tab session storage and Rex supplies the active window and focused pane on attachment. A missing session falls back to an available session with a visible notice. [browser and isolated Rex test guide](../../e2e/README.md)
 
 The sessions sidebar uses the connected Rex host's session order. A reorder is a control-plane mutation through `RexEx.Sessions.move/3`, followed by a fresh session list. The workspace keeps its current session attachment during the move.
+
+Floating layers are repositioned through the control plane with `RexEx.Layers.resize/4`. Docking uses `RexEx.Blocks.move/4` beside a tiled pane and preserves the original block and its process. When the current tab has an empty tiled layout, RexWeb creates a tab with a shell to provide the required tiled anchor.

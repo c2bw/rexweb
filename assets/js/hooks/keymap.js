@@ -398,7 +398,13 @@ export const KeymapHook = {
       this.overlay = overlay;
       if (overlay) this.focusOverlay(overlay);
     } else if (overlay && !overlay.contains(document.activeElement)) {
-      this.focusOverlay(overlay);
+      const replacement = previousFocus?.id && document.getElementById(previousFocus.id);
+      if (replacement && overlay.contains(replacement) &&
+          replacement.getClientRects().length && !replacement.matches(":disabled")) {
+        this.focusControl(replacement);
+      } else {
+        this.focusOverlay(overlay);
+      }
     }
   },
 

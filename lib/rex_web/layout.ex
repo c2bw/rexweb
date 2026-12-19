@@ -101,6 +101,11 @@ defmodule RexWeb.Layout do
 
   def active_window(_), do: nil
 
+  @doc "Returns the first block ID in layout order, or nil for an empty tree."
+  def first_leaf_id({:leaf, %{id: id}}), do: id
+  def first_leaf_id({:split, %{before: b}}), do: first_leaf_id(b)
+  def first_leaf_id(_), do: nil
+
   @doc """
   Returns true if `block_id` is a terminal block present in the projected view.
   """
@@ -385,10 +390,6 @@ defmodule RexWeb.Layout do
   defp collect_leaves({:split, %{before: b, after: a}}) do
     collect_leaves(b) ++ collect_leaves(a)
   end
-
-  defp first_leaf_id({:leaf, %{id: id}}), do: id
-  defp first_leaf_id({:split, %{before: b}}), do: first_leaf_id(b)
-  defp first_leaf_id(_), do: nil
 
   defp first_window_id([%{id: id} | _]), do: id
   defp first_window_id(_), do: nil

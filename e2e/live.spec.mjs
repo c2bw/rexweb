@@ -57,6 +57,45 @@ test("updates agent badges when Rex reports Done, Working, and Idle in an open s
   await expect(paneStatus).toHaveCount(0);
 });
 
+test("moves a floating pane and docks the same terminal back into tiles", async ({ page }) => {
+  await start(page, "agent-status");
+  const floatFocused = async () => {
+    await page.getByTestId("open-palette-btn").click();
+    await page.getByTestId("palette-item-pane.float").click();
+    const layer = page.locator("[data-layer-id]");
+    await expect(layer).toHaveCount(1);
+    return layer;
+  };
+
+  // With no tiled anchor, docking opens a tab and keeps the original terminal.
+  let layer = await floatFocused();
+  const original = await layer.locator(".rex-terminal-host").getAttribute("id");
+  await layer.getByRole("button", { name: "Dock in new tab", exact: true }).click();
+  await expect(layer).toHaveCount(0);
+  await expect(page.locator(".rex-terminal-host")).toHaveCount(2);
+  await expect(page.locator(`[id="${original}"]`)).toBeVisible();
+
+  layer = await floatFocused();
+  const moved = await layer.locator(".rex-terminal-host").getAttribute("id");
+  const handle = layer.locator("[data-layer-drag-handle]");
+  const previous = await layer.getAttribute("data-bounds");
+  const box = await handle.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2 + 35, { steps: 6 });
+  await page.mouse.up();
+  await expect(layer).not.toHaveAttribute("data-bounds", previous);
+
+  const dragged = await layer.getAttribute("data-bounds");
+  await handle.press("ArrowRight");
+  await expect(layer).not.toHaveAttribute("data-bounds", dragged);
+
+  await layer.getByRole("button", { name: "Dock", exact: true }).click();
+  await expect(layer).toHaveCount(0);
+  await expect(page.locator(".rex-terminal-host")).toHaveCount(2);
+  await expect(page.locator(`[id="${moved}"]`)).toBeVisible();
+});
+
 test("renders shell ANSI/Unicode, resizes the PTY and retains its process across browser closure", async ({ page, context }) => {
   await start(page, "shell");
   const marker = `M6_SHELL_${test.info().project.name}:`;
