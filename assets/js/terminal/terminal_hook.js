@@ -29,6 +29,8 @@ import {
 } from "./protocol.js";
 
 const RESIZE_DEBOUNCE_MS = 150;
+const FIT_RETRY_MS = 750;
+const MAX_FIT_RETRIES = 2;
 const MAX_WS_BUFFERED_BYTES = 6 * 256 * 1024 + 128;
 const MAX_PENDING_INPUTS = 64;
 const MAX_QUEUED_EVENTS = 4096;
@@ -1014,7 +1016,7 @@ export const TerminalHook = {
       inputQueue: [],
       inputBytes: 0,
       inputInFlight: null,
-      lastSentSize: null,
+      fitRetries: 0,
       focusOnConnect,
     };
     this.attempt = attempt;
@@ -1066,6 +1068,7 @@ export const TerminalHook = {
     this.attempt = null;
     if (attempt) {
       clearTimeout(attempt.deadline);
+      clearTimeout(attempt.fitTimer);
       clearTimeout(attempt.pongDeadline);
       clearInterval(attempt.heartbeat);
       if (attempt.inputInFlight) this.setInputNotice("Input outcome unknown after disconnect", "outcome");
@@ -1227,12 +1230,17 @@ export const TerminalHook = {
         break;
 
       case "closed":
-        this.endAttachment("closed", "Terminal stream closed");
+        if (attempt.exited) this.endAttachment("closed", this.statusText);
+        else if (msg.reason === "upstream_closed") this.scheduleRetry("Terminal stream interrupted");
+        else this.endAttachment("closed", "Terminal stream closed");
         break;
 
       case "error":
         if (msg.code === "resize_failed") {
-          attempt.lastSentSize = null;
+          if (msg.message === "read_only") {
+            clearTimeout(attempt.fitTimer);
+            attempt.fitTimer = null;
+          }
           if (msg.message !== "read_only") this.setInputNotice(`Resize rejected: ${msg.message}`, "resize");
         } else if (BLOCKED_ERRORS.has(msg.code)) {
           this.endAttachment("blocked", msg.message);
@@ -1464,7 +1472,8 @@ export const TerminalHook = {
   applyResize({ cols, rows, owner, cell_width_px, cell_height_px }) {
     if (!Number.isInteger(cols) || cols < 1 || cols > 1000 ||
         !Number.isInteger(rows) || rows < 1 || rows > 1000) return;
-    if (this.attempt) this.attempt.lastSentSize = null;
+    // A delayed initial resize can arrive after the first fit request.
+    if (this.phase === "live" && this.attempt?.writable) this.retryFit(this.attempt);
     if (this.term.cols !== cols || this.term.rows !== rows) this.term.resize(cols, rows);
     this.setSize(cols, rows);
     this.scrollMobileToBottom?.();
@@ -1482,21 +1491,34 @@ export const TerminalHook = {
     clearTimeout(this.resizeTimer);
     const attempt = this.attempt;
     if (this.phase !== "live" || !attempt?.writable) return;
+    clearTimeout(attempt.fitTimer);
+    attempt.fitTimer = null;
+    attempt.fitRetries = 0;
     this.resizeTimer = setTimeout(() => {
       if (this.attempt === attempt) this.sendFitResize(attempt);
     }, RESIZE_DEBOUNCE_MS);
   },
 
+  retryFit(attempt) {
+    // Rex may have another size owner. Never keep competing for the PTY.
+    if (attempt.fitTimer || attempt.fitRetries >= MAX_FIT_RETRIES) return;
+    attempt.fitTimer = setTimeout(() => {
+      attempt.fitTimer = null;
+      if (this.attempt !== attempt || this.phase !== "live") return;
+      attempt.fitRetries++;
+      this.sendFitResize(attempt);
+    }, FIT_RETRY_MS * (attempt.fitRetries + 1));
+  },
+
   sendFitResize(attempt) {
     if (!attempt.writable || attempt.ws.readyState !== WebSocket.OPEN) return;
     const dims = this.fitAddon.proposeDimensions();
-    if (!dims?.cols || !dims.rows) return;
+    if (!dims?.cols || !dims.rows) return this.retryFit(attempt);
     const cols = Math.max(20, Math.min(300, dims.cols));
     const rows = Math.max(5, Math.min(120, dims.rows));
-    if (attempt.lastSentSize?.cols === cols && attempt.lastSentSize.rows === rows) return;
-    attempt.lastSentSize = { cols, rows };
     if (cols === this.term.cols && rows === this.term.rows) return;
     attempt.ws.send(JSON.stringify({ type: "resize", cols, rows }));
+    this.retryFit(attempt);
   },
 
   updated() {
