@@ -8,7 +8,7 @@ In `rex_ex` 0.1.0, `RexEx.Terminals.subscribe_stream/3` shares one Rex data conn
 
 ## Decision
 
-1. **Control plane (`WorkspaceLive`):** Each LiveView process maintains its own read-only `RexEx` control client for discovering server status, sessions, and blocks, stopping it in `terminate/2`.
+1. **Control plane (`WorkspaceLive`):** Each LiveView has a `WorkspaceController` with a dedicated Rex control client for discovering sessions, applying workspace mutations, and observing events. The controller monitors its owning LiveView and stops the client when it exits. For a custom script launch, the controller creates a terminal via `RexWeb.RexBackend` with a direct harness command. The assembled initial prompt and saved startup options are process arguments.
 2. **Data plane (`RexWeb.TerminalBridge`):** Each authenticated browser terminal WebSocket spawns a dedicated, temporary-restart `TerminalBridge` under `RexWeb.TerminalSupervisor`, which starts its own dedicated `RexEx` client.
    - Guarantees every attach and browser reload receives `starts_at: :beginning` with a fresh, authoritative `GHOSTSNP` snapshot.
    - Isolates per-attachment size requests and focus semantics.
@@ -22,3 +22,5 @@ In `rex_ex` 0.1.0, `RexEx.Terminals.subscribe_stream/3` shares one Rex data conn
 - Reconnect defaults to fresh resnapshot (new generation token) rather than experimental byte-offset resume.
 
 M7 adds bounded reconnect with a fresh terminal attachment and a fresh control client after a workspace event gap. The browser retains the selected session in per-tab session storage and Rex supplies the active window and focused pane on attachment. A missing session falls back to an available session with a visible notice. [browser and isolated Rex test guide](../../e2e/README.md)
+
+The sessions sidebar uses the connected Rex host's session order. A reorder is a control-plane mutation through `RexEx.Sessions.move/3`, followed by a fresh session list. The workspace keeps its current session attachment during the move.

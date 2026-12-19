@@ -129,6 +129,12 @@ defmodule RexWeb.HostRegistry do
     GenServer.call(server, {:put_preference, key, value})
   end
 
+  @doc "Changes a preference atomically using a pure function of its current value."
+  def update_preference(key, update, server \\ __MODULE__)
+      when is_binary(key) and is_function(update, 1) do
+    GenServer.call(server, {:update_preference, key, update})
+  end
+
   @doc """
   Validates a declarative host configuration map or list without silent fallback.
   Accepted shapes:
@@ -356,13 +362,24 @@ defmodule RexWeb.HostRegistry do
   end
 
   def handle_call({:put_preference, key, value}, _from, state) do
-    case persist_preference(state.store, key, value) do
-      :ok -> {:reply, :ok, %{state | preferences: Map.put(state.preferences, key, value)}}
+    write_preference(state, key, value)
+  end
+
+  def handle_call({:update_preference, key, update}, _from, state) do
+    case update.(Map.get(state.preferences, key)) do
+      {:ok, value} -> write_preference(state, key, value)
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
   # --- Helpers ---
+
+  defp write_preference(state, key, value) do
+    case persist_preference(state.store, key, value) do
+      :ok -> {:reply, :ok, %{state | preferences: Map.put(state.preferences, key, value)}}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
 
   defp maybe_open_store(nil), do: {:ok, nil}
   defp maybe_open_store(path), do: Store.open(path)

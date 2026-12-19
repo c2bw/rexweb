@@ -342,6 +342,18 @@ button, a, select, input, [role="button"] {
     color: var(--rex-mint-text);
   }
 
+  .rex-session[data-session-dragging] {
+    opacity: 0.55;
+  }
+
+  .rex-session[data-session-drop="before"] {
+    box-shadow: inset 0 2px var(--rex-mint-text);
+  }
+
+  .rex-session[data-session-drop="after"] {
+    box-shadow: inset 0 -2px var(--rex-mint-text);
+  }
+
   .rex-tab-bar {
     min-height: 2.35rem;
   }

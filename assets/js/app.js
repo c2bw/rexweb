@@ -30,6 +30,7 @@ import {CommandPaletteHook} from "./hooks/command_palette"
 import {KeymapHook} from "./hooks/keymap"
 import {MobileToolbarHook} from "./hooks/mobile_keyboard"
 import {TabDragHook} from "./hooks/tab_drag"
+import {SessionDragHook} from "./hooks/session_drag"
 
 applyChromeTheme()
 window.addEventListener("rexweb:prefs-changed", () => applyChromeTheme())
@@ -78,6 +79,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     CommandPaletteHook,
     MobileToolbarHook,
     TabDragHook,
+    SessionDragHook,
     WorkspaceSelection,
   },
 })

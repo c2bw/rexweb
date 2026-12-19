@@ -21,7 +21,16 @@ defmodule RexWebWeb.WorkspaceLive do
   alias RexWeb.Forwards.Manager, as: ForwardManager
   alias RexWeb.SSH.Manager, as: SSHManager
   alias RexWeb.Transfers.Manager, as: TransferManager
-  alias RexWeb.{Auth, HostRegistry, Layout, Preferences, ProgramStatus, WorkspaceController}
+
+  alias RexWeb.{
+    Auth,
+    CustomScripts,
+    HostRegistry,
+    Layout,
+    Preferences,
+    ProgramStatus,
+    WorkspaceController
+  }
 
   @impl true
   def mount(_params, _session, socket) do
@@ -62,6 +71,12 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:sidebar_collapsed, false)
       |> assign(:zen_mode, false)
       |> assign(:active_panel, nil)
+      |> assign(:script_selection, nil)
+      |> assign(:script_form, nil)
+      |> assign(:script_mode, nil)
+      |> assign(:script_harnesses, [])
+      |> stream(:custom_scripts, [], dom_id: &"custom-script-#{&1["id"]}")
+      |> stream(:script_harnesses_list, [], dom_id: &"script-harness-#{&1["id"]}")
       |> assign(:selected_host_id, default_host)
       |> assign(:host_generation, 0)
       |> assign(:host_revision, nil)
@@ -991,11 +1006,273 @@ defmodule RexWebWeb.WorkspaceLive do
     {:noreply, assign(socket, :session_filter, query)}
   end
 
+  def handle_event(
+        "reorder_session",
+        %{
+          "session_id" => sid,
+          "target_id" => target,
+          "position" => position,
+          "generation" => generation
+        },
+        %{assigns: %{controller: ctrl}} = socket
+      )
+      when is_pid(ctrl) and is_binary(sid) and is_binary(target) and is_integer(generation) and
+             position in ["before", "after"] do
+    error =
+      case WorkspaceController.move_session(ctrl, generation, sid, target, position) do
+        :ok ->
+          nil
+
+        {:error, :outcome_unknown} ->
+          "Rex did not confirm the session move. Check the current order."
+
+        {:error, "stale_host"} ->
+          "The Rex host changed. Try moving the session again."
+
+        {:error, "session_unavailable"} ->
+          "The session is no longer available."
+
+        {:error, _} ->
+          "Could not move the session."
+      end
+
+    {:noreply, assign(socket, :error_banner, error)}
+  end
+
+  def handle_event("reorder_session", _, socket), do: {:noreply, socket}
+
   @impl true
   def handle_event("open_panel", %{"panel" => panel}, socket)
-      when panel in ["appearance", "activity", "forwards"] do
+      when panel in ["appearance", "activity", "forwards", "custom_scripts"] do
     {:noreply, open_panel(socket, String.to_existing_atom(panel))}
   end
+
+  def handle_event("new_custom_script", _, %{assigns: %{active_panel: :custom_scripts}} = socket) do
+    {:noreply, open_script_form(socket, :edit, nil, %{"harness_id" => ""})}
+  end
+
+  def handle_event(
+        "edit_script_harness",
+        params,
+        %{assigns: %{active_panel: :custom_scripts, script_mode: nil}} = socket
+      ) do
+    case Map.fetch(params, "id") do
+      :error ->
+        {:noreply, open_script_form(socket, :harness, nil, %{})}
+
+      {:ok, id} ->
+        case Enum.find(CustomScripts.harnesses(), &(&1["id"] == id)) do
+          nil ->
+            {:noreply, script_list(socket, script_error(:harness_changed))}
+
+          harness ->
+            {:noreply, open_script_form(socket, :harness, harness, Map.drop(harness, ["id"]))}
+        end
+    end
+  end
+
+  def handle_event(
+        "save_script_harness",
+        %{"script" => params},
+        %{assigns: %{active_panel: :custom_scripts, script_mode: :harness}} = socket
+      )
+      when is_map(params) do
+    case CustomScripts.save_harness(socket.assigns.script_selection, params) do
+      :ok -> {:noreply, script_list(socket)}
+      {:error, reason} -> {:noreply, script_form_error(socket, params, reason)}
+    end
+  end
+
+  def handle_event(
+        "delete_script_harness",
+        _,
+        %{
+          assigns: %{
+            active_panel: :custom_scripts,
+            script_mode: :harness,
+            script_selection: %{} = harness
+          }
+        } = socket
+      ) do
+    case CustomScripts.delete_harness(harness) do
+      :ok ->
+        {:noreply, script_list(socket)}
+
+      {:error, :harness_changed} ->
+        {:noreply, script_list(socket, script_error(:harness_changed))}
+
+      {:error, _} ->
+        {:noreply, assign(socket, :panel_error, "Could not delete the coding harness.")}
+    end
+  end
+
+  def handle_event(
+        "select_custom_script",
+        %{"id" => id, "mode" => mode},
+        %{assigns: %{active_panel: :custom_scripts}} = socket
+      )
+      when mode in ["edit", "run"] do
+    socket = assign(socket, :script_harnesses, CustomScripts.harnesses())
+
+    socket =
+      case Enum.find(CustomScripts.list(), &(&1["id"] == id)) do
+        nil ->
+          script_list(socket, "This script was deleted in another tab.")
+
+        script when mode == "edit" ->
+          fields =
+            script
+            |> Map.take(["title", "script_prompt"])
+            |> Map.put(
+              "harness_id",
+              script_default_harness(script, socket.assigns.script_harnesses)
+            )
+
+          open_script_form(socket, :edit, script, fields)
+
+        script ->
+          destination = socket.assigns.selected_session_id || ""
+
+          open_script_form(socket, :run, script, %{
+            "destination" => destination,
+            "harness_id" => script_default_harness(script, socket.assigns.script_harnesses),
+            "script_messages" => CustomScripts.draft_messages(nil)
+          })
+      end
+
+    {:noreply, socket}
+  end
+
+  def handle_event(
+        "cancel_custom_script",
+        _,
+        %{assigns: %{active_panel: :custom_scripts}} = socket
+      ) do
+    {:noreply, script_list(socket)}
+  end
+
+  def handle_event(
+        "save_custom_script",
+        %{"script" => params},
+        %{assigns: %{active_panel: :custom_scripts, script_mode: :edit}} = socket
+      )
+      when is_map(params) do
+    case CustomScripts.save(socket.assigns.script_selection, params) do
+      :ok ->
+        {:noreply, script_list(socket)}
+
+      {:error, reason} ->
+        {:noreply, script_form_error(socket, params, reason)}
+    end
+  end
+
+  def handle_event(
+        "change_custom_script_run",
+        %{"script" => params},
+        %{assigns: %{active_panel: :custom_scripts, script_mode: :run}} = socket
+      )
+      when is_map(params) do
+    fields = Map.merge(socket.assigns.script_form.params, script_form_fields(params))
+    {:noreply, assign(socket, script_form: to_form(fields, as: :script), panel_error: nil)}
+  end
+
+  def handle_event(
+        "append_custom_script_message",
+        _,
+        %{assigns: %{active_panel: :custom_scripts, script_mode: :run}} = socket
+      ) do
+    fields = socket.assigns.script_form.params
+    messages = fields["script_messages"]
+    key = Enum.find(CustomScripts.message_keys(), &(not Map.has_key?(messages, &1)))
+
+    fields =
+      if key, do: Map.put(fields, "script_messages", Map.put(messages, key, "")), else: fields
+
+    {:noreply, assign(socket, :script_form, to_form(fields, as: :script))}
+  end
+
+  def handle_event(
+        "delete_custom_script",
+        _,
+        %{
+          assigns: %{
+            active_panel: :custom_scripts,
+            script_mode: :edit,
+            script_selection: %{} = script
+          }
+        } = socket
+      ) do
+    case CustomScripts.delete(script) do
+      :ok -> {:noreply, script_list(socket)}
+      {:error, :script_changed} -> {:noreply, script_list(socket, script_error(:script_changed))}
+      {:error, _} -> {:noreply, assign(socket, :panel_error, "Could not delete the script.")}
+    end
+  end
+
+  def handle_event(
+        "launch_custom_script",
+        %{"script" => params},
+        %{assigns: %{active_panel: :custom_scripts, script_mode: :run, script_selection: script}} =
+          socket
+      )
+      when is_map(params) do
+    harnesses = CustomScripts.harnesses()
+    harness = Enum.find(harnesses, &(&1["id"] == params["harness_id"]))
+
+    with true <- script in CustomScripts.list(),
+         {:ok, harness} <- current_script_harness(harness, socket.assigns.script_harnesses),
+         {:ok, command} <-
+           CustomScripts.command(
+             harness,
+             script,
+             CustomScripts.draft_messages(params["script_messages"])
+           ),
+         {:ok, destination} <- script_destination(params["destination"], socket.assigns.sessions),
+         {:ok, cwd_opts} <- script_cwd(params["cwd"]),
+         ctrl when is_pid(ctrl) <- socket.assigns.controller,
+         :ok <-
+           WorkspaceController.launch_script(
+             ctrl,
+             destination,
+             [label: script["title"], command: command] ++ cwd_opts
+           ) do
+      {:noreply, socket |> script_list() |> assign(:active_panel, nil)}
+    else
+      false ->
+        {:noreply, script_list(socket, script_error(:script_changed))}
+
+      {:error, :outcome_unknown} ->
+        {:noreply, script_list(socket, script_error(:outcome_unknown))}
+
+      {:error, :harness_changed} ->
+        {:noreply,
+         socket
+         |> assign(:script_harnesses, harnesses)
+         |> script_form_error(params, :harness_changed)}
+
+      {:error, reason} ->
+        {:noreply, script_form_error(socket, params, reason)}
+
+      _ ->
+        {:noreply, script_form_error(socket, params, :not_connected)}
+    end
+  end
+
+  def handle_event(event, _, socket)
+      when event in [
+             "new_custom_script",
+             "select_custom_script",
+             "cancel_custom_script",
+             "save_custom_script",
+             "delete_custom_script",
+             "edit_script_harness",
+             "save_script_harness",
+             "delete_script_harness",
+             "change_custom_script_run",
+             "append_custom_script_message",
+             "launch_custom_script"
+           ],
+      do: {:noreply, socket}
 
   # --- M28 / M30 Settings -> Hosts Management ---
 
@@ -1266,6 +1543,7 @@ defmodule RexWebWeb.WorkspaceLive do
     {:noreply,
      socket
      |> assign(:active_panel, nil)
+     |> assign(script_selection: nil, script_form: nil, script_mode: nil)
      |> assign(:panel_error, nil)
      |> assign(:panel_notice, nil)
      |> assign(:ghostty_import_error, nil)
@@ -1702,6 +1980,17 @@ defmodule RexWebWeb.WorkspaceLive do
           <button
             type="button"
             phx-click="open_panel"
+            phx-value-panel="custom_scripts"
+            id="open-custom-scripts"
+            aria-haspopup="dialog"
+            class="rex-quiet-control inline-flex min-h-8 items-center rounded-md px-2 lg:min-h-7"
+          >
+            Custom scripts
+          </button>
+
+          <button
+            type="button"
+            phx-click="open_panel"
             phx-value-panel="appearance"
             data-testid="open-appearance-btn"
             title="Appearance & Theme Settings"
@@ -1937,7 +2226,12 @@ defmodule RexWebWeb.WorkspaceLive do
             </form>
           </div>
 
-          <div class="flex-1 overflow-y-auto px-2 pb-2 space-y-1">
+          <div
+            id="workspace-session-list"
+            phx-hook="SessionDragHook"
+            data-host-generation={@host_generation}
+            class="flex-1 overflow-y-auto px-2 pb-2 space-y-1"
+          >
             <p :if={@visible_sessions == []} role="status" class="px-2 py-3 text-xs rex-text-muted">
               {cond do
                 @connection_status != :connected -> "Connect to a Rex host to see its sessions."
@@ -1948,11 +2242,28 @@ defmodule RexWebWeb.WorkspaceLive do
 
             <div
               :for={session <- @visible_sessions}
+              :key={session.id}
+              id={"session-row-#{session.id}"}
+              data-session-row={session.id}
               class={[
                 "rex-session group relative flex min-w-0 items-stretch rounded-lg text-xs",
                 if(@selected_session_id == session.id, do: "rex-session-selected")
               ]}
             >
+              <button
+                :if={
+                  @renaming_session_id != session.id and @connection_status == :connected and
+                    not @stale? and match?([_, _ | _], @visible_sessions)
+                }
+                type="button"
+                data-session-drag-handle
+                aria-label={"Reorder #{session.label}"}
+                aria-keyshortcuts="ArrowUp ArrowDown"
+                title="Drag or use the Up and Down arrow keys to reorder"
+                class="rex-quiet-control inline-flex w-7 shrink-0 touch-none select-none items-center justify-center rounded-l-lg cursor-grab active:cursor-grabbing"
+              >
+                <.ui_icon name={:grip} class="size-3.5" />
+              </button>
               <form
                 :if={@renaming_session_id == session.id}
                 phx-submit="submit_rename_session"
@@ -2553,6 +2864,20 @@ defmodule RexWebWeb.WorkspaceLive do
         ghostty_import_notice={@ghostty_import_notice}
       />
 
+      <.custom_scripts_modal
+        open={@active_panel == :custom_scripts}
+        scripts={@streams.custom_scripts}
+        harnesses={@script_harnesses}
+        harnesses_list={@streams.script_harnesses_list}
+        mode={@script_mode}
+        selection={@script_selection}
+        form={@script_form}
+        error={@panel_error}
+        sessions={@sessions}
+        host={@selected_host}
+        ready={@connection_status == :connected and not @stale?}
+      />
+
       <.activity_and_hosts_drawer
         open={@active_panel == :activity}
         hosts={@hosts}
@@ -2607,6 +2932,7 @@ defmodule RexWebWeb.WorkspaceLive do
   defp workspace_overlay(%{active_panel: :forwards}), do: "forwards-transfers-modal"
   defp workspace_overlay(%{active_panel: :activity}), do: "activity-hosts-drawer"
   defp workspace_overlay(%{active_panel: :appearance}), do: "appearance-settings-modal"
+  defp workspace_overlay(%{active_panel: :custom_scripts}), do: "custom-scripts-modal"
   defp workspace_overlay(%{keymap_open: true}), do: "workspace-keymap-dialog"
   defp workspace_overlay(%{mobile_nav_open: true}), do: "workspace-sessions"
   defp workspace_overlay(_), do: nil
@@ -2774,6 +3100,9 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:ssh_statuses, %{})
 
     case panel do
+      :custom_scripts ->
+        script_list(socket)
+
       :activity ->
         socket
         |> assign(:hosts, HostRegistry.list_public())
@@ -2798,6 +3127,126 @@ defmodule RexWebWeb.WorkspaceLive do
         socket
     end
   end
+
+  defp script_list(socket, error \\ nil) do
+    harnesses = CustomScripts.harnesses()
+
+    socket
+    |> assign(
+      script_selection: nil,
+      script_form: nil,
+      script_mode: nil,
+      panel_error: error,
+      script_harnesses: harnesses
+    )
+    |> stream(:custom_scripts, CustomScripts.list(), reset: true)
+    |> stream(:script_harnesses_list, harnesses, reset: true)
+  end
+
+  defp open_script_form(socket, mode, selection, params) do
+    assign(socket,
+      script_selection: selection,
+      script_form: to_form(params, as: :script),
+      script_mode: mode,
+      panel_error: nil
+    )
+  end
+
+  defp script_form_error(socket, params, reason) do
+    fields = Map.merge(socket.assigns.script_form.params, script_form_fields(params))
+    assign(socket, script_form: to_form(fields, as: :script), panel_error: script_error(reason))
+  end
+
+  defp script_form_fields(params) do
+    fields =
+      params
+      |> Map.take([
+        "title",
+        "script_prompt",
+        "destination",
+        "cwd",
+        "harness_id",
+        "cli_flags",
+        "name",
+        "command"
+      ])
+      |> Map.filter(fn {_key, value} -> is_binary(value) end)
+
+    case Map.fetch(params, "script_messages") do
+      {:ok, messages} ->
+        Map.put(fields, "script_messages", CustomScripts.draft_messages(messages))
+
+      :error ->
+        fields
+    end
+  end
+
+  defp script_default_harness(script, harnesses) do
+    id = script["harness_id"]
+    if Enum.any?(harnesses, &(&1["id"] == id)), do: id, else: ""
+  end
+
+  defp current_script_harness(nil, _), do: {:error, :harness_changed}
+
+  defp current_script_harness(harness, viewed_harnesses) do
+    if harness in viewed_harnesses, do: {:ok, harness}, else: {:error, :harness_changed}
+  end
+
+  defp script_destination("", _sessions), do: {:ok, :new}
+
+  defp script_destination(id, sessions) when is_binary(id) do
+    if Enum.any?(sessions, &(&1.id == id)), do: {:ok, id}, else: {:error, :session_unavailable}
+  end
+
+  defp script_destination(_, _), do: {:error, :session_unavailable}
+
+  defp script_cwd(cwd) when cwd in [nil, ""], do: {:ok, []}
+
+  defp script_cwd("/" <> _ = cwd) when byte_size(cwd) <= 4096 do
+    if String.valid?(cwd) and not String.contains?(cwd, "\0"),
+      do: {:ok, [cwd: cwd]},
+      else: {:error, :invalid_cwd}
+  end
+
+  defp script_cwd(_), do: {:error, :invalid_cwd}
+
+  defp script_error(:invalid_script_title),
+    do: "Enter a one-line name up to #{CustomScripts.max_title()} bytes."
+
+  defp script_error(:invalid_script_prompt),
+    do: "Enter a prompt up to #{CustomScripts.max_prompt()} bytes."
+
+  defp script_error(:invalid_run_prompt),
+    do:
+      "The saved prompt and additional messages must fit within #{CustomScripts.max_prompt()} bytes."
+
+  defp script_error(:invalid_startup_options),
+    do: "Enter valid CLI flags with balanced quotes and at most one {prompt} placeholder."
+
+  defp script_error(:invalid_harness_name), do: "Enter a one-line name for the coding harness."
+
+  defp script_error(:invalid_harness_command),
+    do: "Enter one executable name or path. Put its arguments in CLI flags."
+
+  defp script_error(:harness_changed),
+    do: "The coding harness changed or is unavailable. Check your selection."
+
+  defp script_error(:script_changed),
+    do: "This script changed in another tab. Reopen it before trying again."
+
+  defp script_error(:unknown_harness), do: "Choose a saved coding harness."
+  defp script_error(:invalid_cwd), do: "Enter an absolute directory on the selected Rex host."
+  defp script_error(:session_unavailable), do: "Choose an available session or create a new one."
+  defp script_error(:not_connected), do: "Connect to a Rex host to run a script."
+
+  defp script_error(:outcome_unknown),
+    do: "Rex did not confirm the launch. Check the destination before trying again."
+
+  defp script_error(:launch_failed),
+    do:
+      "Rex could not launch the harness. Check the working directory and the harness installation on this host."
+
+  defp script_error(_), do: "Could not save the script."
 
   defp reconcile_pane_statuses(
          %{

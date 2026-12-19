@@ -15,6 +15,12 @@ A simple, self-hosted browser client for [Rex](https://www.superlogical.com/rex/
 
 Press `Alt+Shift+M` to move focus from the terminal to the toolbar. `Tab` and `Shift+Tab` navigate the controls. `Esc` closes the active panel, drawer, or prompt and returns focus. In a normal focused terminal, `Esc` and `Tab` are sent to Rex.
 
+Drag a session by its handle to reorder the sidebar, or focus the handle and press Up or Down. Rex stores the order for the selected host.
+
+Open **Custom scripts → Add harness** to save a name, an executable command on the Rex host, and optional CLI flags. There are no preconfigured harnesses. Quote flag values containing spaces. RexWeb appends the first message after `--` by default. For a CLI that expects a prompt flag, put a single `{prompt}` in **CLI flags**, for example `--prompt-interactive={prompt}` for AGY. A saved harness can be selected as the default in any script or chosen at run time.
+
+Add any run-specific messages under the saved prompt, then choose a harness and Rex session. RexWeb sends the saved prompt and additional messages together as the harness's first message in a new tab. An existing session uses the focused pane's working directory when Rex can report it. You can also specify an absolute path on the host. Scripts and harnesses persist across RexWeb restarts when `REXWEB_DATA_DIR` is configured, as it is in Docker.
+
 Drag to select and copy terminal text. Right-click with a selection to copy it again, or right-click with no selection to open the browser's Paste menu.
 
 ## Screenshots

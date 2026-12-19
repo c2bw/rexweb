@@ -62,10 +62,20 @@ defmodule RexWeb.WorkspaceController do
   def rename_session(ctrl, session_id, label),
     do: GenServer.call(ctrl, {:rename_session, session_id, label}, 10_000)
 
+  def move_session(ctrl, generation, session_id, target_id, position),
+    do: GenServer.call(ctrl, {:move_session, generation, session_id, target_id, position}, 10_000)
+
   def destroy_session(ctrl, session_id),
     do: GenServer.call(ctrl, {:destroy_session, session_id}, 10_000)
 
   def create_window(ctrl, label \\ nil), do: GenServer.call(ctrl, {:create_window, label}, 10_000)
+
+  def launch_script(ctrl, destination, opts) do
+    GenServer.call(ctrl, {:launch_script, destination, opts}, 30_000)
+  catch
+    :exit, _ -> {:error, :outcome_unknown}
+  end
+
   def focus_window(ctrl, window_id), do: GenServer.call(ctrl, {:focus_window, window_id}, 10_000)
 
   def rename_window(ctrl, window_id, label),
@@ -226,6 +236,32 @@ defmodule RexWeb.WorkspaceController do
     end
   end
 
+  def handle_call({:launch_script, destination, opts}, _from, state) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, sid} <- launch_script_terminal(state, client, destination, opts) do
+      state =
+        state
+        |> Map.put(:selection_notice, nil)
+        |> refresh_sessions()
+        |> subscribe_and_load_session(sid)
+
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, %{outcome: :outcome_unknown}} ->
+        {:reply, {:error, :outcome_unknown}, state}
+
+      {:error, %{kind: :invalid_response}} ->
+        {:reply, {:error, :outcome_unknown}, state}
+
+      {:error, reason} when reason in [:not_connected, :session_unavailable, :outcome_unknown] ->
+        {:reply, {:error, reason}, state}
+
+      {:error, _reason} ->
+        {:reply, {:error, :launch_failed}, state}
+    end
+  end
+
   def handle_call({:rename_session, session_id, label}, _from, state) do
     with {:ok, client} <- ensure_client(state),
          :ok <- state.backend.rename_session(client, session_id, label) do
@@ -240,6 +276,34 @@ defmodule RexWeb.WorkspaceController do
       {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
     end
   end
+
+  def handle_call(
+        {:move_session, generation, session_id, target_id, position},
+        _from,
+        %{host_generation: generation} = state
+      ) do
+    with {:ok, client} <- ensure_client(state),
+         {:ok, before_id} <- session_move_anchor(state.sessions, session_id, target_id, position),
+         :ok <- state.backend.move_session(client, session_id, before_id) do
+      state = refresh_sessions(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      {:error, reason} ->
+        case format_reason(reason) do
+          :outcome_unknown ->
+            state = refresh_sessions(state)
+            notify_owner(state)
+            {:reply, {:error, :outcome_unknown}, state}
+
+          error ->
+            {:reply, {:error, error}, state}
+        end
+    end
+  end
+
+  def handle_call({:move_session, _, _, _, _}, _from, state),
+    do: {:reply, {:error, "stale_host"}, state}
 
   def handle_call({:destroy_session, session_id}, _from, state) do
     with {:ok, client} <- ensure_client(state),
@@ -883,6 +947,22 @@ defmodule RexWeb.WorkspaceController do
 
   defp refresh_sessions(state), do: state
 
+  defp session_move_anchor(sessions, session_id, target_id, position)
+       when session_id != target_id and position in ["before", "after"] do
+    ids = Enum.map(sessions, & &1.id)
+    remaining = List.delete(ids, session_id)
+
+    case {session_id in ids, Enum.split_while(remaining, &(&1 != target_id))} do
+      {true, {_, [^target_id | rest]}} ->
+        {:ok, if(position == "before", do: target_id, else: List.first(rest))}
+
+      _ ->
+        {:error, :session_unavailable}
+    end
+  end
+
+  defp session_move_anchor(_, _, _, _), do: {:error, :invalid_session_move}
+
   defp auto_select_first_session(%{selected_session_id: nil, sessions: [first | _]} = state) do
     subscribe_and_load_session(state, first.id)
   end
@@ -980,6 +1060,34 @@ defmodule RexWeb.WorkspaceController do
   end
 
   defp ensure_client(_), do: {:error, :not_connected}
+
+  defp launch_script_terminal(state, client, :new, opts) do
+    with {:ok, %{"session_id" => sid}} <- state.backend.create_session(client, opts),
+         do: {:ok, sid}
+  end
+
+  defp launch_script_terminal(state, client, sid, opts) when is_binary(sid) do
+    if Enum.any?(state.sessions, &(&1.id == sid)) do
+      {label, opts} = Keyword.pop!(opts, :label)
+      opts = Keyword.put_new_lazy(opts, :cwd, fn -> session_cwd(state, client, sid) end)
+
+      with {:ok, _window} <-
+             state.backend.create_window(client, sid, [window_label: label, focus: true] ++ opts),
+           do: {:ok, sid}
+    else
+      {:error, :session_unavailable}
+    end
+  end
+
+  defp session_cwd(state, client, sid) do
+    with {:ok, raw_view} <- state.backend.session_view(client, sid),
+         %{focused_block_id: bid} when is_binary(bid) <-
+           raw_view |> Layout.project_view() |> Layout.active_window(),
+         {:ok, target} <- state.backend.bind_target(client, sid, bid),
+         {:ok, cwd} <- state.backend.terminal_cwd(client, target),
+         do: cwd,
+         else: (_ -> nil)
+  end
 
   defp notify_owner(state) do
     send(

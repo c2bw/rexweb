@@ -72,7 +72,7 @@ defmodule RexWeb.RexBackend.SDK do
   @impl true
   def create_session(client, opts \\ []) do
     create_opts =
-      [layout: RexEx.Layout.terminal()]
+      [layout: terminal_layout(opts)]
       |> maybe_put_label(Keyword.get(opts, :label))
 
     case RexEx.Sessions.create(client, create_opts) do
@@ -102,6 +102,10 @@ defmodule RexWeb.RexBackend.SDK do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  @impl true
+  def move_session(client, session_id, before_session_id),
+    do: RexEx.Sessions.move(client, session_id, before_session_id)
 
   @impl true
   def session_view(client, session_id) do
@@ -140,9 +144,9 @@ defmodule RexWeb.RexBackend.SDK do
   def create_window(client, session_id, opts \\ []) do
     win_opts =
       opts
-      |> Keyword.take([:focus, :idempotency_key])
+      |> Keyword.take([:focus, :idempotency_key, :window_label])
 
-    case RexEx.Windows.create(client, session_id, RexEx.Layout.terminal(), win_opts) do
+    case RexEx.Windows.create(client, session_id, terminal_layout(opts), win_opts) do
       {:ok, win} ->
         label = Keyword.get(opts, :label)
         win_id = Map.get(win, :id) || Map.get(win, "window_id")
@@ -155,6 +159,18 @@ defmodule RexWeb.RexBackend.SDK do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  defp terminal_layout(opts) do
+    case Keyword.get(opts, :command) do
+      nil ->
+        RexEx.Layout.terminal()
+
+      command ->
+        [shell: "none", command: command, exit_on_completion: false]
+        |> maybe_put_cwd(Keyword.get(opts, :cwd))
+        |> RexEx.Layout.terminal()
     end
   end
 

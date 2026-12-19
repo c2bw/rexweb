@@ -1,6 +1,140 @@
 import { test, expect, chromium } from "../assets/node_modules/@playwright/test/index.mjs";
 import { connected, host, login, observeWire, pane, paste, screen, tabs, upgradeStatus } from "./browser.mjs";
 
+test("reorders sessions by dragging up and down and keeps the order after reload", async ({ page }) => {
+  await login(page);
+  await connected(page);
+  const rows = page.locator("[data-session-row]");
+  const first = "session:fake-1";
+  const second = "session:fake-2";
+  const order = () => rows.evaluateAll((items) => items.map((item) => item.dataset.sessionRow));
+
+  async function drag(from, to, position) {
+    const source = await page.locator(`[data-session-row="${from}"] [data-session-drag-handle]`).boundingBox();
+    const target = await page.locator(`[data-session-row="${to}"]`).boundingBox();
+    await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(target.x + target.width / 2, target.y + target.height * position, { steps: 8 });
+    await expect(page.locator(`[data-session-row="${to}"]`)).toHaveAttribute(
+      "data-session-drop", position < 0.5 ? "before" : "after",
+    );
+    await page.mouse.up();
+  }
+
+  await expect.poll(order).toEqual([first, second]);
+  await drag(second, first, 0.25);
+  await expect.poll(order).toEqual([second, first]);
+  await expect(page.getByTestId(`session-item-${first}`)).toHaveAttribute("aria-current", "true");
+
+  await page.reload();
+  await connected(page);
+  await expect.poll(order).toEqual([second, first]);
+  await drag(second, first, 0.75);
+  await expect.poll(order).toEqual([first, second]);
+
+  const handle = page.locator(`[data-session-row="${second}"] [data-session-drag-handle]`);
+  await handle.press("ArrowUp");
+  await expect.poll(order).toEqual([second, first]);
+  await expect(handle).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(order).toEqual([first, second]);
+});
+
+test("manages reusable harnesses and launches a custom script", async ({ page }) => {
+  const prompt = "Review the failing tests.\nExplain each fix in plain language.";
+  const flags = '--dangerously-skip-permissions --add-dir "/tmp/review files" --prompt-interactive={prompt}';
+  await login(page);
+  await connected(page);
+  const openScripts = page.getByRole("button", { name: "Custom scripts" });
+  const dialog = page.getByRole("dialog", { name: "Custom scripts" });
+  const harnessPicker = dialog.getByRole("combobox", { name: "Coding harness", exact: true });
+  await openScripts.click();
+  await expect(dialog.getByText("Add a coding harness to run your scripts.")).toBeVisible();
+  async function addHarness(name, command, options) {
+    await dialog.getByRole("button", { name: "Add harness", exact: true }).click();
+    await dialog.getByLabel("Name", { exact: true }).fill(name);
+    await dialog.getByLabel("Command", { exact: true }).fill(command);
+    await dialog.getByLabel("CLI flags").fill(options);
+    await dialog.getByRole("button", { name: "Save harness" }).click();
+    await expect(dialog.getByRole("button", { name: `Edit harness ${name}` })).toBeVisible();
+  }
+  await addHarness("AGY Review", "agy", flags);
+  await addHarness("Codex Review", "codex", "");
+
+  await dialog.getByRole("button", { name: "New script" }).click();
+  await dialog.getByLabel("Name", { exact: true }).fill("Review tests");
+  await dialog.getByLabel("Prompt", { exact: true }).fill(prompt);
+  const agy = (await dialog.getByLabel("Default coding harness").selectOption({ label: "AGY Review" }))[0];
+  await dialog.getByRole("button", { name: "Save script" }).click();
+  await expect(dialog.getByRole("button", { name: "Run Review tests" })).toBeVisible();
+
+  await page.reload();
+  await connected(page);
+  const initialTabs = await tabs(page).count();
+  await openScripts.click();
+  await dialog.getByRole("button", { name: "Edit harness Codex Review" }).click();
+  await expect(dialog.getByLabel("Command", { exact: true })).toHaveValue("codex");
+  await dialog.getByLabel("CLI flags").fill("--no-alt-screen");
+  await dialog.getByRole("button", { name: "Save harness" }).click();
+  await dialog.getByRole("button", { name: "Edit Review tests" }).click();
+  await expect(dialog.getByLabel("Prompt", { exact: true })).toHaveValue(prompt);
+  await expect(dialog.getByLabel("Default coding harness")).toHaveValue(agy);
+  await dialog.getByLabel("Name", { exact: true }).fill("Review test failures");
+  await dialog.getByRole("button", { name: "Save script" }).click();
+  await dialog.getByRole("button", { name: "Run Review test failures" }).click();
+  await expect(harnessPicker).toHaveValue(agy);
+  await expect(dialog.getByText(`agy ${flags}`, { exact: true })).toBeVisible();
+  await expect(dialog.getByLabel("Rex session")).not.toHaveValue("");
+  await dialog.getByLabel("Additional message", { exact: true }).fill("Focus on the integration tests.");
+  const codex = (await harnessPicker.selectOption({ label: "Codex Review" }))[0];
+  await expect(dialog.getByText("codex --no-alt-screen", { exact: true })).toBeVisible();
+  await dialog.getByLabel("Rex session").selectOption({ label: "Create new session" });
+  await dialog.getByRole("button", { name: "Add message" }).click();
+  await dialog.getByLabel("Additional message 2").fill("Include the failing assertions.");
+  await expect(harnessPicker).toHaveValue(codex);
+  await expect(dialog.getByLabel("Rex session")).toHaveValue("");
+  await expect(dialog.getByLabel("Additional message", { exact: true })).toHaveValue("Focus on the integration tests.");
+
+  await dialog.getByRole("button", { name: "Run script" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Rex could not launch");
+  await expect(harnessPicker).toHaveValue(codex);
+  await expect(dialog.getByLabel("Rex session")).toHaveValue("");
+  await expect(dialog.getByLabel("Additional message 2")).toHaveValue("Include the failing assertions.");
+
+  await harnessPicker.selectOption(agy);
+  await expect(dialog.getByText(`agy ${flags}`, { exact: true })).toBeVisible();
+  await dialog.getByLabel("Rex session").selectOption({ label: "Fixture 1" });
+  await dialog.getByRole("button", { name: "Run script" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(tabs(page)).toHaveCount(initialTabs + 1);
+  await page.getByTitle("Close tab").last().click();
+  await page.getByTestId("confirm-accept-btn").click();
+  await expect(tabs(page)).toHaveCount(initialTabs);
+
+  await openScripts.click();
+  await dialog.getByRole("button", { name: "Run Review test failures" }).click();
+  await expect(dialog.getByLabel("Additional message", { exact: true })).toHaveValue("");
+  await expect(dialog.getByLabel("Additional message 2")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  await dialog.getByRole("button", { name: "Edit harness AGY Review" }).click();
+  page.once("dialog", (confirmation) => confirmation.accept());
+  await dialog.getByRole("button", { name: "Delete harness" }).click();
+  await dialog.getByRole("button", { name: "Run Review test failures" }).click();
+  await expect(harnessPicker).toHaveValue("");
+  await expect(dialog.getByRole("button", { name: "Run script" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  await dialog.getByRole("button", { name: "Edit Review test failures" }).click();
+  page.once("dialog", (confirmation) => confirmation.accept());
+  await dialog.getByRole("button", { name: "Delete script" }).click();
+  await expect(dialog.getByText("Review test failures", { exact: true })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Edit harness Codex Review" }).click();
+  page.once("dialog", (confirmation) => confirmation.accept());
+  await dialog.getByRole("button", { name: "Delete harness" }).click();
+  await expect(dialog.getByText("Add a coding harness to run your scripts.")).toBeVisible();
+});
+
 test("hydrates alternate screen, focuses xterm, sends key and paste, searches and reloads", async ({ page }) => {
   const marker = "M6_PASTE_Ω";
   const wire = observeWire(page, marker);

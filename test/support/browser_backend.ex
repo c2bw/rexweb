@@ -73,7 +73,7 @@ defmodule RexWeb.BrowserBackend do
         end)
       end
 
-    Agent.start_link(fn -> sessions end, name: __MODULE__)
+    Agent.start_link(fn -> {sessions, Enum.sort(Map.keys(sessions))} end, name: __MODULE__)
   end
 
   def create_session(_client, _opts), do: {:error, :fixture_operation_unavailable}
@@ -94,15 +94,20 @@ defmodule RexWeb.BrowserBackend do
 
   def list_sessions(_client) do
     {:ok,
-     Agent.get(__MODULE__, fn sessions ->
-       sessions
-       |> Map.values()
-       |> Enum.sort_by(& &1["session_id"])
-       |> Enum.map(&Map.take(&1, ["session_id", "label"]))
+     Agent.get(__MODULE__, fn {sessions, order} ->
+       Enum.map(order, fn id -> Map.take(Map.fetch!(sessions, id), ["session_id", "label"]) end)
      end)}
   end
 
-  def session_view(_client, id), do: {:ok, Agent.get(__MODULE__, &Map.fetch!(&1, id))}
+  def move_session(_client, id, before_id) do
+    Agent.update(__MODULE__, fn {sessions, order} ->
+      {before, after_move} = order |> List.delete(id) |> Enum.split_while(&(&1 != before_id))
+      {sessions, before ++ [id | after_move]}
+    end)
+  end
+
+  def session_view(_client, id),
+    do: {:ok, Agent.get(__MODULE__, fn {sessions, _order} -> Map.fetch!(sessions, id) end)}
 
   def subscribe_session(client, id, _opts) do
     {:ok, view} = session_view(client, id)
@@ -301,10 +306,13 @@ defmodule RexWeb.BrowserBackend do
     }
 
   defp update(id, fun) do
-    Agent.update(__MODULE__, fn sessions ->
-      Map.update!(sessions, id, fn view ->
-        view |> fun.() |> Map.update!("revision", &(&1 + 1))
-      end)
+    Agent.update(__MODULE__, fn {sessions, order} ->
+      sessions =
+        Map.update!(sessions, id, fn view ->
+          view |> fun.() |> Map.update!("revision", &(&1 + 1))
+        end)
+
+      {sessions, order}
     end)
   end
 

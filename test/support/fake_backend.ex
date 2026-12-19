@@ -66,6 +66,9 @@ defmodule RexWeb.RexBackend.Fake do
   def rename_session(_client, _session_id, _label), do: :ok
 
   @impl true
+  def move_session(_client, _session_id, _before_session_id), do: :ok
+
+  @impl true
   def session_view(_client, session_id) do
     {:ok, fake_view(session_id)}
   end

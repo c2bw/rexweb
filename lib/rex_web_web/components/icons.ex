@@ -10,6 +10,19 @@ defmodule RexWebWeb.Icons do
   attr :name, :atom, required: true
   attr :class, :string, default: "size-3.5"
 
+  def ui_icon(%{name: :grip} = assigns) do
+    ~H"""
+    <svg class={@class} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <circle cx="6" cy="4" r="1" />
+      <circle cx="10" cy="4" r="1" />
+      <circle cx="6" cy="8" r="1" />
+      <circle cx="10" cy="8" r="1" />
+      <circle cx="6" cy="12" r="1" />
+      <circle cx="10" cy="12" r="1" />
+    </svg>
+    """
+  end
+
   def ui_icon(%{name: :menu} = assigns) do
     ~H"""
     <svg

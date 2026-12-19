@@ -7,7 +7,417 @@ defmodule RexWebWeb.WorkspacePanels do
 
   use Phoenix.Component
 
-  alias RexWeb.Preferences
+  alias RexWeb.{CustomScripts, Preferences}
+
+  attr :open, :boolean, required: true
+  attr :scripts, :any, required: true
+  attr :harnesses, :list, required: true
+  attr :harnesses_list, :any, required: true
+  attr :mode, :atom, required: true
+  attr :selection, :map, required: true
+  attr :form, :any, required: true
+  attr :error, :string, required: true
+  attr :sessions, :list, required: true
+  attr :host, :any, required: true
+  attr :ready, :boolean, required: true
+
+  def custom_scripts_modal(assigns) do
+    ~H"""
+    <div
+      :if={@open}
+      id="custom-scripts-modal"
+      tabindex="-1"
+      data-dismiss-event="close_panel"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="custom-scripts-heading"
+      class="rex-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-[1px]"
+    >
+      <div class="rex-panel w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-xl border text-sm">
+        <div class="rex-panel-header flex items-center justify-between gap-3 border-b px-4 py-3">
+          <h2 id="custom-scripts-heading" class="font-semibold">Custom scripts</h2>
+          <button
+            type="button"
+            phx-click="close_panel"
+            data-overlay-focus
+            class="rex-control min-h-8 rounded-md px-2.5"
+          >
+            Close
+          </button>
+        </div>
+
+        <div class="space-y-4 p-4">
+          <p :if={@error} role="alert" class="rounded-md border border-rose-700/60 px-3 py-2">
+            {@error}
+          </p>
+
+          <div :if={is_nil(@mode)} class="space-y-3">
+            <button
+              type="button"
+              phx-click="new_custom_script"
+              class="rex-primary min-h-9 rounded-md px-3"
+            >
+              New script
+            </button>
+            <ul id="custom-scripts-list" phx-update="stream" class="divide-y rex-border">
+              <li id="custom-scripts-empty" class="hidden only:block py-3 rex-text-muted">
+                Save a prompt to reuse as the first message in a coding harness.
+              </li>
+              <li :for={{dom_id, script} <- @scripts} id={dom_id} class="flex items-center gap-2 py-2">
+                <span class="min-w-0 flex-1 wrap-anywhere">{script["title"]}</span>
+                <button
+                  type="button"
+                  phx-click="select_custom_script"
+                  phx-value-id={script["id"]}
+                  phx-value-mode="edit"
+                  aria-label={"Edit #{script["title"]}"}
+                  class="rex-quiet-control min-h-9 rounded-md px-2.5"
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  phx-click="select_custom_script"
+                  phx-value-id={script["id"]}
+                  phx-value-mode="run"
+                  aria-label={"Run #{script["title"]}"}
+                  class="rex-control min-h-9 rounded-md px-2.5"
+                >
+                  Run
+                </button>
+              </li>
+            </ul>
+            <section
+              aria-labelledby="script-harnesses-heading"
+              class="space-y-2 border-t rex-border pt-3"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <h3 id="script-harnesses-heading" class="font-semibold">Coding harnesses</h3>
+                <button
+                  type="button"
+                  phx-click="edit_script_harness"
+                  class="rex-control min-h-9 rounded-md px-3"
+                >
+                  Add harness
+                </button>
+              </div>
+              <ul id="script-harnesses-list" phx-update="stream" class="divide-y rex-border">
+                <li id="script-harnesses-empty" class="hidden only:block py-2 rex-text-muted">
+                  Add a coding harness to run your scripts.
+                </li>
+                <li
+                  :for={{dom_id, harness} <- @harnesses_list}
+                  id={dom_id}
+                  class="flex items-center gap-2 py-2"
+                >
+                  <div class="min-w-0 flex-1 wrap-anywhere">
+                    <p class="font-medium">{harness["name"]}</p>
+                    <code class="rex-text-muted text-xs">{harness["command"]}</code>
+                  </div>
+                  <button
+                    type="button"
+                    phx-click="edit_script_harness"
+                    phx-value-id={harness["id"]}
+                    aria-label={"Edit harness #{harness["name"]}"}
+                    class="rex-quiet-control min-h-9 rounded-md px-2.5"
+                  >
+                    Edit
+                  </button>
+                </li>
+              </ul>
+            </section>
+          </div>
+
+          <.form
+            :if={@mode == :harness}
+            for={@form}
+            id="script-harness-editor"
+            phx-submit="save_script_harness"
+            class="space-y-3"
+          >
+            <h3 class="font-semibold">{if @selection, do: "Edit harness", else: "Add harness"}</h3>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <div class="min-w-0 space-y-1">
+                <label for={@form[:name].id} class="block font-medium">Name</label>
+                <input
+                  id={@form[:name].id}
+                  name={@form[:name].name}
+                  value={@form[:name].value}
+                  type="text"
+                  required
+                  maxlength={CustomScripts.max_title()}
+                  class="rex-input w-full rounded-md px-3 py-2"
+                />
+              </div>
+              <div class="min-w-0 space-y-1">
+                <label for={@form[:command].id} class="block font-medium">Command</label>
+                <input
+                  id={@form[:command].id}
+                  name={@form[:command].name}
+                  value={@form[:command].value}
+                  type="text"
+                  required
+                  maxlength="4096"
+                  class="rex-input w-full rounded-md px-3 py-2 font-mono"
+                />
+              </div>
+            </div>
+            <div class="space-y-1">
+              <label for={@form[:cli_flags].id} class="block font-medium">
+                CLI flags <span class="rex-text-muted">(optional)</span>
+              </label>
+              <input
+                id={@form[:cli_flags].id}
+                name={@form[:cli_flags].name}
+                value={@form[:cli_flags].value}
+                type="text"
+                maxlength={CustomScripts.max_flags()}
+                aria-describedby="script-harness-prompt-help"
+                class="rex-input w-full rounded-md px-3 py-2 font-mono"
+              />
+              <p id="script-harness-prompt-help" class="rex-text-muted text-xs">
+                RexWeb appends the first message as a positional argument. Use
+                <code>{"{prompt}"}</code>
+                to place it in a flag instead.
+              </p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button type="submit" class="rex-primary min-h-9 rounded-md px-3">Save harness</button>
+              <button
+                type="button"
+                phx-click="cancel_custom_script"
+                class="rex-control min-h-9 rounded-md px-3"
+              >
+                Cancel
+              </button>
+              <button
+                :if={@selection}
+                type="button"
+                phx-click="delete_script_harness"
+                data-confirm="Delete this coding harness? Scripts that use it will need a new harness."
+                class="rex-quiet-control ml-auto min-h-9 rounded-md px-3"
+              >
+                Delete harness
+              </button>
+            </div>
+          </.form>
+
+          <.form
+            :if={@mode == :edit}
+            for={@form}
+            id="custom-script-editor"
+            phx-submit="save_custom_script"
+            class="space-y-3"
+          >
+            <label class="block space-y-1">
+              <span class="block font-medium">Name</span>
+              <input
+                type="text"
+                name={@form[:title].name}
+                value={@form[:title].value}
+                required
+                maxlength={CustomScripts.max_title()}
+                class="rex-input w-full rounded-md px-3 py-2"
+              />
+            </label>
+            <div class="space-y-1">
+              <label for={@form[:script_prompt].id} class="block font-medium">Prompt</label>
+              <textarea
+                id={@form[:script_prompt].id}
+                name={@form[:script_prompt].name}
+                required
+                rows="7"
+                maxlength={CustomScripts.max_prompt()}
+                class="rex-input w-full rounded-md px-3 py-2"
+              >{Phoenix.HTML.Form.normalize_value("textarea", @form[:script_prompt].value)}</textarea>
+            </div>
+            <.script_harness_field
+              field={@form[:harness_id]}
+              label="Default coding harness"
+              harnesses={@harnesses}
+              empty_label="Choose when running"
+            />
+            <p
+              :for={{command, flags} <- List.wrap(CustomScripts.previous_flags(@selection))}
+              :if={@form[:harness_id].value == ""}
+              class="rex-text-muted text-xs wrap-anywhere"
+            >
+              Previous startup settings <code>{command} {flags}</code>
+            </p>
+            <div class="flex flex-wrap gap-2">
+              <button type="submit" class="rex-primary min-h-9 rounded-md px-3">Save script</button>
+              <button
+                type="button"
+                phx-click="cancel_custom_script"
+                class="rex-control min-h-9 rounded-md px-3"
+              >
+                Cancel
+              </button>
+              <button
+                :if={@selection}
+                type="button"
+                phx-click="delete_custom_script"
+                data-confirm="Delete this saved script?"
+                class="rex-quiet-control ml-auto min-h-9 rounded-md px-3"
+              >
+                Delete script
+              </button>
+            </div>
+          </.form>
+
+          <.form
+            :if={@mode == :run}
+            for={@form}
+            id="custom-script-launch"
+            phx-change="change_custom_script_run"
+            phx-submit="launch_custom_script"
+            class="space-y-3"
+          >
+            <h3 class="font-semibold wrap-anywhere">{@selection["title"]}</h3>
+            <pre class="rex-input max-h-32 overflow-y-auto rounded-md px-3 py-2 font-sans whitespace-pre-wrap wrap-anywhere">{@selection["script_prompt"]}</pre>
+            <div class="space-y-2">
+              <div
+                :for={
+                  {{key, text}, index} <-
+                    @form[:script_messages].value |> Enum.sort() |> Enum.with_index(1)
+                }
+                id={"custom-script-message-row-#{key}"}
+                class="space-y-1"
+              >
+                <label for={"custom-script-message-#{key}"} class="block font-medium">
+                  {if index == 1, do: "Additional message", else: "Additional message #{index}"}
+                </label>
+                <textarea
+                  id={"custom-script-message-#{key}"}
+                  name={"#{@form[:script_messages].name}[#{key}]"}
+                  rows="3"
+                  maxlength={CustomScripts.max_prompt()}
+                  class="rex-input w-full rounded-md px-3 py-2"
+                >{Phoenix.HTML.Form.normalize_value("textarea", text)}</textarea>
+              </div>
+              <button
+                :if={map_size(@form[:script_messages].value) < length(CustomScripts.message_keys())}
+                type="button"
+                phx-click="append_custom_script_message"
+                class="rex-control min-h-8 rounded-md px-2.5"
+              >
+                Add message
+              </button>
+            </div>
+            <p :if={@host} class="rex-text-muted">Rex host <strong>{@host.name}</strong></p>
+            <p :if={not @ready} class="rex-text-muted">Connect to a Rex host to run this script.</p>
+            <p class="rex-text-muted">
+              The saved prompt and any additional messages are sent together as the first message.
+            </p>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <.script_harness_field
+                field={@form[:harness_id]}
+                label="Coding harness"
+                harnesses={@harnesses}
+                empty_label="Select a harness"
+              />
+              <div class="min-w-0 space-y-1">
+                <label for={@form[:destination].id} class="block font-medium">Rex session</label>
+                <select
+                  id={@form[:destination].id}
+                  name={@form[:destination].name}
+                  class="rex-input w-full truncate rounded-md px-3 py-2"
+                >
+                  <option
+                    :if={
+                      @form[:destination].value != "" and
+                        not Enum.any?(@sessions, &(&1.id == @form[:destination].value))
+                    }
+                    value="unavailable"
+                    disabled
+                    selected
+                  >
+                    Select a session
+                  </option>
+                  <option value="" selected={@form[:destination].value == ""}>
+                    Create new session
+                  </option>
+                  <option
+                    :for={session <- @sessions}
+                    value={session.id}
+                    selected={@form[:destination].value == session.id}
+                  >
+                    {session.label}
+                  </option>
+                </select>
+              </div>
+            </div>
+            <%= if harness = Enum.find(@harnesses, &(&1["id"] == @form[:harness_id].value)) do %>
+              <p class="rex-text-muted wrap-anywhere">
+                Command <code>{harness["command"]} {harness["cli_flags"]}</code>
+              </p>
+            <% end %>
+            <p :if={@harnesses == []} class="rex-text-muted">
+              Add a coding harness from Custom scripts to enable launching.
+            </p>
+            <label class="block space-y-1">
+              <span class="block font-medium">
+                Working directory <span class="rex-text-muted">(optional)</span>
+              </span>
+              <input
+                type="text"
+                name={@form[:cwd].name}
+                value={@form[:cwd].value}
+                placeholder="/path/on/rex-host"
+                maxlength="4096"
+                class="rex-input w-full rounded-md px-3 py-2"
+              />
+            </label>
+            <div class="flex flex-wrap gap-2">
+              <button
+                type="submit"
+                disabled={
+                  not @ready or not Enum.any?(@harnesses, &(&1["id"] == @form[:harness_id].value))
+                }
+                phx-disable-with="Launching…"
+                class="rex-primary min-h-9 rounded-md px-3 disabled:opacity-50"
+              >
+                Run script
+              </button>
+              <button
+                type="button"
+                phx-click="cancel_custom_script"
+                class="rex-control min-h-9 rounded-md px-3"
+              >
+                Cancel
+              </button>
+            </div>
+          </.form>
+        </div>
+      </div>
+    </div>
+    """
+  end
+
+  attr :field, Phoenix.HTML.FormField, required: true
+  attr :label, :string, required: true
+  attr :harnesses, :list, required: true
+  attr :empty_label, :string, required: true
+
+  defp script_harness_field(assigns) do
+    ~H"""
+    <div class="min-w-0 space-y-1">
+      <label for={@field.id} class="block font-medium">{@label}</label>
+      <select id={@field.id} name={@field.name} class="rex-input w-full rounded-md px-3 py-2">
+        <option value="" selected={not Enum.any?(@harnesses, &(&1["id"] == @field.value))}>
+          {@empty_label}
+        </option>
+        <option
+          :for={harness <- @harnesses}
+          value={harness["id"]}
+          selected={@field.value == harness["id"]}
+        >
+          {harness["name"]}
+        </option>
+      </select>
+    </div>
+    """
+  end
 
   attr :open, :boolean, required: true
   attr :ghostty_import_error, :string, default: nil

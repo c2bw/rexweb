@@ -22,6 +22,7 @@ defmodule RexWeb.RexBackend do
   @callback create_session(client(), keyword()) :: {:ok, map()} | {:error, term()}
   @callback destroy_session(client(), String.t()) :: :ok | {:error, term()}
   @callback rename_session(client(), String.t(), String.t()) :: :ok | {:error, term()}
+  @callback move_session(client(), String.t(), String.t() | nil) :: :ok | {:error, term()}
   @callback session_view(client(), String.t()) :: {:ok, map()} | {:error, term()}
   @callback session_blocks(client(), String.t()) :: {:ok, [map()]} | {:error, term()}
 

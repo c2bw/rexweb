@@ -49,6 +49,8 @@ Verified from the live Rex 1.0.1 server's `/llms.txt` documentation and live bin
 Dedicated WebSocket endpoint: `GET /ws/terminal` (subprotocol `rexweb.terminal.v1`).
 Upgrade requires valid `Host`, exact `Origin` match, and an authenticated, non-revoked session cookie.
 
+Custom script launches are workspace control operations. RexWeb joins the saved prompt and any run-specific messages into one initial prompt and starts the operator's saved harness command with its CLI arguments. The prompt replaces the optional `{prompt}` marker after parsing the flags or is passed as a positional argument. Terminal traffic for that process uses the dedicated WebSocket described here.
+
 ### Pre-Auth Phase (5s timeout)
 - Browser MUST send JSON text frame: `{"type":"auth","grant":"<single-use-grant>"}`.
 - Server atomically redeems the grant scoped to `{session_token, rex_session_id, block_id, writable, generation}`. No terminal bytes are streamed before acceptance.
