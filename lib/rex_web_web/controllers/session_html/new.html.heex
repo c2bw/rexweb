@@ -1,24 +1,33 @@
-<main class="rex-sign-in grid min-h-dvh place-items-center px-5 py-10 text-zinc-100">
-  <div class="rex-sign-in-card w-full max-w-[25rem] rounded-2xl border p-6 sm:p-8">
+<main class="rex-sign-in grid min-h-dvh place-items-center px-5 py-10">
+  <div class="rex-sign-in-card w-full max-w-[24.5rem] rounded-2xl border p-7 sm:p-8">
     <div class="mb-7 flex items-center gap-3.5">
-      <img src={~p"/images/rexweb-192.png"} alt="" width="50" height="50" class="rounded-xl" />
+      <img
+        src={~p"/images/rexweb-192.png"}
+        alt=""
+        width="48"
+        height="48"
+        class="rounded-xl ring-1 ring-white/10 shadow-sm"
+      />
       <div>
         <h1 class="text-xl font-semibold tracking-tight">RexWeb</h1>
-        <p class="mt-0.5 text-sm text-zinc-400">Sign in to your Rex workspace</p>
+        <p class="mt-0.5 text-sm rex-text-muted">Sign in to your Rex workspace</p>
       </div>
     </div>
 
     <div
       :if={@error}
       role="alert"
-      class="mb-5 rounded-lg border border-red-800/70 bg-red-950/60 px-3 py-2.5 text-sm text-red-200"
+      class="rex-alert-error mb-5 rounded-xl px-3.5 py-2.5 text-sm"
     >
       {@error}
     </div>
 
     <.form for={@form} action={~p"/login"} method="post" class="space-y-4">
       <div>
-        <label for="username" class="mb-1.5 block text-sm font-medium text-zinc-200">
+        <label
+          for="username"
+          class="mb-1.5 block text-xs font-medium tracking-wide rex-text-secondary"
+        >
           Username
         </label>
         <input
@@ -36,7 +45,10 @@
       </div>
 
       <div>
-        <label for="password" class="mb-1.5 block text-sm font-medium text-zinc-200">
+        <label
+          for="password"
+          class="mb-1.5 block text-xs font-medium tracking-wide rex-text-secondary"
+        >
           Password
         </label>
         <input
@@ -49,7 +61,10 @@
         />
       </div>
 
-      <button type="submit" class="rex-primary mt-2 min-h-11 w-full rounded-lg px-4 text-sm">
+      <button
+        type="submit"
+        class="rex-primary mt-2 min-h-11 w-full rounded-xl px-4 text-sm cursor-pointer"
+      >
         Sign in <span aria-hidden="true" class="ml-1.5">→</span>
       </button>
     </.form>

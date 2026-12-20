@@ -1923,7 +1923,7 @@ defmodule RexWebWeb.WorkspaceLive do
     >
       <header
         :if={not @zen_mode}
-        class="rex-topbar h-10 lg:h-11 shrink-0 border-b px-2 lg:px-3.5 flex items-center justify-between text-xs gap-1.5 lg:gap-3"
+        class="rex-topbar h-11 lg:h-12 shrink-0 border-b px-2.5 lg:px-4 flex items-center justify-between text-xs gap-2 lg:gap-3"
       >
         <div class="flex items-center gap-1.5 lg:gap-2.5 min-w-0">
           <button
@@ -1984,13 +1984,13 @@ defmodule RexWebWeb.WorkspaceLive do
           <span
             data-keymap-prefix-badge
             hidden
-            class="rounded bg-emerald-900/70 border border-emerald-600/60 px-1.5 py-0.5 text-[11px] text-emerald-200 font-mono"
+            class="rex-badge-accent rounded-md px-1.5 py-0.5 text-[11px] font-mono"
           >
             PREFIX ^⇧X
           </span>
           <span
             :if={@stale?}
-            class="rounded bg-amber-900/60 border border-amber-700/60 px-1.5 py-0.5 text-[11px] text-amber-200"
+            class="rex-badge-warn rounded-md px-1.5 py-0.5 text-[11px]"
           >
             Resyncing…
           </span>
@@ -2008,9 +2008,9 @@ defmodule RexWebWeb.WorkspaceLive do
               phx-click="open_activity_filtered"
               phx-value-group="attention"
               title="View panes needing attention"
-              class="inline-flex items-center gap-1 rounded-full border border-amber-600/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/25 transition-colors"
+              class="rex-badge-warn inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
             >
-              <span class="size-1.5 rounded-full bg-amber-400" aria-hidden="true" />
+              <span class="size-1.5 rounded-full bg-current" aria-hidden="true" />
               {@activity_counts.attention} attention
             </button>
             <button
@@ -2019,9 +2019,9 @@ defmodule RexWebWeb.WorkspaceLive do
               phx-click="open_activity_filtered"
               phx-value-group="working"
               title="View working agents"
-              class="inline-flex items-center gap-1 rounded-full border border-sky-600/60 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300 hover:bg-sky-500/25 transition-colors"
+              class="rex-badge-info inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
             >
-              <span class="size-1.5 rounded-full bg-sky-400" aria-hidden="true" />
+              <span class="size-1.5 rounded-full bg-current animate-pulse" aria-hidden="true" />
               {@activity_counts.working} working
             </button>
           </div>
@@ -2112,14 +2112,14 @@ defmodule RexWebWeb.WorkspaceLive do
       <div
         :if={@error_banner}
         role="alert"
-        class="shrink-0 bg-red-950/80 border-b border-red-800/70 px-4 py-1.5 text-xs text-red-200 flex items-center justify-between gap-3"
+        class="rex-alert-error shrink-0 border-x-0 border-t-0 px-4 py-2 text-xs flex items-center justify-between gap-3"
       >
         <span class="min-w-0 wrap-anywhere">{@error_banner}</span>
         <button
           type="button"
           phx-click="dismiss_error"
           aria-label="Dismiss error"
-          class="size-7 shrink-0 text-red-300 hover:text-white"
+          class="size-7 shrink-0 opacity-80 hover:opacity-100 cursor-pointer"
         >
           ×
         </button>
@@ -2148,13 +2148,13 @@ defmodule RexWebWeb.WorkspaceLive do
                 "hidden"
 
               @mobile_nav_open ->
-                "fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] shadow-2xl lg:static lg:w-56 lg:shadow-none"
+                "fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] shadow-2xl lg:static lg:w-60 lg:shadow-none"
 
               @sidebar_collapsed ->
                 "hidden"
 
               true ->
-                "hidden lg:flex lg:w-56"
+                "hidden lg:flex lg:w-60"
             end
           ]}
         >
@@ -2602,7 +2602,7 @@ defmodule RexWebWeb.WorkspaceLive do
 
           <div
             :if={@active_window && @active_window.floating_layer_count > 0}
-            class="shrink-0 bg-zinc-900/80 border-b border-zinc-800 px-3 py-1 text-[11px] text-zinc-400 flex items-center gap-2 flex-wrap"
+            class="rex-pane-header shrink-0 border-b px-3 py-1.5 text-[11px] rex-text-muted flex items-center gap-2 flex-wrap"
             data-testid="floating-layers-bar"
           >
             <span>{@active_window.floating_layer_count} floating layer(s)</span>
@@ -2613,13 +2613,13 @@ defmodule RexWebWeb.WorkspaceLive do
               phx-click="layer_restore"
               phx-value-layer_id={layer.id}
               data-testid={"restore-layer-#{layer.id}"}
-              class="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-700"
+              class="rex-control rounded-md px-2 py-0.5 text-[10px] cursor-pointer"
             >
               Restore {layer.id}
             </button>
           </div>
 
-          <div class="relative flex-1 flex min-w-0 min-h-0">
+          <div class="relative flex-1 flex min-w-0 min-h-0 lg:p-1.5">
             <div
               :if={is_nil(@view)}
               class="flex flex-1 flex-col items-center justify-center overflow-y-auto p-5 text-center sm:p-8"
@@ -2629,24 +2629,24 @@ defmodule RexWebWeb.WorkspaceLive do
                 alt=""
                 width="52"
                 height="52"
-                class="mb-3 rounded-xl"
+                class="mb-4 rounded-2xl ring-1 ring-white/10 shadow-sm"
               />
               <%= if @connection_status == :connected do %>
-                <h2 class="text-base font-semibold">No session selected</h2>
-                <p class="mb-4 mt-1 text-sm text-zinc-400">
+                <h2 class="text-base font-semibold tracking-tight">No session selected</h2>
+                <p class="mb-5 mt-1 text-sm rex-text-muted">
                   Select a Rex session or start a new one.
                 </p>
                 <button
                   type="button"
                   phx-click="create_session"
                   data-testid="empty-new-session-btn"
-                  class="rex-primary min-h-10 rounded-md px-4 text-sm"
+                  class="rex-primary min-h-10 rounded-xl px-4 text-sm cursor-pointer"
                 >
                   Create session
                 </button>
               <% else %>
-                <h2 class="text-base font-semibold">Connect to a Rex host</h2>
-                <p class="mb-4 mt-1 text-sm text-zinc-400">
+                <h2 class="text-base font-semibold tracking-tight">Connect to a Rex host</h2>
+                <p class="mb-5 mt-1 text-sm rex-text-muted">
                   Add or select a host to open its sessions.
                 </p>
                 <button
@@ -2654,7 +2654,7 @@ defmodule RexWebWeb.WorkspaceLive do
                   phx-click="open_panel"
                   phx-value-panel="activity"
                   data-testid="empty-open-hosts-btn"
-                  class="rex-primary min-h-10 rounded-md px-4 text-sm"
+                  class="rex-primary min-h-10 rounded-xl px-4 text-sm cursor-pointer"
                 >
                   Open hosts
                 </button>
@@ -2686,7 +2686,7 @@ defmodule RexWebWeb.WorkspaceLive do
               data-layer-id={layer.id}
               data-bounds={layer.bounds |> Tuple.to_list() |> Enum.join(",")}
               style={floating_layer_style(layer.bounds, z_idx)}
-              class="absolute rounded-md border border-emerald-600/60 bg-zinc-950/95 shadow-2xl flex flex-col overflow-hidden"
+              class="rex-panel absolute rounded-xl border border-[var(--rex-pane-focus-border)] flex flex-col overflow-hidden"
             >
               <div class="rex-pane-header h-7 shrink-0 border-b px-2 flex items-center justify-between text-[10px]">
                 <button
@@ -2834,10 +2834,10 @@ defmodule RexWebWeb.WorkspaceLive do
         aria-modal="true"
         aria-label="Keyboard Shortcuts"
         data-testid="keymap-dialog"
-        class="rex-backdrop fixed inset-0 z-50 backdrop-blur-[1px] flex items-center justify-center p-4"
+        class="rex-backdrop fixed inset-0 z-50 backdrop-blur-sm flex items-center justify-center p-4"
       >
-        <div class="rex-panel w-full max-w-2xl max-h-[80vh] rounded-xl border flex flex-col overflow-hidden text-xs">
-          <div class="rex-panel-header px-4 py-3 border-b flex items-center justify-between">
+        <div class="rex-panel w-full max-w-2xl max-h-[80vh] rounded-2xl border flex flex-col overflow-hidden text-xs">
+          <div class="rex-panel-header px-5 py-3.5 border-b flex items-center justify-between">
             <div>
               <h2 class="text-sm font-semibold">Keyboard Shortcuts &amp; Modes</h2>
               <p class="text-[11px] rex-text-muted">
@@ -2850,23 +2850,23 @@ defmodule RexWebWeb.WorkspaceLive do
               type="button"
               phx-click="close_keymap"
               data-overlay-focus
-              class="rex-control min-h-7 rounded-md px-2.5"
+              class="rex-control min-h-7 rounded-lg px-2.5 cursor-pointer"
             >
               Close
             </button>
           </div>
-          <div class="rex-panel-footer px-4 py-3 border-b space-y-2">
+          <div class="rex-panel-footer px-5 py-3 border-b space-y-2">
             <div
               :if={@keymap_error}
               role="alert"
-              class="rounded bg-red-950/80 border border-red-800/70 px-2.5 py-1 text-red-200"
+              class="rex-alert-error rounded-lg px-2.5 py-1.5"
             >
               {@keymap_error}
             </div>
             <div
               :if={@keymap_notice}
               role="status"
-              class="rounded bg-emerald-950/70 border border-emerald-800/60 px-2.5 py-1 text-emerald-200"
+              class="rex-alert-notice rounded-lg px-2.5 py-1.5"
             >
               {@keymap_notice}
             </div>
@@ -2919,7 +2919,7 @@ defmodule RexWebWeb.WorkspaceLive do
               <span class="flex items-center gap-2">
                 <span
                   :if={is_nil(b.prefix) && Map.has_key?(@keymap_overrides, b.action_id)}
-                  class="rounded bg-emerald-900/60 px-1.5 py-0.5 text-[10px] font-mono text-emerald-200"
+                  class="rex-badge-accent rounded px-1.5 py-0.5 text-[10px] font-mono"
                 >
                   {@keymap_overrides[b.action_id]}
                 </span>

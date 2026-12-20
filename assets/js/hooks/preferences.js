@@ -10,11 +10,11 @@ const THEME_LABELS = {
 };
 
 const CHROME_THEME_COLORS = {
-  dark: "#0b0f11",
-  light: "#eef2f1",
-  nordic: "#1e232d",
+  dark: "#0f1316",
+  light: "#f3f6f5",
+  nordic: "#1f2430",
   "high-contrast": "#000000",
-  custom: "#0b0f11",
+  custom: "#0f1316",
 };
 
 export function applyChromeTheme(themeName) {

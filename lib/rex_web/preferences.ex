@@ -28,17 +28,17 @@ defmodule RexWeb.Preferences do
   @curated_themes %{
     "dark" => %{
       "name" => "RexWeb Dark",
-      "background" => "#09090b",
-      "foreground" => "#e4e4e7",
-      "cursor" => "#10b981",
-      "selectionBackground" => "#27272a"
+      "background" => "#111519",
+      "foreground" => "#e6ecef",
+      "cursor" => "#63d4aa",
+      "selectionBackground" => "#26333d"
     },
     "light" => %{
       "name" => "RexWeb Light",
-      "background" => "#fafafa",
-      "foreground" => "#18181b",
-      "cursor" => "#059669",
-      "selectionBackground" => "#d4d4d8"
+      "background" => "#fcfdfd",
+      "foreground" => "#162220",
+      "cursor" => "#167d5b",
+      "selectionBackground" => "#d2e5dd"
     },
     "high-contrast" => %{
       "name" => "High Contrast",
@@ -49,10 +49,10 @@ defmodule RexWeb.Preferences do
     },
     "nordic" => %{
       "name" => "Nordic Slate",
-      "background" => "#0f172a",
-      "foreground" => "#e2e8f0",
-      "cursor" => "#38bdf8",
-      "selectionBackground" => "#334155"
+      "background" => "#191e29",
+      "foreground" => "#eceff4",
+      "cursor" => "#88c0d0",
+      "selectionBackground" => "#344156"
     }
   }
 

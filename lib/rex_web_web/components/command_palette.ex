@@ -28,7 +28,7 @@ defmodule RexWebWeb.CommandPalette do
       id="command-palette-backdrop"
       phx-hook="CommandPaletteHook"
       data-open={to_string(@open || not is_nil(@pending_confirm))}
-      class="rex-backdrop fixed inset-0 z-50 backdrop-blur-[2px] flex items-start justify-center pt-[12vh] px-4"
+      class="rex-backdrop fixed inset-0 z-50 backdrop-blur-sm flex items-start justify-center pt-[12vh] px-4"
     >
       <div
         :if={@pending_confirm}
@@ -40,9 +40,9 @@ defmodule RexWebWeb.CommandPalette do
         aria-labelledby="action-confirm-title"
         aria-describedby="action-confirm-desc"
         data-testid="action-confirm-dialog"
-        class="rex-panel w-full max-w-md rounded-xl border border-rose-700/70 overflow-hidden text-xs"
+        class="rex-panel w-full max-w-md rounded-2xl border border-[var(--rex-danger-border)] overflow-hidden text-xs"
       >
-        <div class="rex-panel-header px-4 py-3 border-b flex items-center justify-between">
+        <div class="rex-panel-header px-5 py-3.5 border-b flex items-center justify-between">
           <h2 id="action-confirm-title" class="rex-confirm-title font-semibold">
             Confirm: {@pending_confirm.action.title}
           </h2>
@@ -50,21 +50,21 @@ defmodule RexWebWeb.CommandPalette do
             type="button"
             phx-click="cancel_confirm"
             aria-label="Cancel confirmation"
-            class="rex-quiet-control inline-flex size-6 items-center justify-center rounded"
+            class="rex-quiet-control inline-flex size-6 items-center justify-center rounded-md cursor-pointer"
           >
             <.ui_icon name={:close} class="size-3.5" />
           </button>
         </div>
-        <div id="action-confirm-desc" class="px-4 py-4 rex-text-secondary">
+        <div id="action-confirm-desc" class="px-5 py-4 rex-text-secondary leading-relaxed">
           {@pending_confirm.action.confirm_message || "Are you sure you want to continue?"}
         </div>
-        <div class="rex-panel-footer px-4 py-3 border-t flex items-center justify-end gap-2">
+        <div class="rex-panel-footer px-5 py-3 border-t flex items-center justify-end gap-2">
           <button
             type="button"
             phx-click="cancel_confirm"
             data-testid="confirm-cancel-btn"
             data-overlay-focus
-            class="rex-control rounded-md px-3 py-1.5"
+            class="rex-control rounded-lg px-3 py-1.5 cursor-pointer"
           >
             Cancel
           </button>
@@ -72,7 +72,7 @@ defmodule RexWebWeb.CommandPalette do
             type="button"
             phx-click="confirm_pending_action"
             data-testid="confirm-accept-btn"
-            class="rounded-md bg-rose-600 px-3 py-1.5 font-medium text-white hover:bg-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-400"
+            class="rex-btn-danger-solid rounded-lg px-3.5 py-1.5 cursor-pointer focus:outline-none focus:ring-2 focus:ring-rose-400"
           >
             Confirm
           </button>
@@ -88,7 +88,7 @@ defmodule RexWebWeb.CommandPalette do
         aria-modal="true"
         aria-label="Command Palette"
         data-testid="command-palette"
-        class="rex-panel w-full max-w-xl rounded-xl border overflow-hidden text-xs"
+        class="rex-panel w-full max-w-xl rounded-2xl border overflow-hidden text-xs"
       >
         <div :if={@pending_input} class="p-4 space-y-3" data-testid="palette-input-prompt">
           <div class="flex items-center justify-between">
@@ -124,7 +124,7 @@ defmodule RexWebWeb.CommandPalette do
         </div>
 
         <div :if={is_nil(@pending_input)}>
-          <div class="rex-panel-header border-b px-3 py-2.5 flex items-center gap-2">
+          <div class="rex-panel-header border-b px-4 py-3 flex items-center gap-2.5">
             <.ui_icon name={:command} class="size-4 rex-text-muted shrink-0" />
             <form phx-change="palette_search" phx-submit="palette_submit" class="flex-1">
               <input
@@ -192,7 +192,7 @@ defmodule RexWebWeb.CommandPalette do
                     <span class="font-medium truncate">{entry.title}</span>
                     <span
                       :if={entry.destructive}
-                      class="rounded bg-rose-950/80 border border-rose-800/60 px-1 text-[10px] text-rose-300"
+                      class="rex-badge-danger rounded-md px-1.5 py-0.25 text-[10px]"
                     >
                       Confirm
                     </span>
@@ -213,7 +213,7 @@ defmodule RexWebWeb.CommandPalette do
             </div>
           </div>
 
-          <div class="rex-panel-footer border-t px-3 py-1.5 flex items-center justify-between text-[10px] rex-text-muted">
+          <div class="rex-panel-footer border-t px-4 py-2 flex items-center justify-between text-[10px] rex-text-muted">
             <span>↑↓ navigate · ↵ run · Esc close</span>
             <span>{length(@entries)} command(s)</span>
           </div>

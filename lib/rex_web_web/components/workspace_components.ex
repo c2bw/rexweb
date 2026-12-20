@@ -19,7 +19,7 @@ defmodule RexWebWeb.WorkspaceComponents do
 
   def layout_node(%{node: nil} = assigns) do
     ~H"""
-    <div class="flex-1 flex items-center justify-center text-xs text-zinc-500">
+    <div class="flex-1 flex items-center justify-center text-xs rex-text-muted">
       Empty window layout.
     </div>
     """
@@ -39,12 +39,12 @@ defmodule RexWebWeb.WorkspaceComponents do
       id={"pane-frame-#{@block.id}"}
       data-testid={"pane-#{@block.id}"}
       class={[
-        "rex-pane group/pane relative flex-1 flex-col min-w-0 min-h-0 border-0 lg:border",
+        "rex-pane group/pane relative flex-1 flex-col min-w-0 min-h-0 border-0 lg:border lg:rounded-xl lg:overflow-hidden",
         if(@mobile_focus_only && not @focused?, do: "hidden lg:flex", else: "flex"),
         if(@focused?, do: "rex-pane-focused")
       ]}
     >
-      <div class="rex-pane-header flex shrink-0 items-center justify-between gap-x-2 border-b px-2 text-xs">
+      <div class="rex-pane-header flex shrink-0 items-center justify-between gap-x-2 border-b px-2.5 text-xs">
         <div class="rex-pane-meta flex min-w-0 items-center gap-2">
           <span
             :if={@block.terminal?}
@@ -59,7 +59,7 @@ defmodule RexWebWeb.WorkspaceComponents do
             aria-hidden="true"
             class={[
               "inline-block size-1.5 rounded-full shrink-0",
-              if(@focused?, do: "bg-emerald-400", else: "bg-zinc-600")
+              if(@focused?, do: "bg-[var(--rex-mint)]", else: "bg-[var(--rex-text-muted)]")
             ]}
           />
           <span class="min-w-0 truncate font-medium" title={@block.id}>
@@ -72,14 +72,14 @@ defmodule RexWebWeb.WorkspaceComponents do
             phx-update="ignore"
             data-pane-ro={@block.id}
             hidden
-            class="inline-flex items-center gap-1 rounded bg-amber-900/60 border border-amber-700/60 px-1.5 text-[10px] text-amber-200 shrink-0"
+            class="rex-badge-warn inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] shrink-0"
           >
             Read-only
             <button
               type="button"
               phx-click="takeover_block"
               phx-value-block_id={@block.id}
-              class="underline hover:text-white"
+              class="underline hover:opacity-80 cursor-pointer"
             >
               Take over
             </button>
@@ -276,7 +276,7 @@ defmodule RexWebWeb.WorkspaceComponents do
         data-scrollback-lines={RexWeb.Config.terminal_scrollback_lines()}
         data-focused={to_string(@focused?)}
         data-testid={"terminal-host-#{@block.id}"}
-        class="rex-terminal-host flex-1 min-w-0 min-h-0 p-0.5 lg:p-1 overflow-auto lg:overflow-hidden"
+        class="rex-terminal-host flex-1 min-w-0 min-h-0 p-1 lg:p-1.5 overflow-auto lg:overflow-hidden"
       >
       </div>
 
@@ -287,21 +287,21 @@ defmodule RexWebWeb.WorkspaceComponents do
         data-pane-clipboard-status
         role="status"
         aria-atomic="true"
-        class="rex-panel pointer-events-none absolute bottom-3 right-3 z-10 rounded-md border px-2.5 py-1 text-[11px] font-medium shadow-md empty:opacity-0"
+        class="rex-panel pointer-events-none absolute bottom-3 right-3 z-10 rounded-lg border px-2.5 py-1 text-[11px] font-medium empty:opacity-0"
       />
 
       <div
         :if={!@block.terminal?}
-        class="flex-1 flex flex-col items-center justify-center p-6 text-center text-xs text-zinc-400 bg-zinc-950/80"
+        class="flex-1 flex flex-col items-center justify-center p-6 text-center text-xs rex-text-muted"
       >
-        <div class="font-medium text-zinc-300 mb-1">Unsupported Rex Block</div>
-        <div class="text-zinc-500">
+        <div class="font-medium rex-text-secondary mb-1">Unsupported Rex Block</div>
+        <div>
           Flavor:
-          <code class="font-mono text-zinc-400">
+          <code class="font-mono rex-text-secondary">
             {@block.flavor || @block.creator_name || "unknown"}
           </code>
         </div>
-        <div class="text-zinc-500 mt-1">Preserved intact on the Rex server.</div>
+        <div class="mt-1">Preserved intact on the Rex server.</div>
       </div>
     </div>
     """
@@ -366,9 +366,9 @@ defmodule RexWebWeb.WorkspaceComponents do
         aria-valuemax="90"
         aria-valuenow={round((@split.ratio || 0.5) * 100)}
         class={[
-          "rex-split-divider shrink-0 focus:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500",
+          "rex-split-divider shrink-0 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--rex-mint)]",
           if(@mobile_focus_only, do: "hidden lg:block", else: "block"),
-          if(@vertical?, do: "h-1 cursor-row-resize", else: "w-1 cursor-col-resize")
+          if(@vertical?, do: "h-2 cursor-row-resize", else: "w-2 cursor-col-resize")
         ]}
       />
 

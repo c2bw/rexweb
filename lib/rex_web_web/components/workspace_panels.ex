@@ -31,27 +31,27 @@ defmodule RexWebWeb.WorkspacePanels do
       role="dialog"
       aria-modal="true"
       aria-labelledby="custom-scripts-heading"
-      class="rex-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-[1px]"
+      class="rex-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
     >
       <div
         id="custom-scripts-scroll"
         data-preserve-scroll
-        class="rex-panel w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-xl border text-sm"
+        class="rex-panel w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-2xl border text-sm"
       >
-        <div class="rex-panel-header flex items-center justify-between gap-3 border-b px-4 py-3">
+        <div class="rex-panel-header flex items-center justify-between gap-3 border-b px-5 py-3.5">
           <h2 id="custom-scripts-heading" class="font-semibold">Custom scripts</h2>
           <button
             type="button"
             phx-click="close_panel"
             data-overlay-focus
-            class="rex-control min-h-8 rounded-md px-2.5"
+            class="rex-control min-h-8 rounded-lg px-3 text-xs cursor-pointer"
           >
             Close
           </button>
         </div>
 
-        <div class="space-y-4 p-4">
-          <p :if={@error} role="alert" class="rounded-md border border-rose-700/60 px-3 py-2">
+        <div class="space-y-4 p-5">
+          <p :if={@error} role="alert" class="rex-alert-error rounded-xl px-3.5 py-2 text-xs">
             {@error}
           </p>
 
@@ -442,14 +442,14 @@ defmodule RexWebWeb.WorkspacePanels do
       aria-modal="true"
       aria-label="Terminal Appearance Settings"
       data-testid="appearance-modal"
-      class="rex-backdrop fixed inset-0 z-50 backdrop-blur-[1px] flex items-center justify-center p-4"
+      class="rex-backdrop fixed inset-0 z-50 backdrop-blur-sm flex items-center justify-center p-4"
     >
       <div
         id="appearance-scroll"
         data-preserve-scroll
-        class="rex-panel w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-xl border text-xs"
+        class="rex-panel w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-2xl border text-xs"
       >
-        <div class="rex-panel-header px-4 py-3 border-b flex items-center justify-between gap-3">
+        <div class="rex-panel-header px-5 py-3.5 border-b flex items-center justify-between gap-3">
           <div>
             <h2 class="text-sm font-semibold">Terminal Appearance</h2>
             <p class="text-[11px] rex-text-muted">
@@ -461,7 +461,7 @@ defmodule RexWebWeb.WorkspacePanels do
             phx-click="close_panel"
             data-testid="close-appearance-btn"
             data-overlay-focus
-            class="rex-control min-h-7 rounded-md px-2.5"
+            class="rex-control min-h-7 rounded-lg px-2.5 cursor-pointer"
           >
             Close
           </button>
@@ -614,17 +614,17 @@ defmodule RexWebWeb.WorkspacePanels do
       aria-modal="true"
       aria-label="Hosts and Activity Center"
       data-testid="activity-drawer"
-      class="rex-backdrop fixed inset-0 z-50 backdrop-blur-[1px] flex justify-end"
+      class="rex-backdrop fixed inset-0 z-50 backdrop-blur-sm flex justify-end"
     >
-      <div class="rex-panel flex h-full w-full max-w-md flex-col border-l text-xs">
-        <div class="rex-panel-header flex shrink-0 items-center justify-between gap-3 border-b px-4 py-3">
+      <div class="rex-drawer-panel rex-sidebar flex h-full w-full max-w-md flex-col border-l text-xs">
+        <div class="rex-panel-header flex shrink-0 items-center justify-between gap-3 border-b px-5 py-3.5">
           <h2 class="text-sm font-semibold">Hosts &amp; Activity</h2>
           <button
             type="button"
             phx-click="close_panel"
             data-testid="close-activity-btn"
             data-overlay-focus
-            class="rex-control min-h-7 rounded-md px-2.5"
+            class="rex-control min-h-7 rounded-lg px-2.5 cursor-pointer"
           >
             Close
           </button>
@@ -633,7 +633,7 @@ defmodule RexWebWeb.WorkspacePanels do
         <div
           id="hosts-scroll"
           data-preserve-scroll
-          class="p-4 border-b rex-border space-y-2.5 max-h-[58%] overflow-y-auto"
+          class="p-5 border-b rex-border space-y-3 max-h-[58%] overflow-y-auto"
         >
           <div class="flex items-center justify-between">
             <h3 class="text-xs font-semibold uppercase tracking-wider rex-text-muted">Hosts</h3>
@@ -641,7 +641,7 @@ defmodule RexWebWeb.WorkspacePanels do
               type="button"
               phx-click={if @host_form_open, do: "close_host_form", else: "open_add_host_form"}
               data-testid="toggle-add-host-btn"
-              class="rex-control min-h-7 rounded-md px-2.5"
+              class="rex-control min-h-7 rounded-lg px-2.5 cursor-pointer"
             >
               {if @host_form_open, do: "Cancel", else: "+ Add Host"}
             </button>
@@ -651,14 +651,14 @@ defmodule RexWebWeb.WorkspacePanels do
             :if={@panel_error}
             role="alert"
             data-testid="hosts-panel-error"
-            class="rounded border border-rose-700/70 bg-rose-950/60 px-2.5 py-1.5 text-[11px] text-rose-200"
+            class="rex-alert-error rounded-lg px-3 py-2 text-[11px]"
           >
             {@panel_error}
           </div>
           <div
             :if={@panel_notice}
             data-testid="hosts-panel-notice"
-            class="rounded border border-emerald-700/70 bg-emerald-950/60 px-2.5 py-1.5 text-[11px] text-emerald-200"
+            class="rex-alert-notice rounded-lg px-3 py-2 text-[11px]"
           >
             {@panel_notice}
           </div>
@@ -670,16 +670,16 @@ defmodule RexWebWeb.WorkspacePanels do
             data-testid="host-profile-form"
             phx-change="change_host_form_kind"
             phx-submit="save_host_profile"
-            class="rounded border border-zinc-700 bg-zinc-950 p-3 space-y-2"
+            class="rex-card rounded-xl p-3.5 space-y-2.5"
           >
-            <div class="text-[11px] font-semibold text-zinc-200">
+            <div class="text-[11px] font-semibold">
               {if @host_form_editing_id,
                 do: "Edit Host (#{@host_form_editing_id})",
                 else: "Add Rex Host"}
             </div>
             <div class="grid grid-cols-2 gap-2">
-              <label class="space-y-0.5">
-                <span class="text-[10px] text-zinc-400">Host ID</span>
+              <label class="space-y-1">
+                <span class="text-[10px] rex-text-muted">Host ID</span>
                 <input
                   type="text"
                   id="host-input-id"
@@ -689,11 +689,11 @@ defmodule RexWebWeb.WorkspacePanels do
                   required
                   placeholder="prod-box"
                   data-testid="host-input-id"
-                  class="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100 font-mono text-[11px]"
+                  class="rex-input w-full rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
                 />
               </label>
-              <label class="space-y-0.5">
-                <span class="text-[10px] text-zinc-400">Display Name</span>
+              <label class="space-y-1">
+                <span class="text-[10px] rex-text-muted">Display Name</span>
                 <input
                   type="text"
                   id="host-input-name"
@@ -702,18 +702,18 @@ defmodule RexWebWeb.WorkspacePanels do
                   required
                   placeholder="Production Box"
                   data-testid="host-input-name"
-                  class="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100 text-[11px]"
+                  class="rex-input w-full rounded-lg px-2.5 py-1.5 text-[11px]"
                 />
               </label>
             </div>
 
-            <label class="block space-y-0.5">
-              <span class="text-[10px] text-zinc-400">Connection Kind</span>
+            <label class="block space-y-1">
+              <span class="text-[10px] rex-text-muted">Connection Kind</span>
               <select
                 id="host-input-kind"
                 name="host[kind]"
                 data-testid="host-input-kind"
-                class="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100 text-[11px]"
+                class="rex-input w-full rounded-lg px-2.5 py-1.5 text-[11px]"
               >
                 <option value="ssh" selected={@host_form_kind == "ssh"}>
                   Managed OpenSSH Tunnel
@@ -728,8 +728,8 @@ defmodule RexWebWeb.WorkspacePanels do
             </label>
 
             <div :if={@host_form_kind in ["local_unix", "bridge"]} class="space-y-2">
-              <label class="block space-y-0.5">
-                <span class="text-[10px] text-zinc-400">
+              <label class="block space-y-1">
+                <span class="text-[10px] rex-text-muted">
                   Socket Path {if @host_form_editing_id, do: "(leave blank to keep existing)"}
                 </span>
                 <input
@@ -739,15 +739,15 @@ defmodule RexWebWeb.WorkspacePanels do
                   value={@host_form[:socket_path].value}
                   placeholder="/run/rex/rex.sock"
                   data-testid="host-input-socket-path"
-                  class="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100 font-mono text-[11px]"
+                  class="rex-input w-full rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
                 />
               </label>
             </div>
 
             <div :if={@host_form_kind == "ssh"} class="space-y-2">
               <div class="grid grid-cols-3 gap-2">
-                <label class="col-span-2 space-y-0.5">
-                  <span class="text-[10px] text-zinc-400">SSH Hostname / IP</span>
+                <label class="col-span-2 space-y-1">
+                  <span class="text-[10px] rex-text-muted">SSH Hostname / IP</span>
                   <input
                     type="text"
                     id="host-input-ssh-host"
@@ -756,11 +756,11 @@ defmodule RexWebWeb.WorkspacePanels do
                     required
                     placeholder="build.internal"
                     data-testid="host-input-ssh-host"
-                    class="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100 font-mono text-[11px]"
+                    class="rex-input w-full rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
                   />
                 </label>
-                <label class="space-y-0.5">
-                  <span class="text-[10px] text-zinc-400">Port</span>
+                <label class="space-y-1">
+                  <span class="text-[10px] rex-text-muted">Port</span>
                   <input
                     type="number"
                     id="host-input-ssh-port"
@@ -769,13 +769,13 @@ defmodule RexWebWeb.WorkspacePanels do
                     min="1"
                     max="65535"
                     data-testid="host-input-ssh-port"
-                    class="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100 font-mono text-[11px]"
+                    class="rex-input w-full rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
                   />
                 </label>
               </div>
               <div class="grid grid-cols-2 gap-2">
-                <label class="space-y-0.5">
-                  <span class="text-[10px] text-zinc-400">SSH User</span>
+                <label class="space-y-1">
+                  <span class="text-[10px] rex-text-muted">SSH User</span>
                   <input
                     type="text"
                     id="host-input-ssh-user"
@@ -783,11 +783,11 @@ defmodule RexWebWeb.WorkspacePanels do
                     value={@host_form[:ssh_user].value}
                     placeholder="rexop"
                     data-testid="host-input-ssh-user"
-                    class="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100 font-mono text-[11px]"
+                    class="rex-input w-full rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
                   />
                 </label>
-                <label class="space-y-0.5">
-                  <span class="text-[10px] text-zinc-400">
+                <label class="space-y-1">
+                  <span class="text-[10px] rex-text-muted">
                     Remote Socket {if @editing_host &&
                                         Map.get(@editing_host, :has_remote_socket_path),
                                       do: "(saved — leave blank to keep)",
@@ -800,12 +800,12 @@ defmodule RexWebWeb.WorkspacePanels do
                     value={@host_form[:remote_socket_path].value}
                     placeholder="/run/user/1000/rex/rex.sock"
                     data-testid="host-input-remote-socket"
-                    class="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100 font-mono text-[11px]"
+                    class="rex-input w-full rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
                   />
                 </label>
               </div>
-              <label class="block space-y-0.5">
-                <span class="text-[10px] text-zinc-400">
+              <label class="block space-y-1">
+                <span class="text-[10px] rex-text-muted">
                   Mounted Key Path {if @editing_host && Map.get(@editing_host, :has_identity_file),
                     do: "(saved — leave blank to keep)",
                     else: "(file path; never paste private keys)"}
@@ -817,13 +817,13 @@ defmodule RexWebWeb.WorkspacePanels do
                   value={@host_form[:identity_file].value}
                   placeholder="/run/keys/rex_ssh_key"
                   data-testid="host-input-identity-file"
-                  class="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100 font-mono text-[11px]"
+                  class="rex-input w-full rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
                 />
               </label>
-              <p class="text-[10px] text-zinc-400">
+              <p class="text-[10px] rex-text-muted">
                 Uses SSH key auth in non-interactive BatchMode (passwords are not supported). In Docker, enter the in-container path.
               </p>
-              <label class="flex items-center gap-2 text-[11px] text-zinc-300">
+              <label class="flex items-center gap-2 text-[11px] rex-text-secondary cursor-pointer">
                 <input
                   type="checkbox"
                   id="host-input-ssh-agent"
@@ -835,8 +835,8 @@ defmodule RexWebWeb.WorkspacePanels do
               </label>
             </div>
 
-            <label :if={@host_form_kind in ["bridge", "ssh"]} class="block space-y-0.5">
-              <span class="text-[10px] text-zinc-400">
+            <label :if={@host_form_kind in ["bridge", "ssh"]} class="block space-y-1">
+              <span class="text-[10px] rex-text-muted">
                 Pinned Rex Host ID {cond do
                   @editing_host && Map.get(@editing_host, :has_expected_host_id) ->
                     "(saved — leave blank to keep)"
@@ -855,7 +855,7 @@ defmodule RexWebWeb.WorkspacePanels do
                 value={@host_form[:expected_host_id].value}
                 placeholder="rex-host-id"
                 data-testid="host-input-expected-host-id"
-                class="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100 font-mono text-[11px]"
+                class="rex-input w-full rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
               />
             </label>
 
@@ -863,30 +863,30 @@ defmodule RexWebWeb.WorkspacePanels do
               <button
                 type="button"
                 phx-click="close_host_form"
-                class="rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-300"
+                class="rex-control rounded-lg px-3 py-1.5 text-[11px] cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 data-testid="save-host-btn"
-                class="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
+                class="rex-primary rounded-lg px-3 py-1.5 text-[11px] cursor-pointer"
               >
                 Save Host
               </button>
             </div>
           </.form>
 
-          <div :if={@hosts == []} class="py-3 text-center text-zinc-500">
+          <div :if={@hosts == []} class="py-4 text-center rex-text-muted">
             No Rex hosts configured. Click "+ Add Host" to add a local, bridge, or SSH backend.
           </div>
 
-          <div class="space-y-2">
+          <div class="space-y-2.5">
             <div
               :for={host <- @hosts}
               data-testid={"host-item-#{host.id}"}
               class={[
-                "rounded-lg px-2.5 py-2 space-y-1.5",
+                "rounded-xl px-3 py-2.5 space-y-2",
                 if(@selected_host_id == host.id,
                   do: "rex-card rex-card-active",
                   else: "rex-card"
@@ -900,15 +900,15 @@ defmodule RexWebWeb.WorkspacePanels do
                     <span
                       :if={Map.get(host, :default?)}
                       data-testid={"default-badge-#{host.id}"}
-                      class="rounded bg-sky-900/70 border border-sky-700/60 px-1 py-0.5 text-[9px] text-sky-200"
+                      class="rex-badge-info rounded-md px-1.5 py-0.25 text-[9px] font-medium"
                     >
                       Default
                     </span>
-                    <span class="rounded bg-zinc-800 px-1 py-0.5 text-[9px] text-zinc-300 uppercase">
+                    <span class="rex-badge rounded-md px-1.5 py-0.25 text-[9px] uppercase">
                       {host.kind}
                     </span>
                   </div>
-                  <div class="text-[10px] text-zinc-400 font-mono truncate">
+                  <div class="text-[10px] rex-text-muted font-mono truncate mt-0.5">
                     {host.id}
                     <span :if={host.kind == :ssh}>
                       · {if host[:ssh_user], do: "#{host[:ssh_user]}@", else: ""}{host[:ssh_host]}:{host[
@@ -918,36 +918,36 @@ defmodule RexWebWeb.WorkspacePanels do
                   </div>
                   <div
                     :if={@selected_host_id == host.id && is_map(@server_version)}
-                    class="text-[10px] text-emerald-300/90"
+                    class="text-[10px] text-[var(--rex-mint-text)] mt-0.5"
                   >
                     Rex {@server_version["rex_version"]} · API rev {@server_version["api_revision"]}
                   </div>
                   <div
                     :if={Map.get(@ssh_statuses, host.id)}
-                    class="text-[10px] text-zinc-400"
+                    class="text-[10px] rex-text-muted mt-0.5"
                   >
                     Tunnel:
-                    <span class="font-mono text-zinc-200">{@ssh_statuses[host.id].status}</span>
-                    <span :if={@ssh_statuses[host.id].error} class="text-rose-300">
+                    <span class="font-mono rex-text-secondary">{@ssh_statuses[host.id].status}</span>
+                    <span :if={@ssh_statuses[host.id].error} class="text-[var(--rex-danger-text)]">
                       ({inspect(@ssh_statuses[host.id].error)})
                     </span>
                   </div>
                 </div>
-                <span class="shrink-0 rounded bg-emerald-900/60 border border-emerald-700/60 px-1.5 py-0.5 text-[10px] text-emerald-200">
+                <span class="rex-badge-accent shrink-0 rounded-md px-2 py-0.5 text-[10px] font-medium">
                   {if @selected_host_id == host.id,
                     do: "Active",
                     else: if(host.enabled?, do: "Ready", else: "Disabled")}
                 </span>
               </div>
 
-              <div class="flex items-center gap-1 flex-wrap">
+              <div class="flex items-center gap-1.5 flex-wrap">
                 <button
                   :if={host.enabled? && @selected_host_id != host.id}
                   type="button"
                   phx-click="select_host"
                   phx-value-host_id={host.id}
                   data-testid={"select-host-#{host.id}"}
-                  class="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-700"
+                  class="rex-control rounded-md px-2 py-0.5 text-[10px] cursor-pointer"
                 >
                   Select
                 </button>
@@ -956,7 +956,7 @@ defmodule RexWebWeb.WorkspacePanels do
                   phx-click="test_host_connection"
                   phx-value-host_id={host.id}
                   data-testid={"test-host-#{host.id}"}
-                  class="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-700"
+                  class="rex-control rounded-md px-2 py-0.5 text-[10px] cursor-pointer"
                 >
                   Test
                 </button>
@@ -966,7 +966,7 @@ defmodule RexWebWeb.WorkspacePanels do
                   phx-click="connect_ssh_host"
                   phx-value-host_id={host.id}
                   data-testid={"connect-ssh-#{host.id}"}
-                  class="rounded border border-emerald-700/60 bg-emerald-950/50 px-2 py-0.5 text-[10px] text-emerald-200 hover:bg-emerald-900/50"
+                  class="rex-badge-accent rounded-md px-2 py-0.5 text-[10px] hover:opacity-85 cursor-pointer"
                 >
                   Connect
                 </button>
@@ -976,7 +976,7 @@ defmodule RexWebWeb.WorkspacePanels do
                   phx-click="disconnect_ssh_host"
                   phx-value-host_id={host.id}
                   data-testid={"disconnect-ssh-#{host.id}"}
-                  class="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-700"
+                  class="rex-control rounded-md px-2 py-0.5 text-[10px] cursor-pointer"
                 >
                   Disconnect
                 </button>
@@ -986,7 +986,7 @@ defmodule RexWebWeb.WorkspacePanels do
                   phx-click="reset_ssh_trust"
                   phx-value-host_id={host.id}
                   data-testid={"reset-trust-#{host.id}"}
-                  class="rounded border border-amber-700/60 bg-amber-950/40 px-2 py-0.5 text-[10px] text-amber-200 hover:bg-amber-900/40"
+                  class="rex-badge-warn rounded-md px-2 py-0.5 text-[10px] hover:opacity-85 cursor-pointer"
                 >
                   Reset Trust
                 </button>
@@ -996,7 +996,7 @@ defmodule RexWebWeb.WorkspacePanels do
                   phx-click="set_default_host"
                   phx-value-host_id={host.id}
                   data-testid={"set-default-host-#{host.id}"}
-                  class="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-700"
+                  class="rex-control rounded-md px-2 py-0.5 text-[10px] cursor-pointer"
                 >
                   Set Default
                 </button>
@@ -1005,7 +1005,7 @@ defmodule RexWebWeb.WorkspacePanels do
                   phx-click="open_edit_host_form"
                   phx-value-host_id={host.id}
                   data-testid={"edit-host-#{host.id}"}
-                  class="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-700"
+                  class="rex-control rounded-md px-2 py-0.5 text-[10px] cursor-pointer"
                 >
                   Edit
                 </button>
@@ -1015,7 +1015,7 @@ defmodule RexWebWeb.WorkspacePanels do
                   phx-click="remove_host_profile"
                   phx-value-host_id={host.id}
                   data-testid={"remove-host-#{host.id}"}
-                  class="rounded border border-rose-800/70 bg-rose-950/50 px-2 py-0.5 text-[10px] text-rose-200 hover:bg-rose-900/50"
+                  class="rex-btn-danger rounded-md px-2 py-0.5 text-[10px] cursor-pointer"
                 >
                   Remove
                 </button>
@@ -1025,7 +1025,7 @@ defmodule RexWebWeb.WorkspacePanels do
                 <% %{status: :ok} = res -> %>
                   <div
                     data-testid={"host-test-ok-#{host.id}"}
-                    class="rounded border border-emerald-700/50 bg-emerald-950/40 px-2 py-1 text-[10px] text-emerald-200 space-y-1"
+                    class="rex-alert-notice rounded-lg px-2.5 py-1.5 text-[10px] space-y-1.5"
                   >
                     <div>
                       Connected · Rex {res.rex_version || "?"} · API rev {res.api_revision || "?"}
@@ -1043,7 +1043,7 @@ defmodule RexWebWeb.WorkspacePanels do
                         phx-value-host_id={host.id}
                         phx-value-observed_host_id={res.observed_host_id}
                         data-testid={"pin-rex-id-#{host.id}"}
-                        class="rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-emerald-500"
+                        class="rex-primary mt-1 rounded-md px-2 py-0.5 text-[10px] cursor-pointer"
                       >
                         Pin Observed Rex Host ID
                       </button>
@@ -1052,16 +1052,16 @@ defmodule RexWebWeb.WorkspacePanels do
                 <% %{status: :pending_host_key, key_info: key_info} -> %>
                   <div
                     data-testid={"host-key-approval-#{host.id}"}
-                    class="rounded border border-amber-600/70 bg-amber-950/50 px-2 py-1.5 text-[10px] text-amber-100 space-y-1"
+                    class="rex-alert-warn rounded-lg px-2.5 py-2 text-[10px] space-y-1.5"
                   >
                     <div class="font-semibold">Approve SSH Host Key ({key_info.key_type})</div>
-                    <div class="font-mono break-all text-amber-200">{key_info.fingerprint}</div>
+                    <div class="font-mono break-all opacity-90">{key_info.fingerprint}</div>
                     <button
                       type="button"
                       phx-click="approve_ssh_host_key"
                       phx-value-host_id={host.id}
                       data-testid={"approve-host-key-#{host.id}"}
-                      class="rounded bg-amber-600 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-amber-500"
+                      class="rounded-md bg-amber-600 px-2.5 py-1 text-[10px] font-medium text-white hover:bg-amber-500 cursor-pointer"
                     >
                       Approve &amp; Trust Host Key
                     </button>
@@ -1069,7 +1069,7 @@ defmodule RexWebWeb.WorkspacePanels do
                 <% %{status: :error, message: msg} -> %>
                   <div
                     data-testid={"host-test-error-#{host.id}"}
-                    class="rounded border border-rose-700/60 bg-rose-950/50 px-2 py-1 text-[10px] text-rose-200"
+                    class="rex-alert-error rounded-lg px-2.5 py-1.5 text-[10px]"
                   >
                     {msg}
                   </div>
@@ -1235,14 +1235,14 @@ defmodule RexWebWeb.WorkspacePanels do
       aria-modal="true"
       aria-label="Port Forwards and File Downloads"
       data-testid="forwards-modal"
-      class="rex-backdrop fixed inset-0 z-50 backdrop-blur-[1px] flex items-center justify-center p-4"
+      class="rex-backdrop fixed inset-0 z-50 backdrop-blur-sm flex items-center justify-center p-4"
     >
       <div
         id="forwards-transfers-scroll"
         data-preserve-scroll
-        class="rex-panel w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-xl border text-xs"
+        class="rex-panel w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-2xl border text-xs"
       >
-        <div class="rex-panel-header px-4 py-3 border-b flex items-center justify-between gap-3">
+        <div class="rex-panel-header px-5 py-3.5 border-b flex items-center justify-between gap-3">
           <div>
             <h2 class="text-sm font-semibold">Loopback Forwards &amp; File Transfers</h2>
             <p class="text-[11px] rex-text-muted">
@@ -1254,36 +1254,36 @@ defmodule RexWebWeb.WorkspacePanels do
             phx-click="close_panel"
             data-testid="close-forwards-btn"
             data-overlay-focus
-            class="rex-control min-h-7 rounded-md px-2.5"
+            class="rex-control min-h-7 rounded-lg px-2.5 cursor-pointer"
           >
             Close
           </button>
         </div>
 
-        <div class="p-4 space-y-4">
+        <div class="p-5 space-y-5">
           <div
             :if={@panel_error}
             role="alert"
-            class="rounded bg-red-950/80 border border-red-800/70 px-3 py-1.5 text-red-200"
+            class="rex-alert-error rounded-lg px-3 py-2"
           >
             {@panel_error}
           </div>
           <div
             :if={@panel_notice}
             role="status"
-            class="rounded bg-emerald-950/70 border border-emerald-800/60 px-3 py-1.5 text-emerald-200"
+            class="rex-alert-notice rounded-lg px-3 py-2"
           >
             {@panel_notice}
           </div>
 
-          <div class="space-y-2">
+          <div class="space-y-2.5">
             <div class="flex items-center justify-between">
-              <div class="font-medium text-zinc-200">IPv4 Loopback Port Forward (127.0.0.1 only)</div>
+              <div class="font-medium">IPv4 Loopback Port Forward (127.0.0.1 only)</div>
               <button
                 type="button"
                 phx-click="refresh_detected_ports"
                 data-testid="refresh-ports-btn"
-                class="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-700"
+                class="rex-control rounded-md px-2 py-0.5 text-[10px] cursor-pointer"
               >
                 Refresh Ports
               </button>
@@ -1297,7 +1297,7 @@ defmodule RexWebWeb.WorkspacePanels do
                 placeholder="Target port (e.g. 3000)"
                 required
                 data-testid="forward-target-port"
-                class="flex-1 rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+                class="rex-input flex-1 rounded-lg px-2.5 py-1.5"
               />
               <input
                 type="number"
@@ -1307,18 +1307,18 @@ defmodule RexWebWeb.WorkspacePanels do
                 value="0"
                 placeholder="Local port (0=auto)"
                 data-testid="forward-listen-port"
-                class="w-32 rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+                class="rex-input w-32 rounded-lg px-2.5 py-1.5"
               />
               <button
                 type="submit"
                 disabled={is_nil(@selected_session_id)}
                 data-testid="create-forward-btn"
-                class="rounded bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                class="rex-primary rounded-lg px-3 py-1.5 cursor-pointer"
               >
                 Add Forward
               </button>
             </form>
-            <p class="text-[10px] text-zinc-500">
+            <p class="text-[10px] rex-text-muted">
               Reverse forwarding and same-origin iframe previews are disabled to preserve RexWeb's CSP and cookie origin boundary.
             </p>
 
@@ -1327,7 +1327,7 @@ defmodule RexWebWeb.WorkspacePanels do
               data-testid="detected-ports"
               class="flex flex-wrap items-center gap-1.5 pt-1"
             >
-              <span class="text-[10px] text-zinc-400">Detected in pane:</span>
+              <span class="text-[10px] rex-text-muted">Detected in pane:</span>
               <button
                 :for={p <- @detected_ports}
                 type="button"
@@ -1335,7 +1335,7 @@ defmodule RexWebWeb.WorkspacePanels do
                 phx-value-target_port={p.port}
                 phx-value-listen_port="0"
                 data-testid={"quick-forward-#{p.port}"}
-                class="rounded border border-emerald-700/60 bg-emerald-950/50 px-2 py-0.5 font-mono text-[10px] text-emerald-200 hover:bg-emerald-900/60"
+                class="rex-badge-accent rounded-md px-2 py-0.5 font-mono text-[10px] hover:opacity-85 cursor-pointer"
               >
                 + :{p.port}<span :if={p.process}> ({p.process})</span>
               </button>
@@ -1346,37 +1346,37 @@ defmodule RexWebWeb.WorkspacePanels do
               data-preserve-scroll
               class="space-y-1.5 max-h-40 overflow-y-auto"
             >
-              <div :if={@forwards == []} class="text-zinc-500 py-2">
+              <div :if={@forwards == []} class="rex-text-muted py-2">
                 No active loopback forwards.
               </div>
               <div
                 :for={fwd <- @forwards}
                 data-testid={"forward-row-#{fwd.id}"}
-                class="rounded border border-zinc-800 bg-zinc-950/70 px-3 py-2 flex items-center justify-between gap-2"
+                class="rex-card rounded-xl px-3 py-2 flex items-center justify-between gap-2"
               >
                 <div class="min-w-0">
-                  <div class="font-mono text-zinc-200 flex items-center gap-2">
+                  <div class="font-mono flex items-center gap-2">
                     <span>
                       {fwd.listen_host}:{fwd.listen_port} → {fwd.target_host}:{fwd.target_port}
                     </span>
-                    <span class="rounded bg-zinc-800 px-1 text-[10px] text-zinc-300">
+                    <span class="rex-badge rounded px-1.5 py-0.25 text-[10px]">
                       {fwd.status}
                     </span>
                     <span
                       :if={fwd.cleanup_status == :cleanup_unknown}
-                      class="rounded bg-amber-900/70 px-1 text-[10px] text-amber-200"
+                      class="rex-badge-warn rounded px-1.5 py-0.25 text-[10px]"
                     >
                       cleanup_unknown
                     </span>
                   </div>
-                  <div class="text-[10px] text-zinc-400 truncate">{fwd.instructions}</div>
+                  <div class="text-[10px] rex-text-muted truncate">{fwd.instructions}</div>
                 </div>
                 <button
                   type="button"
                   phx-click="close_loopback_forward"
                   phx-value-forward_id={fwd.id}
                   data-testid={"close-forward-#{fwd.id}"}
-                  class="shrink-0 rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-red-300 hover:bg-red-900/60"
+                  class="rex-btn-danger shrink-0 rounded-md px-2.5 py-1 cursor-pointer"
                 >
                   Close
                 </button>
@@ -1384,9 +1384,9 @@ defmodule RexWebWeb.WorkspacePanels do
             </div>
           </div>
 
-          <div class="pt-3 border-t border-zinc-800 space-y-2">
-            <div class="font-medium text-zinc-200">Single-File Downloads (Linux · RexEx.Files)</div>
-            <p class="text-[11px] text-zinc-400">
+          <div class="pt-4 border-t rex-border space-y-2.5">
+            <div class="font-medium">Single-File Downloads (Linux · RexEx.Files)</div>
+            <p class="text-[11px] rex-text-muted leading-relaxed">
               Downloads an explicit absolute path through the focused terminal into a private staged file with a single-use
               <code class="font-mono">/downloads/:token</code>
               link. Uploads remain blocked pending a safe no-overwrite SDK contract.
@@ -1397,13 +1397,13 @@ defmodule RexWebWeb.WorkspacePanels do
                 name="remote_path"
                 placeholder="/absolute/path/to/file.log"
                 data-testid="download-path-input"
-                class="flex-1 rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100"
+                class="rex-input flex-1 rounded-lg px-2.5 py-1.5 font-mono"
               />
               <button
                 type="submit"
                 disabled={is_nil(@selected_session_id) or is_nil(@focused_block_id)}
                 data-testid="start-download-btn"
-                class="rounded bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                class="rex-primary rounded-lg px-3 py-1.5 cursor-pointer"
               >
                 Download
               </button>
@@ -1418,16 +1418,22 @@ defmodule RexWebWeb.WorkspacePanels do
               <div
                 :for={tr <- @transfers}
                 data-testid={"transfer-row-#{tr.id}"}
-                class="rounded border border-zinc-800 bg-zinc-950/70 px-3 py-2 flex items-center justify-between gap-2"
+                class="rex-card rounded-xl px-3 py-2 flex items-center justify-between gap-2"
               >
                 <div class="min-w-0">
-                  <div class="font-mono text-zinc-200 truncate">
-                    {tr.filename} · <span class="text-zinc-400">{tr.status}</span>
+                  <div class="font-mono truncate">
+                    {tr.filename} · <span class="rex-text-muted">{tr.status}</span>
                   </div>
-                  <div :if={tr.status == :ready} class="text-[10px] text-emerald-300 truncate">
+                  <div
+                    :if={tr.status == :ready}
+                    class="text-[10px] text-[var(--rex-mint-text)] truncate"
+                  >
                     {tr.bytes} bytes · sha256: {String.slice(tr.sha256 || "", 0, 16)}…
                   </div>
-                  <div :if={tr.status == :failed} class="text-[10px] text-red-300 truncate">
+                  <div
+                    :if={tr.status == :failed}
+                    class="text-[10px] text-[var(--rex-danger-text)] truncate"
+                  >
                     {tr.error}
                   </div>
                 </div>
@@ -1436,7 +1442,7 @@ defmodule RexWebWeb.WorkspacePanels do
                     :if={tr.status == :ready && tr.download_token}
                     href={"/downloads/#{tr.download_token}"}
                     data-testid={"download-link-#{tr.id}"}
-                    class="rounded bg-emerald-600 px-2 py-1 text-[10px] font-medium text-white hover:bg-emerald-500"
+                    class="rex-primary rounded-md px-2.5 py-1 text-[10px]"
                   >
                     Save File
                   </a>
@@ -1445,7 +1451,7 @@ defmodule RexWebWeb.WorkspacePanels do
                     type="button"
                     phx-click="cancel_file_download"
                     phx-value-transfer_id={tr.id}
-                    class="rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-[10px] text-zinc-300 hover:bg-red-900/60"
+                    class="rex-btn-danger rounded-md px-2.5 py-1 text-[10px] cursor-pointer"
                   >
                     Cancel
                   </button>
