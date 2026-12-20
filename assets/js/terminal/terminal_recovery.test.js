@@ -77,3 +77,19 @@ test("upstream EOF requests a fresh grant unless the child exited", t => {
   assert.equal(hook.statusText, "Exited (0)");
   assert.deepEqual(grants, [false]);
 });
+
+test("late input success preserves the warning for discarded queued input", t => {
+  const { hook } = pane(t);
+  globalThis.document = { querySelector: () => null };
+  t.after(() => { delete globalThis.document; });
+  hook.refreshTheme = () => {};
+  const attempt = hook.attempt;
+  attempt.inputInFlight = { bytes: 1 };
+  attempt.inputQueue.push({ bytes: 2 });
+  attempt.inputBytes = 3;
+  hook.handleControlFrame(attempt, JSON.stringify({ type: "permission", writable: false }));
+  hook.handleControlFrame(attempt, JSON.stringify({ type: "input_result", ok: true }));
+  assert.equal(attempt.inputBytes, 0);
+  assert.equal(attempt.inputQueue.length, 0);
+  assert.match(hook.inputNotice, /Queued input discarded/);
+});

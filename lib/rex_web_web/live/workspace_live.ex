@@ -1823,12 +1823,16 @@ defmodule RexWebWeb.WorkspaceLive do
 
   @impl true
   def handle_event("cancel_file_download", %{"transfer_id" => tid}, socket) do
-    _ = TransferManager.cancel_transfer(socket.assigns.session_token || "", tid)
+    notice =
+      case TransferManager.cancel_transfer(socket.assigns.session_token || "", tid) do
+        :ok -> "Cancelled transfer #{tid}"
+        {:error, _} -> "Transfer is no longer available to cancel."
+      end
 
     {:noreply,
      socket
      |> assign(:panel_error, nil)
-     |> assign(:panel_notice, "Cancelled transfer #{tid}")
+     |> assign(:panel_notice, notice)
      |> assign(:transfers, TransferManager.list_transfers(socket.assigns.session_token || ""))}
   end
 

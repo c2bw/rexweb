@@ -234,8 +234,12 @@ defmodule RexWeb.Transfers.Manager do
 
   def handle_call({:cancel_transfer, session_token, transfer_id}, _from, state) do
     case Map.get(state.transfers, transfer_id) do
-      %{session_token: ^session_token} = tr ->
+      %{session_token: ^session_token, status: status} = tr
+      when status in [:downloading, :ready] ->
         {:reply, :ok, cancel_transfer_record(state, tr)}
+
+      %{session_token: ^session_token} ->
+        {:reply, {:error, :not_cancellable}, state}
 
       nil ->
         {:reply, {:error, :not_found}, state}
@@ -283,7 +287,16 @@ defmodule RexWeb.Transfers.Manager do
             if entry.transfer_id && Map.has_key?(state.transfers, entry.transfer_id) do
               state.transfers
               |> Map.update!(entry.transfer_id, fn tr ->
-                %{tr | status: :downloaded, download_token: nil}
+                updated = %{
+                  tr
+                  | status: :downloaded,
+                    download_token: nil,
+                    staged_path: nil,
+                    staging_dir: nil
+                }
+
+                notify_subscriber(updated)
+                updated
               end)
               |> prune_history()
             else

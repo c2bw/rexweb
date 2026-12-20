@@ -274,6 +274,9 @@ defmodule RexWeb.HostsTransfersForwardsTest do
       assert {:ok, %{staged_path: path, dir: dir}} =
                TransferManager.redeem_download(tok, "sess-hist", mgr)
 
+      assert_receive {:transfer_update, %{status: :downloaded, id: id, download_token: nil}}
+      assert {:error, :not_cancellable} = TransferManager.cancel_transfer("sess-hist", id, mgr)
+      assert File.exists?(path)
       File.rm(path)
       if dir, do: File.rm_rf(dir)
     end

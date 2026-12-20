@@ -1187,6 +1187,7 @@ export const TerminalHook = {
         if (!attempt.writable && attempt.inputQueue.length) {
           attempt.inputQueue = [];
           attempt.inputBytes = attempt.inputInFlight?.bytes ?? 0;
+          if (attempt.inputInFlight) attempt.inputInFlight.queueDiscarded = true;
           this.setInputNotice("Queued input discarded after writer lease changed");
         }
         this.updatePermissionBadge();
@@ -1199,10 +1200,11 @@ export const TerminalHook = {
 
       case "input_result":
         if (!attempt.inputInFlight) break;
-        attempt.inputBytes -= attempt.inputInFlight.bytes;
+        const { bytes, queueDiscarded } = attempt.inputInFlight;
+        attempt.inputBytes -= bytes;
         attempt.inputInFlight = null;
         if (msg.ok === true) {
-          if (["input", "availability", "outcome"].includes(this.inputNoticeKind)) {
+          if (!queueDiscarded && ["input", "availability", "outcome"].includes(this.inputNoticeKind)) {
             this.setInputNotice("");
           }
           this.sendNextInput(attempt);

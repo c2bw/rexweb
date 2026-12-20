@@ -28,3 +28,5 @@ Because the Phoenix process connects to the local Rex Unix socket under the oper
 - Network/HTTPS deployment remains disabled by default until M4 security acceptance.
 
 Operator sessions expire after 7 days (`RexWeb.Config.default_operator_session_ttl_seconds/0`). Expiry and logout revoke terminal sockets, active loopback forwards, and staged downloads, and deliver a control-only message to active LiveViews. Each mutation rechecks the auth session, and terminal input, paste and resize recheck the active writer lease.
+
+Only downloading and ready transfers can be cancelled. Redeeming a single-use token notifies the initiating LiveView and transfers responsibility for staged file cleanup to the download controller.
