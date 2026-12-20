@@ -21,7 +21,10 @@ function makeHook({ mode1036 = true, mode66 = false, selection = "" } = {}) {
     },
     sendInputFn: (data) => sent.push(data),
     handleCopyShortcut: TerminalHook.handleCopyShortcut,
+    clearAltNumpad: TerminalHook.clearAltNumpad,
     copySelectionAndExit: () => {},
+    altNumpadDigits: "",
+    altNumpadTimer: null,
   };
 
   return {
@@ -29,6 +32,7 @@ function makeHook({ mode1036 = true, mode66 = false, selection = "" } = {}) {
     options,
     sent,
     handle: (event) => TerminalHook.handleTerminalKey.call(ctx, event),
+    handleKeyUp: (event) => TerminalHook.handleTerminalKeyUp.call(ctx, event),
   };
 }
 
@@ -117,4 +121,132 @@ test("does not intercept AltGraph or when DEC mode 1036 is disabled", () => {
   );
   assert.equal(disabled.options.get(KeyEncoderOption.ALT_ESC_PREFIX), false);
   assert.deepEqual(disabled.sent, []);
+});
+
+test("sends CSI Z for Shift+Tab and lets plain Tab fall through to ghostty-web", () => {
+  const { handle, sent } = makeHook();
+  let stopped = false;
+
+  assert.equal(
+    handle({
+      key: "Tab",
+      code: "Tab",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: true,
+      stopPropagation() {
+        stopped = true;
+      },
+    }),
+    true
+  );
+  assert.equal(stopped, true);
+  assert.deepEqual(sent, ["\x1b[Z"]);
+
+  assert.equal(
+    handle({
+      key: "Tab",
+      code: "Tab",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      stopPropagation() {},
+    }),
+    false
+  );
+  assert.deepEqual(sent, ["\x1b[Z"]);
+});
+
+test("composes AltGr+126 on numpad into tilde on keyup", async () => {
+  const { handle, handleKeyUp, sent } = makeHook();
+
+  for (const digit of ["1", "2", "6"]) {
+    assert.equal(
+      handle({
+        key: digit,
+        code: `Numpad${digit}`,
+        altKey: true,
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: false,
+        getModifierState: (m) => m === "AltGraph",
+        stopPropagation() {},
+      }),
+      true
+    );
+  }
+  assert.deepEqual(sent, []);
+
+  handleKeyUp({ key: "AltGraph", code: "AltRight" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(sent, ["~"]);
+});
+
+test("does not duplicate Alt+126 when OS beforeinput already delivered the character", async () => {
+  const { ctx, handle, handleKeyUp, sent } = makeHook();
+
+  for (const digit of ["1", "2", "6"]) {
+    assert.equal(
+      handle({
+        key: digit,
+        code: `Numpad${digit}`,
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        stopPropagation() {},
+      }),
+      true
+    );
+  }
+
+  handleKeyUp({ key: "Alt", code: "AltLeft" });
+  // Simulate OS-synthesized beforeinput arriving before the deferred fallback runs
+  ctx.clearAltNumpad();
+  sent.push("~");
+
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(sent, ["~"]);
+});
+
+test("leaves top-row Alt+Digit untouched and cancels pending Alt+Numpad on other keys", async () => {
+  const { handle, handleKeyUp, sent } = makeHook();
+
+  assert.equal(
+    handle({
+      key: "1",
+      code: "Digit1",
+      altKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      stopPropagation() {},
+    }),
+    false
+  );
+
+  handle({
+    key: "1",
+    code: "Numpad1",
+    altKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    stopPropagation() {},
+  });
+  handle({
+    key: "Escape",
+    code: "Escape",
+    altKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    stopPropagation() {},
+  });
+  handleKeyUp({ key: "Alt", code: "AltLeft" });
+
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(sent, []);
 });

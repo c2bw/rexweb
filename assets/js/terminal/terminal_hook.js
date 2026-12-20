@@ -317,6 +317,8 @@ export const TerminalHook = {
     this.inputNotice = "";
     this.inputNoticeKind = null;
     this.copyMode = false;
+    this.altNumpadDigits = "";
+    this.altNumpadTimer = null;
 
     this.pendingRestart = null;
 
@@ -414,6 +416,49 @@ export const TerminalHook = {
       }
     }
 
+    // ghostty-web 0.4.0 hardcodes Tab to "\t" even when Shift is held, bypassing
+    // its KeyEncoder (which encodes Shift+Tab as CSI Z / "\x1b[Z").
+    if (
+      event.shiftKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      (event.code === "Tab" || event.key === "Tab")
+    ) {
+      this.clearAltNumpad();
+      event.stopPropagation();
+      this.sendInputFn?.("\x1b[Z");
+      return true;
+    }
+
+    // Alt/AltGr + Numpad decimal codes (e.g. Alt+126 / AltGr+126 -> "~"):
+    // ghostty-web 0.4.0 intercepts Numpad keydowns and sends ESC+digit or raw
+    // digits immediately, and swallows OS-synthesized beforeinput on this.el.
+    const isAltNumpadModifier =
+      (event.altKey || Boolean(event.getModifierState?.("AltGraph"))) &&
+      !event.metaKey &&
+      !event.shiftKey;
+    if (
+      isAltNumpadModifier &&
+      typeof event.code === "string" &&
+      /^Numpad[0-9]$/.test(event.code)
+    ) {
+      if (!event.repeat) {
+        clearTimeout(this.altNumpadTimer);
+        this.altNumpadTimer = null;
+        this.altNumpadDigits = `${this.altNumpadDigits || ""}${event.code.slice(6)}`.slice(0, 7);
+      }
+      event.stopPropagation();
+      return true;
+    }
+
+    if (
+      this.altNumpadDigits &&
+      !["Alt", "AltGraph", "Control", "Shift"].includes(event.key)
+    ) {
+      this.clearAltNumpad();
+    }
+
     // ghostty-web 0.4.0 drops Alt+<key> when macOS Option produces a non-ASCII
     // character (e.g. Option+M -> "µ") and lowercases Alt+Shift+[A-Z].
     if (
@@ -444,6 +489,41 @@ export const TerminalHook = {
     }
 
     return false;
+  },
+
+  clearAltNumpad() {
+    clearTimeout(this.altNumpadTimer);
+    this.altNumpadTimer = null;
+    this.altNumpadDigits = "";
+  },
+
+  handleTerminalKeyUp(event) {
+    if (!this.altNumpadDigits) return;
+    if (
+      event.key !== "Alt" &&
+      event.key !== "AltGraph" &&
+      event.code !== "AltLeft" &&
+      event.code !== "AltRight"
+    ) {
+      return;
+    }
+    const digits = this.altNumpadDigits;
+    this.altNumpadDigits = "";
+    clearTimeout(this.altNumpadTimer);
+    // Defer one macrotask so OS-synthesized beforeinput (e.g. Windows WM_CHAR)
+    // takes precedence when present without duplicating the character.
+    this.altNumpadTimer = setTimeout(() => {
+      this.altNumpadTimer = null;
+      const codePoint = parseInt(digits, 10);
+      if (
+        Number.isInteger(codePoint) &&
+        codePoint > 0 &&
+        codePoint <= 0x10ffff &&
+        (codePoint < 0xd800 || codePoint > 0xdfff)
+      ) {
+        this.sendInputFn?.(String.fromCodePoint(codePoint));
+      }
+    }, 0);
   },
 
   handleCopyShortcut(event) {
@@ -504,6 +584,7 @@ export const TerminalHook = {
       window.removeEventListener("mouseup", this.onWindowMouseUp);
     }
     this.phase = "disposed";
+    this.clearAltNumpad();
     clearTimeout(this.clipboardNoticeTimer);
     this.cancelRetry();
     this.closeAttempt();
@@ -619,6 +700,36 @@ export const TerminalHook = {
     this.el.addEventListener("focusin", () => {
       this.activateTerminal();
     });
+
+    this.el.addEventListener("keyup", (e) => {
+      this.handleTerminalKeyUp(e);
+    });
+
+    this.el.addEventListener("focusout", () => {
+      this.clearAltNumpad();
+    });
+
+    // Forward OS-synthesized text insertions (such as Windows Alt+Numpad codes)
+    // on the focused contenteditable host before ghostty-web's bubble-phase
+    // beforeinput listener drops them with preventDefault().
+    this.el.addEventListener(
+      "beforeinput",
+      (e) => {
+        if (e.target !== this.el || this.phase !== "live" || this.copyMode) return;
+        if (
+          (e.inputType === "insertText" || e.inputType === "insertReplacementText") &&
+          !e.isComposing &&
+          typeof e.data === "string" &&
+          e.data.length > 0
+        ) {
+          this.clearAltNumpad();
+          e.preventDefault();
+          e.stopPropagation();
+          this.sendInputFn?.(e.data);
+        }
+      },
+      true
+    );
 
     this.el.addEventListener("mousedown", (e) => {
       if (this.term && (!term.textarea || document.activeElement !== term.textarea)) {
@@ -811,6 +922,7 @@ export const TerminalHook = {
           typeof e.data === "string" &&
           e.data.length > 0
         ) {
+          this.clearAltNumpad();
           e.preventDefault();
           e.stopPropagation();
           sendSoftKeyboardData(e.data);
