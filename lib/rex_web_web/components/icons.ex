@@ -369,4 +369,23 @@ defmodule RexWebWeb.Icons do
     </svg>
     """
   end
+
+  def ui_icon(%{name: :script} = assigns) do
+    ~H"""
+    <svg
+      class={@class}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2" />
+      <path d="M5 6.25 7.25 8 5 9.75" />
+      <path d="M8.75 10h2.5" />
+    </svg>
+    """
+  end
 end

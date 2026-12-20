@@ -2032,9 +2032,11 @@ defmodule RexWebWeb.WorkspaceLive do
             phx-value-panel="custom_scripts"
             id="open-custom-scripts"
             aria-haspopup="dialog"
-            class="rex-quiet-control inline-flex min-h-8 items-center rounded-md px-2 lg:min-h-7"
+            title="Custom scripts & coding harnesses"
+            class="rex-quiet-control inline-flex items-center gap-1.5 min-h-8 rounded-md px-2 py-1 lg:min-h-7 cursor-pointer"
           >
-            Custom scripts
+            <.ui_icon name={:script} class="size-3.5" />
+            <span>Custom scripts</span>
           </button>
 
           <button
