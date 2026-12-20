@@ -36,6 +36,7 @@ const MAX_PENDING_INPUTS = 64;
 const MAX_QUEUED_EVENTS = 4096;
 const MAX_RETRIES = 6;
 const ATTACH_TIMEOUT_MS = 15_000;
+const FRAME_FALLBACK_MS = 100;
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const HEARTBEAT_TIMEOUT_MS = 10_000;
 const CLIPBOARD_NOTICE_MS = 2_000;
@@ -102,11 +103,24 @@ const TERMINAL_THEMES = {
 };
 
 function scheduleFrame(callback) {
-  if (typeof document !== "undefined" && document.hidden) {
+  if ((typeof document !== "undefined" && document.hidden) || typeof requestAnimationFrame !== "function") {
     setTimeout(callback, 0);
-  } else {
-    requestAnimationFrame(callback);
+    return;
   }
+  let done = false;
+  let rafId = null;
+  let timerId = null;
+  const run = () => {
+    if (done) return;
+    done = true;
+    if (rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+    }
+    if (timerId !== null) clearTimeout(timerId);
+    callback();
+  };
+  rafId = requestAnimationFrame(run);
+  timerId = setTimeout(run, FRAME_FALLBACK_MS);
 }
 
 const THEME_COLORS = Object.keys(TERMINAL_THEMES.dark);
@@ -310,6 +324,7 @@ export const TerminalHook = {
     this.attempt = null;
     this.retryCount = 0;
     this.retryTimer = null;
+    this.retryExhausted = false;
     this.liveViewOnline = true;
     this.resizeTimer = null;
     this.resizeObserver = null;
@@ -401,6 +416,19 @@ export const TerminalHook = {
 
     this.onPrefsChanged = () => this.applyPrefs();
     window.addEventListener("rexweb:prefs-changed", this.onPrefsChanged);
+
+    this.onVisibilityChange = () => this.handleVisibilityChange();
+    document.addEventListener("visibilitychange", this.onVisibilityChange);
+  },
+
+  handleVisibilityChange() {
+    if (typeof document === "undefined" || document.hidden || !this.liveViewOnline) return;
+    if (this.phase === "closed" && this.retryExhausted) {
+      this.restart({ focusOnConnect: false });
+    } else if (this.phase === "recovering" && this.retryTimer) {
+      this.cancelRetry();
+      this.requestGrant(false, false);
+    }
   },
 
   handleTerminalKey(event) {
@@ -579,6 +607,9 @@ export const TerminalHook = {
     }
     if (this.onPrefsChanged) {
       window.removeEventListener("rexweb:prefs-changed", this.onPrefsChanged);
+    }
+    if (this.onVisibilityChange) {
+      document.removeEventListener("visibilitychange", this.onVisibilityChange);
     }
     if (this.onWindowMouseUp) {
       window.removeEventListener("mouseup", this.onWindowMouseUp);
@@ -1121,6 +1152,7 @@ export const TerminalHook = {
 
   requestGrant(takeover, focusOnConnect = true) {
     if (!this.liveViewOnline || this.phase === "disposed") return;
+    this.retryExhausted = false;
     this.phase = "connecting";
     const attempt = {
       ws: null,
@@ -1200,6 +1232,7 @@ export const TerminalHook = {
   endAttachment(phase, message) {
     this.cancelRetry();
     this.closeAttempt();
+    this.retryExhausted = false;
     this.phase = phase;
     this.clearInputAvailabilityNotice();
     this.setStatus(message);
@@ -1215,6 +1248,7 @@ export const TerminalHook = {
     this.cancelRetry();
     if (this.retryCount >= MAX_RETRIES) {
       this.endAttachment("closed", `${reason}. Use Resnapshot terminal to retry.`);
+      this.retryExhausted = true;
       return;
     }
     this.phase = "recovering";
@@ -1477,7 +1511,12 @@ export const TerminalHook = {
       if (callback) scheduleFrame(callback);
       return;
     }
-    this.term.write(data, callback);
+    // ghostty-web ingests bytes into wasmTerm synchronously and invokes its write
+    // callback via requestAnimationFrame, which browsers pause in hidden/occluded
+    // tabs. Schedule the ack callback with scheduleFrame so backpressure stays
+    // frame-paced while visible without stalling ACKs in background tabs.
+    this.term.write(data);
+    if (callback) scheduleFrame(callback);
   },
 
   sendAck(attempt, seq) {
