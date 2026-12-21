@@ -33,7 +33,7 @@ defmodule RexWeb.SSHTrustAndTunnelTest do
     assert "-T" in args
     assert "StrictHostKeyChecking=yes" in args
     assert "BatchMode=yes" in args
-    assert "ClearAllForwardings=yes" in args
+    refute "ClearAllForwardings=yes" in args
     assert "ForwardAgent=no" in args
     assert "ForwardX11=no" in args
     assert "PermitLocalCommand=no" in args
@@ -48,6 +48,7 @@ defmodule RexWeb.SSHTrustAndTunnelTest do
 
     disc_args = Tunnel.build_discovery_args(profile, "/var/lib/rexweb/known_hosts")
     assert "-F" in disc_args
+    assert "ClearAllForwardings=yes" in disc_args
     assert "StrictHostKeyChecking=yes" in disc_args
 
     assert Enum.take(disc_args, -6) == [

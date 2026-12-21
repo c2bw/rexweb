@@ -72,8 +72,6 @@ defmodule RexWeb.SSH.Tunnel do
       "-o",
       "BatchMode=yes",
       "-o",
-      "ClearAllForwardings=yes",
-      "-o",
       "ForwardAgent=no",
       "-o",
       "ForwardX11=no",

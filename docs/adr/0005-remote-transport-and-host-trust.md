@@ -28,6 +28,7 @@ M14 requires evaluating native remote Rex transport (SSH, Tailscale, device pair
 ## Update for `rex_ex 0.1.2` & Managed OpenSSH Bridges (`:ssh`)
 
 - `rex_ex 0.1.2` retains verified `RexEx.Endpoint.bridge(path, expected_host_id, data: true)` support, and RexWeb now supports `:ssh` host profiles (`RexWeb.SSH.Manager`, `Tunnel`, `Trust`) that supervise non-interactive OpenSSH Unix-to-Unix socket forwards (`StrictHostKeyChecking=yes`, `BatchMode=yes`, `ExitOnForwardFailure=yes`, `IdentitiesOnly=yes`) with explicit first-connection SHA-256 host-key approval and independent Rex `host_id` pinning.
+- Both SSH commands use `-F /dev/null` to ignore ambient SSH configuration. Only discovery sets `ClearAllForwardings=yes`. On the tunnel this option would also cancel the explicit `-L` bridge and cause a socket readiness timeout.
 - Native unmanaged network transports (`https://`, Tailscale/pairing) remain rejected until natively supported by `rex_ex`.
 - Each profile has an in-memory revision. Connection settings and trust resets
   advance it. SSH tunnels, terminal grants, and pending approvals use the revision
