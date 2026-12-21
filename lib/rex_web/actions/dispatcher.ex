@@ -400,9 +400,13 @@ defmodule RexWeb.Actions.Dispatcher do
         adjusted = if side == :before, do: ratio + delta, else: ratio - delta
         clamped = adjusted |> max(0.1) |> min(0.9)
 
-        case call_ctrl(ctrl, fn -> mod.resize_split(ctrl, first, second, dir, clamped) end) do
-          :ok -> {:ok, %{action_id: resize_action, focus_block_id: ctx.focused_block_id}}
-          {:error, reason} -> format_exec_error("Resize split failed", reason)
+        if abs(clamped - ratio) < 0.0001 do
+          {:ok, %{action_id: resize_action, focus_block_id: ctx.focused_block_id}}
+        else
+          case call_ctrl(ctrl, fn -> mod.resize_split(ctrl, first, second, dir, clamped) end) do
+            :ok -> {:ok, %{action_id: resize_action, focus_block_id: ctx.focused_block_id}}
+            {:error, reason} -> format_exec_error("Resize split failed", reason)
+          end
         end
 
       _ ->

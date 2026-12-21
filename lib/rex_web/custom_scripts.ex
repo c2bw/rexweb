@@ -119,7 +119,12 @@ defmodule RexWeb.CustomScripts do
         _ -> []
       end
 
-    flags = for {key, flag} <- fields, value = startup[key], value != "", do: flag <> "=" <> value
+    flags =
+      for {key, flag} <- fields,
+          value = startup[key],
+          is_binary(value) and value != "",
+          do: flag <> "=" <> value
+
     if flags != [], do: {harness, Enum.join(flags, " ")}
   end
 
@@ -134,12 +139,9 @@ defmodule RexWeb.CustomScripts do
   end
 
   defp validate_command(command) when is_binary(command) and byte_size(command) <= 4096 do
-    with true <-
-           String.valid?(command) and not String.contains?(command, ["\0", "\n", "\r", "\t"]),
+    with true <- String.valid?(command) and not Regex.match?(~r/[\x00-\x1F\x7F]/, command),
          command <- String.trim(command),
-         true <-
-           String.starts_with?(command, ["/", "./", "../"]) or
-             Regex.match?(~r/\A[\w.+][\w.+-]*\z/, command) do
+         true <- valid_executable_ref?(command) do
       {:ok, command}
     else
       _ -> {:error, :invalid_harness_command}
@@ -147,6 +149,22 @@ defmodule RexWeb.CustomScripts do
   end
 
   defp validate_command(_), do: {:error, :invalid_harness_command}
+
+  defp valid_executable_ref?(command) do
+    cond do
+      command in ["", "/", "./", "../"] ->
+        false
+
+      String.ends_with?(command, "/") ->
+        false
+
+      String.starts_with?(command, ["/", "./", "../"]) ->
+        true
+
+      true ->
+        Regex.match?(~r/\A[\w.+][\w.+-]*\z/, command)
+    end
+  end
 
   defp parse_flags(flags) when is_binary(flags) and byte_size(flags) <= @max_flags do
     if String.valid?(flags) and not String.contains?(flags, ["\0", "\n", "\r"]) do

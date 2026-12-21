@@ -111,6 +111,9 @@ defmodule RexWeb.Preferences do
 
       true ->
         case validate_custom_theme(Map.get(prefs, "custom_theme")) do
+          {:ok, nil} when theme == "custom" ->
+            {:error, :invalid_custom_theme}
+
           {:ok, custom_theme} ->
             {:ok,
              %{
@@ -139,34 +142,38 @@ defmodule RexWeb.Preferences do
   """
   @spec import_ghostty_theme(String.t()) :: {:ok, map()} | {:error, atom()}
   def import_ghostty_theme(text) when is_binary(text) and byte_size(text) <= @max_theme_bytes do
-    parsed =
-      text
-      |> String.split(~r/\r?\n/, trim: true)
-      |> Enum.reduce(%{}, fn line, acc ->
-        trimmed = String.trim(line)
+    if not String.valid?(text) do
+      {:error, :invalid_theme}
+    else
+      parsed =
+        text
+        |> String.split(~r/\r?\n/, trim: true)
+        |> Enum.reduce(%{}, fn line, acc ->
+          trimmed = String.trim(line)
 
-        if trimmed == "" or String.starts_with?(trimmed, "#") do
-          acc
-        else
-          case String.split(trimmed, "=", parts: 2) do
-            [k, v] -> Map.put(acc, String.trim(k), String.trim(v))
-            _ -> acc
+          if trimmed == "" or String.starts_with?(trimmed, "#") do
+            acc
+          else
+            case String.split(trimmed, "=", parts: 2) do
+              [k, v] -> Map.put(acc, String.trim(k), String.trim(v))
+              _ -> acc
+            end
           end
-        end
-      end)
+        end)
 
-    with {:ok, bg} <- validate_hex(Map.get(parsed, "background")),
-         {:ok, fg} <- validate_hex(Map.get(parsed, "foreground")),
-         {:ok, cursor} <- validate_optional_hex(Map.get(parsed, "cursor-color"), fg),
-         {:ok, sel} <- validate_optional_hex(Map.get(parsed, "selection-background"), "#334155") do
-      {:ok,
-       %{
-         "name" => "Imported Ghostty Theme",
-         "background" => bg,
-         "foreground" => fg,
-         "cursor" => cursor,
-         "selectionBackground" => sel
-       }}
+      with {:ok, bg} <- validate_hex(Map.get(parsed, "background")),
+           {:ok, fg} <- validate_hex(Map.get(parsed, "foreground")),
+           {:ok, cursor} <- validate_optional_hex(Map.get(parsed, "cursor-color"), fg),
+           {:ok, sel} <- validate_optional_hex(Map.get(parsed, "selection-background"), "#334155") do
+        {:ok,
+         %{
+           "name" => "Imported Ghostty Theme",
+           "background" => bg,
+           "foreground" => fg,
+           "cursor" => cursor,
+           "selectionBackground" => sel
+         }}
+      end
     end
   end
 
@@ -203,6 +210,7 @@ defmodule RexWeb.Preferences do
   defp validate_hex(_), do: {:error, :missing_required_color}
 
   defp validate_optional_hex(nil, fallback), do: {:ok, fallback}
+  defp validate_optional_hex("", fallback), do: {:ok, fallback}
   defp validate_optional_hex(val, _fallback), do: validate_hex(val)
 
   defp validate_custom_theme(nil), do: {:ok, nil}

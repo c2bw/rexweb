@@ -12,6 +12,9 @@ defmodule RexWeb.PreferencesTest do
     assert {:error, :invalid_font} == Preferences.validate(%{"font_family" => "url(evil.woff2)"})
     assert {:error, :invalid_font_size} == Preferences.validate(%{"font_size" => 99})
     assert {:error, :invalid_scrollback} == Preferences.validate(%{"scrollback" => 50_000})
+
+    assert {:error, :invalid_custom_theme} ==
+             Preferences.validate(%{"theme" => "custom", "custom_theme" => nil})
   end
 
   test "imports valid Ghostty theme as inert data and rejects CSS/script injection" do
@@ -19,13 +22,14 @@ defmodule RexWeb.PreferencesTest do
     # Sample Ghostty theme
     background = 1e1e2e
     foreground = #cdd6f4
-    cursor-color = #f5e0dc
+    cursor-color =
     selection-background = #585b70
     """
 
     assert {:ok, theme} = Preferences.import_ghostty_theme(valid)
     assert theme["background"] == "#1e1e2e"
     assert theme["foreground"] == "#cdd6f4"
+    assert theme["cursor"] == "#cdd6f4"
 
     malicious = """
     background = expression(alert(1))

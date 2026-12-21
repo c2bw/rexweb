@@ -36,8 +36,7 @@ defmodule RexWeb.Actions.Context do
     focused_block_id =
       case active_window do
         %{focused_block_id: id} when is_binary(id) -> id
-        %{terminal_ids: [first | _]} -> first
-        _ -> nil
+        _ -> Layout.focused_terminal_id(active_window)
       end
 
     %__MODULE__{
@@ -82,6 +81,10 @@ defmodule RexWeb.Actions.Context do
   def window_exists?(_, _), do: false
 
   @spec block_exists?(t(), String.t()) :: boolean()
+  def block_exists?(%__MODULE__{active_window: %{blocks: blocks}}, bid) when is_binary(bid) do
+    Map.has_key?(blocks, bid)
+  end
+
   def block_exists?(%__MODULE__{view: %{windows: windows}}, bid) when is_binary(bid) do
     Enum.any?(windows, &Map.has_key?(&1.blocks, bid))
   end
@@ -98,11 +101,23 @@ defmodule RexWeb.Actions.Context do
   def layer_exists?(_, _), do: false
 
   @spec terminal_exists?(t(), String.t()) :: boolean()
+  def terminal_exists?(%__MODULE__{active_window: %{terminal_ids: tids}}, bid)
+      when is_binary(bid) do
+    bid in tids
+  end
+
   def terminal_exists?(%__MODULE__{view: view}, bid) when is_binary(bid) do
     Layout.has_terminal?(view, bid)
   end
 
   def terminal_exists?(_, _), do: false
+
+  @spec floating_block?(t(), String.t()) :: boolean()
+  def floating_block?(%__MODULE__{active_window: win}, bid) when is_binary(bid) do
+    Layout.floating_block?(win, bid)
+  end
+
+  def floating_block?(_, _), do: false
 
   @spec focused_terminal?(t()) :: boolean()
   def focused_terminal?(%__MODULE__{focused_block_id: bid} = ctx) when is_binary(bid) do
@@ -112,8 +127,16 @@ defmodule RexWeb.Actions.Context do
   def focused_terminal?(_), do: false
 
   @spec active_block_ids(t()) :: [String.t()]
-  def active_block_ids(%__MODULE__{active_window: %{tree: tree}}) do
-    collect_ids(tree)
+  def active_block_ids(%__MODULE__{active_window: %{tree: tree} = win}) do
+    tiled = Layout.leaf_ids(tree)
+
+    floating =
+      win
+      |> Map.get(:floating_layers, [])
+      |> Enum.reject(&(&1.state == "minimized"))
+      |> Enum.flat_map(&Layout.leaf_ids(&1.tree))
+
+    Enum.uniq(tiled ++ floating)
   end
 
   def active_block_ids(_), do: []
@@ -146,8 +169,4 @@ defmodule RexWeb.Actions.Context do
     next_idx = if dir == :next, do: rem(idx + 1, len), else: rem(idx - 1 + len, len)
     Enum.at(ids, next_idx)
   end
-
-  defp collect_ids(nil), do: []
-  defp collect_ids({:leaf, %{id: id}}), do: [id]
-  defp collect_ids({:split, %{before: b, after: a}}), do: collect_ids(b) ++ collect_ids(a)
 end

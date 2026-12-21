@@ -77,4 +77,19 @@ defmodule RexWebWeb.SecurityTest do
     conn4 = %{recycle(conn3) | host: "127.0.0.1"} |> get("/")
     assert redirected_to(conn4) == "/login"
   end
+
+  test "unauthenticated deep link preserves return_to across login", %{
+    conn: conn,
+    password: password
+  } do
+    deep_path = "/hosts/local/sessions/session:fake-1"
+    conn1 = %{conn | host: "127.0.0.1"} |> get(deep_path)
+    assert redirected_to(conn1) == "/login"
+
+    conn2 =
+      %{recycle(conn1) | host: "127.0.0.1"}
+      |> post("/login", %{"username" => "operator", "password" => password})
+
+    assert redirected_to(conn2) == deep_path
+  end
 end

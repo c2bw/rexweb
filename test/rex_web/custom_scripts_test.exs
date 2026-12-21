@@ -107,12 +107,10 @@ defmodule RexWeb.CustomScriptsTest do
   test "validates the executable, quotes, and prompt marker count", %{registry: registry} do
     params = %{"name" => "Review", "command" => "review", "cli_flags" => ""}
 
-    assert {:error, :invalid_harness_command} =
-             CustomScripts.save_harness(
-               nil,
-               %{params | "command" => "review --mode=plan"},
-               registry
-             )
+    for bad_cmd <- ["review --mode=plan", "/", "./", "../", "/usr/bin/", "/bin/a\e"] do
+      assert {:error, :invalid_harness_command} =
+               CustomScripts.save_harness(nil, %{params | "command" => bad_cmd}, registry)
+    end
 
     for flags <- [~s(--workspace "unclosed), "{prompt} --initial={prompt}"] do
       assert {:error, :invalid_startup_options} =

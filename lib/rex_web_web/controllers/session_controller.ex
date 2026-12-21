@@ -1,7 +1,7 @@
 defmodule RexWebWeb.SessionController do
   use RexWebWeb, :controller
 
-  alias RexWeb.Auth
+  alias RexWeb.{Auth, DeepLink}
 
   def new(conn, _params) do
     token = get_session(conn, :session_token)
@@ -19,10 +19,13 @@ defmodule RexWebWeb.SessionController do
 
     case Auth.authenticate(username, password, rate_key) do
       {:ok, session_token} ->
+        destination = DeepLink.safe_return_to(get_session(conn, :return_to))
+
         conn
         |> configure_session(renew: true)
+        |> delete_session(:return_to)
         |> put_session(:session_token, session_token)
-        |> redirect(to: "/")
+        |> redirect(to: destination)
 
       {:error, :rate_limited} ->
         conn

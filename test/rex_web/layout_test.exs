@@ -73,4 +73,43 @@ defmodule RexWeb.LayoutTest do
               after: {:leaf, %{id: "block:other", terminal?: false}}
             }} = win.tree
   end
+
+  test "floating-only window leaves tiled tree nil instead of duplicating the floating pane" do
+    raw_view = %{
+      "session_id" => "session:1",
+      "label" => "dev",
+      "revision" => 2,
+      "active_window_id" => "window:1",
+      "windows" => [
+        %{
+          "window_id" => "window:1",
+          "label" => "float-only",
+          "focused_block_id" => "block:f1",
+          "layers" => [
+            %{
+              "layer_id" => "layer:float-1",
+              "kind" => "floating",
+              "state" => "normal",
+              "bounds" => [0.1, 0.1, 0.6, 0.6],
+              "blocks" => [
+                %{
+                  "block_id" => "block:f1",
+                  "label" => "shell-float",
+                  "creator_name" => "com.superlogical.terminal"
+                }
+              ],
+              "layout" => %{"block_id" => "block:f1"}
+            }
+          ]
+        }
+      ]
+    }
+
+    win = raw_view |> Layout.project_view() |> Layout.active_window()
+    assert win.tree == nil
+    assert win.full_tree == nil
+    assert win.floating_layer_count == 1
+    assert win.terminal_ids == ["block:f1"]
+    assert Layout.floating_block?(win, "block:f1")
+  end
 end

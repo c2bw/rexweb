@@ -151,12 +151,14 @@ defmodule RexWeb.ActivityBridgeDeepLinkTest do
 
   test "M19 DeepLink builds canonical URLs and blocks open redirects" do
     assert DeepLink.build_path("local", "sess:1") == "/hosts/local/sessions/sess%3A1"
+    assert DeepLink.build_path("local", "my session") == "/hosts/local/sessions/my%20session"
 
     assert DeepLink.build_path("local", "s1", "w1", "b1") ==
              "/hosts/local/sessions/s1/windows/w1/panes/b1"
 
     assert DeepLink.safe_return_to("/hosts/local/sessions/s1") == "/hosts/local/sessions/s1"
     assert DeepLink.safe_return_to("//evil.example/phish") == "/"
+    assert DeepLink.safe_return_to("/\t/evil.example/phish") == "/"
     assert DeepLink.safe_return_to("https://evil.example") == "/"
     assert DeepLink.safe_return_to("/foo\r\nSet-Cookie: a=b") == "/"
     assert DeepLink.safe_return_to(nil) == "/"

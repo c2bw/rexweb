@@ -45,106 +45,127 @@ defmodule RexWeb.WorkspaceController do
     GenServer.start_link(__MODULE__, opts)
   end
 
-  def refresh(ctrl), do: GenServer.call(ctrl, :refresh, 10_000)
+  def refresh(ctrl), do: safe_call(ctrl, :refresh, 10_000, :timeout)
 
   def refresh_program_statuses(ctrl, context, block_ids),
     do: GenServer.cast(ctrl, {:refresh_program_statuses, context, block_ids})
 
   def select_host(ctrl, host_id, selected_session_id \\ nil),
-    do: GenServer.call(ctrl, {:select_host, host_id, selected_session_id}, 10_000)
+    do: safe_call(ctrl, {:select_host, host_id, selected_session_id}, 10_000, :timeout)
 
   def select_session(ctrl, session_id),
-    do: GenServer.call(ctrl, {:select_session, session_id}, 10_000)
+    do: safe_call(ctrl, {:select_session, session_id}, 10_000, :timeout)
 
   def create_session(ctrl, label \\ nil),
-    do: GenServer.call(ctrl, {:create_session, label}, 10_000)
+    do: safe_call(ctrl, {:create_session, label}, 10_000, :outcome_unknown)
 
   def rename_session(ctrl, session_id, label),
-    do: GenServer.call(ctrl, {:rename_session, session_id, label}, 10_000)
+    do: safe_call(ctrl, {:rename_session, session_id, label}, 10_000, :outcome_unknown)
 
   def move_session(ctrl, generation, session_id, target_id, position),
-    do: GenServer.call(ctrl, {:move_session, generation, session_id, target_id, position}, 10_000)
+    do:
+      safe_call(
+        ctrl,
+        {:move_session, generation, session_id, target_id, position},
+        10_000,
+        :outcome_unknown
+      )
 
   def destroy_session(ctrl, session_id),
-    do: GenServer.call(ctrl, {:destroy_session, session_id}, 10_000)
+    do: safe_call(ctrl, {:destroy_session, session_id}, 10_000, :outcome_unknown)
 
-  def create_window(ctrl, label \\ nil), do: GenServer.call(ctrl, {:create_window, label}, 10_000)
+  def create_window(ctrl, label \\ nil),
+    do: safe_call(ctrl, {:create_window, label}, 10_000, :outcome_unknown)
 
-  def launch_script(ctrl, destination, opts) do
-    GenServer.call(ctrl, {:launch_script, destination, opts}, 30_000)
-  catch
-    :exit, _ -> {:error, :outcome_unknown}
-  end
+  def launch_script(ctrl, destination, opts),
+    do: safe_call(ctrl, {:launch_script, destination, opts}, 30_000, :outcome_unknown)
 
-  def focus_window(ctrl, window_id), do: GenServer.call(ctrl, {:focus_window, window_id}, 10_000)
+  def focus_window(ctrl, window_id),
+    do: safe_call(ctrl, {:focus_window, window_id}, 10_000, :timeout)
 
   def rename_window(ctrl, window_id, label),
-    do: GenServer.call(ctrl, {:rename_window, window_id, label}, 10_000)
+    do: safe_call(ctrl, {:rename_window, window_id, label}, 10_000, :outcome_unknown)
 
-  def close_window(ctrl, window_id), do: GenServer.call(ctrl, {:close_window, window_id}, 10_000)
+  def close_window(ctrl, window_id),
+    do: safe_call(ctrl, {:close_window, window_id}, 10_000, :outcome_unknown)
 
   def move_window(ctrl, window_id, before_window_id),
-    do: GenServer.call(ctrl, {:move_window, window_id, before_window_id}, 10_000)
+    do: safe_call(ctrl, {:move_window, window_id, before_window_id}, 10_000, :outcome_unknown)
 
   def transfer_window(ctrl, window_id, destination_session_id),
-    do: GenServer.call(ctrl, {:transfer_window, window_id, destination_session_id}, 10_000)
+    do:
+      safe_call(
+        ctrl,
+        {:transfer_window, window_id, destination_session_id},
+        10_000,
+        :outcome_unknown
+      )
 
   def split_block(ctrl, block_id, direction),
-    do: GenServer.call(ctrl, {:split_block, block_id, direction}, 10_000)
+    do: safe_call(ctrl, {:split_block, block_id, direction}, 10_000, :outcome_unknown)
 
-  def focus_block(ctrl, block_id), do: GenServer.call(ctrl, {:focus_block, block_id}, 10_000)
+  def focus_block(ctrl, block_id),
+    do: safe_call(ctrl, {:focus_block, block_id}, 10_000, :timeout)
 
   def rename_block(ctrl, block_id, label),
-    do: GenServer.call(ctrl, {:rename_block, block_id, label}, 10_000)
+    do: safe_call(ctrl, {:rename_block, block_id, label}, 10_000, :outcome_unknown)
 
   def swap_blocks(ctrl, first_block_id, other_block_id),
-    do: GenServer.call(ctrl, {:swap_blocks, first_block_id, other_block_id}, 10_000)
+    do: safe_call(ctrl, {:swap_blocks, first_block_id, other_block_id}, 10_000, :outcome_unknown)
 
   def move_block(ctrl, block_id, anchor_block_id, opts \\ []),
-    do: GenServer.call(ctrl, {:move_block, block_id, anchor_block_id, opts}, 10_000)
+    do: safe_call(ctrl, {:move_block, block_id, anchor_block_id, opts}, 10_000, :outcome_unknown)
 
   def float_block(ctrl, block_id, bounds \\ {0.15, 0.12, 0.65, 0.65}),
-    do: GenServer.call(ctrl, {:float_block, block_id, bounds}, 10_000)
+    do: safe_call(ctrl, {:float_block, block_id, bounds}, 10_000, :outcome_unknown)
 
   def move_layer(ctrl, layer_id, x, y),
-    do: GenServer.call(ctrl, {:move_layer, layer_id, x, y}, 10_000)
+    do: safe_call(ctrl, {:move_layer, layer_id, x, y}, 10_000, :outcome_unknown)
 
   def dock_block(ctrl, block_id),
-    do: GenServer.call(ctrl, {:dock_block, block_id}, 10_000)
+    do: safe_call(ctrl, {:dock_block, block_id}, 10_000, :outcome_unknown)
 
   def set_layer_state(ctrl, layer_id, mode),
-    do: GenServer.call(ctrl, {:set_layer_state, layer_id, mode}, 10_000)
+    do: safe_call(ctrl, {:set_layer_state, layer_id, mode}, 10_000, :outcome_unknown)
 
   def raise_layer(ctrl, layer_id),
-    do: GenServer.call(ctrl, {:raise_layer, layer_id}, 10_000)
+    do: safe_call(ctrl, {:raise_layer, layer_id}, 10_000, :outcome_unknown)
 
   def lower_layer(ctrl, layer_id),
-    do: GenServer.call(ctrl, {:lower_layer, layer_id}, 10_000)
+    do: safe_call(ctrl, {:lower_layer, layer_id}, 10_000, :outcome_unknown)
 
   def close_layer(ctrl, layer_id),
-    do: GenServer.call(ctrl, {:close_layer, layer_id}, 10_000)
+    do: safe_call(ctrl, {:close_layer, layer_id}, 10_000, :outcome_unknown)
 
   def zoom_block(ctrl, block_id, zoom \\ :toggle),
-    do: GenServer.call(ctrl, {:zoom_block, block_id, zoom}, 10_000)
+    do: safe_call(ctrl, {:zoom_block, block_id, zoom}, 10_000, :outcome_unknown)
 
-  def close_block(ctrl, block_id), do: GenServer.call(ctrl, {:close_block, block_id}, 10_000)
+  def close_block(ctrl, block_id),
+    do: safe_call(ctrl, {:close_block, block_id}, 10_000, :outcome_unknown)
 
   def resize_split(ctrl, first_block_id, second_block_id, direction, ratio) do
-    GenServer.call(
+    safe_call(
       ctrl,
       {:resize_split, first_block_id, second_block_id, direction, ratio},
-      10_000
+      10_000,
+      :outcome_unknown
     )
   end
 
-  def undo_close(ctrl), do: GenServer.call(ctrl, :undo_close, 10_000)
+  def undo_close(ctrl), do: safe_call(ctrl, :undo_close, 10_000, :outcome_unknown)
 
   def terminal_ports(ctrl, block_id) when is_binary(block_id),
-    do: GenServer.call(ctrl, {:terminal_ports, block_id}, 5_000)
+    do: safe_call(ctrl, {:terminal_ports, block_id}, 5_000, :timeout)
 
   def reply_client_event(ctrl, call_id, opts, fence \\ [])
       when is_binary(call_id) and is_list(opts) and is_list(fence),
-      do: GenServer.call(ctrl, {:reply_client_event, call_id, opts, fence}, 5_000)
+      do: safe_call(ctrl, {:reply_client_event, call_id, opts, fence}, 5_000, :timeout)
+
+  defp safe_call(ctrl, request, timeout, on_exit_error) do
+    GenServer.call(ctrl, request, timeout)
+  catch
+    :exit, _ -> {:error, on_exit_error}
+  end
 
   @impl true
   def init(opts) do
@@ -196,6 +217,7 @@ defmodule RexWeb.WorkspaceController do
       |> disconnect_client()
       |> Map.merge(%{
         host_id: host_id,
+        host_revision: nil,
         host_generation: next_gen,
         selected_session_id: selected_session_id,
         selection_notice: nil,
@@ -567,8 +589,8 @@ defmodule RexWeb.WorkspaceController do
          %{floating_layers: layers} <- Layout.active_window(state.view),
          %{bounds: {_, _, width, height}} <-
            Enum.find(layers, &(&1.id == layer_id and &1.state != "minimized")),
-         x = x |> max(0.0) |> min(max(0.0, 1.0 - width)),
-         y = y |> max(0.0) |> min(max(0.0, 1.0 - height)),
+         x = (x * 1.0) |> max(0.0) |> min(max(0.0, 1.0 - width)),
+         y = (y * 1.0) |> max(0.0) |> min(max(0.0, 1.0 - height)),
          {:ok, _} <- state.backend.resize_layer(client, sid, layer_id, {x, y, width, height}) do
       state = maybe_refresh_selected_view(state)
       notify_owner(state)
@@ -588,14 +610,26 @@ defmodule RexWeb.WorkspaceController do
          true <- Enum.any?(layers, &Map.has_key?(&1.blocks, block_id)),
          {:ok, target} <- state.backend.bind_target(client, sid, block_id) do
       result =
-        with {:ok, anchor} <- dock_anchor(state.backend, client, sid, window.tree),
-             {:ok, _} <-
-               state.backend.move_block(client, target, anchor,
-                 direction: :horizontal,
-                 side: :after,
-                 ratio: 0.5
-               ) do
-          :ok
+        case dock_anchor(state.backend, client, sid, window.tree) do
+          {:ok, anchor, created_window_id} ->
+            case state.backend.move_block(client, target, anchor,
+                   direction: :horizontal,
+                   side: :after,
+                   ratio: 0.5
+                 ) do
+              {:ok, _} ->
+                :ok
+
+              {:error, reason} ->
+                if is_binary(created_window_id) do
+                  _ = state.backend.close_window(client, sid, created_window_id)
+                end
+
+                {:error, reason}
+            end
+
+          {:error, reason} ->
+            {:error, reason}
         end
 
       state = maybe_refresh_selected_view(state)
@@ -676,7 +710,12 @@ defmodule RexWeb.WorkspaceController do
         end
 
       notify_owner(state)
-      {:reply, {:ok, reopened}, state}
+
+      if is_binary(state.connection_error) do
+        {:reply, {:error, state.connection_error}, state}
+      else
+        {:reply, {:ok, reopened}, state}
+      end
     else
       {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
     end
@@ -777,7 +816,8 @@ defmodule RexWeb.WorkspaceController do
   # --- Upstream Rex Events ---
 
   @impl true
-  def handle_info({:rex_ex, ref, {:event, event}}, %{event_ref: ref} = state) do
+  def handle_info({:rex_ex, ref, {:event, event}}, %{event_ref: ref} = state)
+      when is_reference(ref) do
     if state.client, do: _ = state.backend.ack_event(state.client, ref, 1)
 
     seq = Map.get(event, :seq) || Map.get(event, "seq")
@@ -785,18 +825,26 @@ defmodule RexWeb.WorkspaceController do
     if is_integer(seq) and is_integer(state.event_seq) and seq <= state.event_seq do
       {:noreply, state}
     else
-      state =
-        %{state | event_seq: seq || state.event_seq, stale?: false}
-        |> apply_program_status_event(event)
-        |> refresh_sessions()
-        |> maybe_refresh_selected_view()
+      base_state = %{state | event_seq: seq || state.event_seq, stale?: false}
 
-      if state.stale? do
-        recover_workspace(state)
-      else
-        maybe_forward_client_action(state, event)
-        notify_owner(state)
-        {:noreply, state}
+      case apply_program_status_event(base_state, event) do
+        {:program_status, next_state} ->
+          if next_state.program_statuses != state.program_statuses, do: notify_owner(next_state)
+          {:noreply, next_state}
+
+        {:other, next_state} ->
+          next_state =
+            next_state
+            |> refresh_sessions()
+            |> maybe_refresh_selected_view()
+
+          if next_state.stale? do
+            recover_workspace(next_state)
+          else
+            notify_owner(next_state)
+            maybe_forward_client_action(next_state, event)
+            {:noreply, next_state}
+          end
       end
     end
   end
@@ -824,8 +872,9 @@ defmodule RexWeb.WorkspaceController do
 
   def handle_info(
         {:host_profile_changed, id, revision},
-        %{host_id: id, host_revision: revision} = state
-      ) do
+        %{host_id: id, host_revision: current_rev} = state
+      )
+      when current_rev == revision or is_nil(current_rev) do
     state =
       state
       |> disconnect_client()
@@ -1026,7 +1075,8 @@ defmodule RexWeb.WorkspaceController do
   defp auto_select_first_session(state), do: state
 
   defp subscribe_and_load_session(%{client: client} = state, session_id) when is_pid(client) do
-    state = unsubscribe_current(state)
+    if state.reconnect_timer, do: Process.cancel_timer(state.reconnect_timer)
+    state = unsubscribe_current(%{state | reconnect_timer: nil, reconnect_attempt: 0})
 
     case state.backend.subscribe_session(client, session_id, []) do
       {:ok, ref, %{view: raw_view} = meta} ->
@@ -1180,7 +1230,7 @@ defmodule RexWeb.WorkspaceController do
         :error ->
           case read_program_status(backend, client, session_id, block_id) do
             {:ok, records} -> Map.put(acc, block_id, records)
-            {:error, _} -> acc
+            {:error, _} -> Map.put(acc, block_id, %{})
           end
       end
     end)
@@ -1212,7 +1262,7 @@ defmodule RexWeb.WorkspaceController do
   defp apply_program_status_event(state, %{"type" => "event"} = envelope) do
     case RexEx.Event.from_envelope(envelope) do
       {:ok, event} -> apply_program_status_event(state, event)
-      {:error, _} -> state
+      {:error, _} -> {:other, state}
     end
   end
 
@@ -1229,17 +1279,17 @@ defmodule RexWeb.WorkspaceController do
         id = event.payload["id"]
 
         if ProgramStatus.older?(updated[id], records[id]) do
-          state
+          {:program_status, state}
         else
-          put_in(state.program_statuses[block_id], updated)
+          {:program_status, put_in(state.program_statuses[block_id], updated)}
         end
 
       {:error, _} ->
-        state
+        {:program_status, state}
     end
   end
 
-  defp apply_program_status_event(state, _event), do: state
+  defp apply_program_status_event(state, _event), do: {:other, state}
 
   defp summarize_program_statuses(statuses) do
     for {block_id, records} <- statuses,
@@ -1278,21 +1328,30 @@ defmodule RexWeb.WorkspaceController do
   defp dock_anchor(backend, client, sid, nil) do
     # Rex moves a block beside an existing anchor. An empty tiled layer has none.
     case backend.create_window(client, sid, focus: true) do
-      {:ok, %{blocks: [anchor | _]}} -> {:ok, anchor}
-      {:ok, _} -> {:error, "The new tab did not provide a tiled pane"}
-      {:error, _} = error -> error
+      {:ok, %{blocks: [anchor | _]} = win} ->
+        wid = Map.get(win, :id) || Map.get(win, "window_id")
+        {:ok, anchor, wid}
+
+      {:ok, _} ->
+        {:error, "The new tab did not provide a tiled pane"}
+
+      {:error, _} = error ->
+        error
     end
   end
 
-  defp dock_anchor(backend, client, sid, tree),
-    do: backend.bind_target(client, sid, Layout.first_leaf_id(tree))
+  defp dock_anchor(backend, client, sid, tree) do
+    with {:ok, anchor} <- backend.bind_target(client, sid, Layout.first_leaf_id(tree)) do
+      {:ok, anchor, nil}
+    end
+  end
 
   defp format_reason(%{outcome: :outcome_unknown}), do: :outcome_unknown
   defp format_reason(:outcome_unknown), do: :outcome_unknown
   defp format_reason(%{kind: kind}), do: to_string(kind)
   defp format_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp format_reason(reason) when is_binary(reason), do: reason
-  defp format_reason(reason), do: inspect(reason)
+  defp format_reason(_reason), do: "unexpected_error"
 
   defp maybe_forward_client_action(state, event) do
     kind = Map.get(event, :kind) || Map.get(event, :type) || Map.get(event, "type")

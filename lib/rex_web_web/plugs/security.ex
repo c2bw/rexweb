@@ -13,7 +13,7 @@ defmodule RexWebWeb.Plugs.Security do
 
   require Logger
 
-  alias RexWeb.{Auth, Config}
+  alias RexWeb.{Auth, Config, DeepLink}
 
   def validate_host(conn, _opts) do
     allowed = Config.allowed_hosts()
@@ -69,8 +69,18 @@ defmodule RexWebWeb.Plugs.Security do
     if is_binary(token) and Auth.valid_session?(token) do
       assign(conn, :session_token, token)
     else
+      return_to =
+        if conn.method == "GET" and conn.request_path != "/" and
+             not String.starts_with?(conn.request_path, "/downloads/") do
+          DeepLink.safe_return_to(conn.request_path)
+        end
+
+      conn = clear_session(conn)
+
+      conn =
+        if return_to && return_to != "/", do: put_session(conn, :return_to, return_to), else: conn
+
       conn
-      |> clear_session()
       |> redirect(to: "/login")
       |> halt()
     end

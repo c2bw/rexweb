@@ -106,6 +106,34 @@ defmodule RexWeb.Layout do
   def first_leaf_id({:split, %{before: b}}), do: first_leaf_id(b)
   def first_leaf_id(_), do: nil
 
+  @doc "Returns all leaf block IDs in a projected tree in layout order."
+  def leaf_ids(tree), do: tree |> collect_leaves() |> Enum.map(& &1.id)
+
+  @doc "Returns the focused terminal block ID for a window, falling back to the first terminal."
+  def focused_terminal_id(%{focused_block_id: id, terminal_ids: tids})
+      when is_binary(id) do
+    if id in tids, do: id, else: List.first(tids)
+  end
+
+  def focused_terminal_id(%{terminal_ids: [first | _]}), do: first
+  def focused_terminal_id(_), do: nil
+
+  @doc "Returns true if `block_id` resides inside any floating layer of the window."
+  def floating_block?(%{floating_layers: layers}, block_id) when is_binary(block_id) do
+    Enum.any?(layers, &Map.has_key?(&1.blocks, block_id))
+  end
+
+  def floating_block?(_, _), do: false
+
+  @doc "Returns true if `block_id` appears anywhere inside a projected layout node."
+  def contains_block?({:leaf, %{id: id}}, block_id), do: id == block_id
+
+  def contains_block?({:split, %{before: b, after: a}}, block_id) do
+    contains_block?(b, block_id) or contains_block?(a, block_id)
+  end
+
+  def contains_block?(_, _), do: false
+
   @doc """
   Returns true if `block_id` is a terminal block present in the projected view.
   """
@@ -181,14 +209,6 @@ defmodule RexWeb.Layout do
     end
   end
 
-  defp contains_block?({:leaf, %{id: id}}, block_id), do: id == block_id
-
-  defp contains_block?({:split, %{before: b, after: a}}, block_id) do
-    contains_block?(b, block_id) or contains_block?(a, block_id)
-  end
-
-  defp contains_block?(_, _), do: false
-
   defp layout_rects({:leaf, %{id: id}}, rect), do: [{id, rect}]
 
   defp layout_rects(
@@ -215,7 +235,7 @@ defmodule RexWeb.Layout do
 
   defp project_window(%{"window_id" => window_id} = raw) do
     layers = Map.get(raw, "layers", [])
-    tiled_layer = Enum.find(layers, &(Map.get(&1, "kind") == "tiled")) || List.first(layers)
+    tiled_layer = Enum.find(layers, &(Map.get(&1, "kind") in ["tiled", nil]))
 
     floating_layers =
       layers
@@ -262,6 +282,7 @@ defmodule RexWeb.Layout do
       label: non_empty_label(Map.get(raw, "label"), window_id),
       focused_block_id: Map.get(raw, "focused_block_id"),
       tree: if(zoomed_block, do: {:leaf, zoomed_block}, else: tree),
+      full_tree: tree,
       tiled_zoomed_block_id: zoomed_block && zoomed_block.id,
       blocks: all_blocks_map,
       terminal_ids: Enum.uniq(terminal_ids),

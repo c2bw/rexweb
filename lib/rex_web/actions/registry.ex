@@ -136,7 +136,7 @@ defmodule RexWeb.Actions.Registry do
         group: :tab,
         title: "Move Tab Left",
         description: "Reorder the active tab one position to the left",
-        availability: &require_multiple_windows/1,
+        availability: &require_window_can_move_left/1,
         validate_args: &no_args/2
       },
       %Action{
@@ -144,7 +144,7 @@ defmodule RexWeb.Actions.Registry do
         group: :tab,
         title: "Move Tab Right",
         description: "Reorder the active tab one position to the right",
-        availability: &require_multiple_windows/1,
+        availability: &require_window_can_move_right/1,
         validate_args: &no_args/2
       },
       %Action{
@@ -270,7 +270,7 @@ defmodule RexWeb.Actions.Registry do
         title: "Toggle Pane Zoom",
         description: "Expand or restore the focused pane in the current tab",
         shortcut: "Alt+Shift+Z",
-        availability: &require_focused_terminal/1,
+        availability: &require_tiled_focused_terminal/1,
         validate_args: &validate_optional_terminal_id/2
       },
       %Action{
@@ -340,7 +340,7 @@ defmodule RexWeb.Actions.Registry do
         title: "Float Focused Pane",
         description:
           "Move the focused pane into a floating layer while keeping its process alive",
-        availability: &require_focused_block/1,
+        availability: &require_tiled_focused_block/1,
         validate_args: &validate_optional_block_id/2
       },
 
@@ -656,6 +656,60 @@ defmodule RexWeb.Actions.Registry do
     end
   end
 
+  defp require_window_can_move_left(%Context{} = ctx) do
+    case require_multiple_windows(ctx) do
+      :available ->
+        windows = ctx.view.windows
+        idx = Enum.find_index(windows, &(&1.id == ctx.active_window.id))
+
+        if is_integer(idx) and idx > 0,
+          do: :available,
+          else: {:unavailable, "Tab is already at left edge"}
+
+      err ->
+        err
+    end
+  end
+
+  defp require_window_can_move_right(%Context{} = ctx) do
+    case require_multiple_windows(ctx) do
+      :available ->
+        windows = ctx.view.windows
+        idx = Enum.find_index(windows, &(&1.id == ctx.active_window.id))
+
+        if is_integer(idx) and idx < length(windows) - 1,
+          do: :available,
+          else: {:unavailable, "Tab is already at right edge"}
+
+      err ->
+        err
+    end
+  end
+
+  defp require_tiled_focused_block(%Context{} = ctx) do
+    case require_focused_block(ctx) do
+      :available ->
+        if Context.floating_block?(ctx, ctx.focused_block_id),
+          do: {:unavailable, "Pane is already floating"},
+          else: :available
+
+      err ->
+        err
+    end
+  end
+
+  defp require_tiled_focused_terminal(%Context{} = ctx) do
+    case require_focused_terminal(ctx) do
+      :available ->
+        if Context.floating_block?(ctx, ctx.focused_block_id),
+          do: {:unavailable, "Floating panes cannot be zoomed"},
+          else: :available
+
+      err ->
+        err
+    end
+  end
+
   defp require_transfer_target(%Context{} = ctx) do
     with :available <- require_window(ctx),
          :available <- require_multiple_sessions(ctx) do
@@ -667,6 +721,10 @@ defmodule RexWeb.Actions.Registry do
 
   defp no_args(_args, _ctx), do: {:ok, %{}}
 
+  defp valid_label_chars?(str) when is_binary(str) do
+    String.valid?(str) and not Regex.match?(~r/[\x00-\x1F\x7F]/, str)
+  end
+
   defp validate_optional_label(args, _ctx) do
     case Map.get(args, "label") do
       nil ->
@@ -675,10 +733,10 @@ defmodule RexWeb.Actions.Registry do
       label when is_binary(label) ->
         trimmed = String.trim(label)
 
-        if byte_size(trimmed) <= @max_label_bytes do
-          {:ok, %{label: if(trimmed == "", do: nil, else: trimmed)}}
-        else
-          {:error, :label_too_long}
+        cond do
+          not valid_label_chars?(trimmed) -> {:error, :invalid_label}
+          byte_size(trimmed) > @max_label_bytes -> {:error, :label_too_long}
+          true -> {:ok, %{label: if(trimmed == "", do: nil, else: trimmed)}}
         end
 
       _ ->
@@ -692,6 +750,7 @@ defmodule RexWeb.Actions.Registry do
         trimmed = String.trim(label)
 
         cond do
+          not valid_label_chars?(trimmed) -> {:error, :invalid_label}
           trimmed == "" -> {:error, :empty_label}
           byte_size(trimmed) > @max_label_bytes -> {:error, :label_too_long}
           true -> {:ok, trimmed}
