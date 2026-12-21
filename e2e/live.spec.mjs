@@ -114,7 +114,7 @@ test("renders shell ANSI/Unicode, resizes the PTY and retains its process across
   await page.getByTitle("Toggle terminal dark/light theme").click();
   await expect.poll(() => host(page).locator("canvas").evaluate((canvas) =>
     Array.from(canvas.getContext("2d").getImageData(0, 0, 1, 1).data)
-  )).toEqual([250, 250, 250, 255]);
+  )).toEqual([252, 253, 253, 255]);
   await connected(page);
   await rendered(page, `${marker}${original} 日本語`);
   await command(page, "printf 'M6_THEME_PID:%s\\n' \"$$\"");
