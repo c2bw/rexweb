@@ -211,6 +211,12 @@ defmodule RexWeb.TerminalBridgeTest do
 
     assert_receive {:bridge_control, %{error: "queue_timeout"}}
 
+    paste = String.duplicate("x", RexWeb.Config.limit(:max_paste_bytes))
+    {:noreply, first} = TerminalBridge.handle_cast({:dispatch_paste, paste, now}, s)
+    {:noreply, full} = TerminalBridge.handle_cast({:dispatch_paste, paste, now}, first)
+    assert {:noreply, ^full} = TerminalBridge.handle_cast({:dispatch_input, "x", now}, full)
+    assert_receive {:bridge_control, %{error: "queue_full"}}
+
     s =
       Enum.reduce(1..100, s, fn _, acc ->
         {:noreply, next} = TerminalBridge.handle_cast({:dispatch_resize, 80, 24, [], now}, acc)
