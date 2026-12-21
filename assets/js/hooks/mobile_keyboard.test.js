@@ -22,4 +22,19 @@ test("mobile toolbar encodes special keys and resets latched modifiers", () => {
   engine.toggleModifier("Alt");
   engine.reset();
   assert.deepEqual(engine.state(), { ctrl: false, alt: false });
+
+  // Latched modifiers apply to arrows, navigation keys, Esc/Tab, and Ctrl+Space
+  engine.toggleModifier("Ctrl");
+  assert.equal(engine.encodeKey("ArrowLeft"), "\x1b[1;5D");
+  assert.deepEqual(engine.state(), { ctrl: false, alt: false });
+
+  engine.toggleModifier("Alt");
+  assert.equal(engine.encodeKey("ArrowRight"), "\x1b[1;3C");
+
+  engine.toggleModifier("Ctrl");
+  engine.toggleModifier("Alt");
+  assert.equal(engine.encodeKey("PageUp"), "\x1b[5;7~");
+
+  engine.toggleModifier("Ctrl");
+  assert.equal(engine.encodeKey(" "), "\x00");
 });

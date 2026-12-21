@@ -75,6 +75,7 @@ export const DEFAULT_BINDINGS = [
   { combo: "j", actionId: "pane.focus_down", context: "workspace", prefix: DEFAULT_PREFIX },
   { combo: "k", actionId: "pane.focus_up", context: "workspace", prefix: DEFAULT_PREFIX },
   { combo: "l", actionId: "pane.focus_right", context: "workspace", prefix: DEFAULT_PREFIX },
+  { combo: "u", actionId: "workspace.undo_close", context: "workspace", prefix: DEFAULT_PREFIX },
 ];
 
 const ALT_CODE_MAP = {
@@ -229,19 +230,62 @@ export function createKeymapEngine(bindings = DEFAULT_BINDINGS, opts = {}) {
 
 const OVERRIDES_KEY = "rexweb:keymap_overrides";
 
+export function normalizeComboString(combo) {
+  if (typeof combo !== "string") return "";
+  const parts = combo
+    .trim()
+    .split("+")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return "";
+  const keyRaw = parts.pop();
+  const modSet = new Set();
+  for (const mod of parts) {
+    const lower = mod.toLowerCase();
+    if (lower === "ctrl" || lower === "control") modSet.add("Ctrl");
+    else if (lower === "alt" || lower === "option") modSet.add("Alt");
+    else if (lower === "shift") modSet.add("Shift");
+    else if (lower === "meta" || lower === "cmd" || lower === "super") modSet.add("Meta");
+    else return combo.trim();
+  }
+  const orderedMods = ["Ctrl", "Alt", "Shift", "Meta"].filter((m) => modSet.has(m));
+  let key = keyRaw;
+  if (/^f([1-9]|1[0-9]|2[0-4])$/i.test(key)) {
+    key = key.toUpperCase();
+  } else if (key.length === 1 && orderedMods.length > 0 && /[a-z]/i.test(key)) {
+    key = key.toUpperCase();
+  }
+  return orderedMods.length > 0 ? `${orderedMods.join("+")}+${key}` : key;
+}
+
 export function mergeBindingsWithOverrides(defaults, overrides = {}) {
   if (!overrides || typeof overrides !== "object") return defaults;
   const result = defaults.map((b) => ({ ...b }));
+  const appliedOverrides = [];
+
   for (const [actionId, combo] of Object.entries(overrides)) {
     if (typeof actionId !== "string" || typeof combo !== "string") continue;
-    const trimmed = combo.trim();
-    if (!trimmed || RESERVED_SHORTCUTS.has(trimmed)) continue;
-    const existing = result.find((b) => b.actionId === actionId && b.prefix === null);
-    if (existing) {
-      existing.combo = trimmed;
-    } else {
-      result.push({ combo: trimmed, actionId, context: "workspace", prefix: null });
+    const normalized = normalizeComboString(combo);
+    if (!normalized || RESERVED_SHORTCUTS.has(normalized) || normalized === DEFAULT_PREFIX) continue;
+    appliedOverrides.push({ actionId, combo: normalized });
+  }
+
+  for (const { actionId, combo } of appliedOverrides) {
+    // Remove default non-prefix entries for the overridden action and any conflicting combo
+    for (let i = result.length - 1; i >= 0; i--) {
+      if (result[i].prefix === null && result[i].actionId === actionId) {
+        result.splice(i, 1);
+      } else if (result[i].prefix === null && result[i].combo === combo) {
+        result.splice(i, 1);
+      }
     }
+    const base = defaults.find((b) => b.actionId === actionId && b.prefix === null);
+    result.unshift({
+      combo,
+      actionId,
+      context: base?.context || "workspace",
+      prefix: null,
+    });
   }
   return result;
 }
@@ -258,13 +302,16 @@ function readStoredOverrides() {
 
 export const KeymapHook = {
   mounted() {
-    this.engine = createKeymapEngine(
-      mergeBindingsWithOverrides(DEFAULT_BINDINGS, readStoredOverrides())
-    );
+    const storedOverrides = readStoredOverrides();
+    this.engine = createKeymapEngine(mergeBindingsWithOverrides(DEFAULT_BINDINGS, storedOverrides));
     this.prefixTimer = null;
     this.overlay = null;
     this.returnFocus = null;
     this.dismissedEscape = false;
+
+    if (typeof this.pushEvent === "function" && Object.keys(storedOverrides).length > 0) {
+      this.pushEvent("hydrate_keymap_overrides", { overrides: storedOverrides });
+    }
 
     if (typeof this.handleEvent === "function") {
       this.handleEvent("keymap:overrides", ({ overrides }) => {

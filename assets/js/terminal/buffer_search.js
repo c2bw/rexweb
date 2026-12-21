@@ -76,6 +76,17 @@ export class BufferSearch {
     this.lastQuery = "";
     this.lastMatch = null;
     this.lastMatchText = "";
+    this.cacheRevision = 0;
+    this.cachedQuery = null;
+    this.cachedBufKey = null;
+    this.cachedMatches = null;
+  }
+
+  invalidate() {
+    this.cacheRevision++;
+    this.cachedQuery = null;
+    this.cachedBufKey = null;
+    this.cachedMatches = null;
   }
 
   getSelectedText() {
@@ -94,6 +105,7 @@ export class BufferSearch {
     this.lastQuery = "";
     this.lastMatch = null;
     this.lastMatchText = "";
+    this.invalidate();
     if (this.term && typeof this.term.clearSelection === "function") {
       this.term.clearSelection();
     }
@@ -108,37 +120,48 @@ export class BufferSearch {
     const buf = this.term.buffer?.active;
     if (!buf || buf.length === 0) return false;
 
-    const needle = rawQuery.toLowerCase();
-    const matches = [];
     const cols = this.term.cols || 80;
     const rows = this.term.rows || 24;
-    const scrollbackLen = buf.type === "alternate" ? 0 : Math.max(0, buf.length - rows);
-    const wasmTerm = this.term.wasmTerm || null;
+    const bufKey = `${this.cacheRevision}:${buf.type || "normal"}:${buf.length}:${cols}:${rows}`;
+    let matches;
 
-    for (let row = 0; row < buf.length; row++) {
-      const line = buf.getLine(row);
-      if (!line) continue;
-      const { text, charToCol, charToEndCol } = readAlignedLine(line, cols, wasmTerm, row, scrollbackLen);
-      const lower = text.toLowerCase();
-      let idx = lower.indexOf(needle);
-      if (idx === -1) continue;
+    if (this.cachedQuery === rawQuery && this.cachedBufKey === bufKey && this.cachedMatches) {
+      matches = this.cachedMatches;
+    } else {
+      const needle = rawQuery.toLowerCase();
+      matches = [];
+      const scrollbackLen = buf.type === "alternate" ? 0 : Math.max(0, buf.length - rows);
+      const wasmTerm = this.term.wasmTerm || null;
 
-      // Lowercase the whole line for context-sensitive casing, then map any expansions.
-      const spans = lower.length === text.length ? null : originalSpansForLowercase(text);
-      while (idx !== -1) {
-        const lastIdx = idx + needle.length - 1;
-        const start = spans?.[idx].start ?? idx;
-        const end = spans?.[lastIdx].end ?? lastIdx + 1;
-        const startCol = charToCol[start];
-        const endCol = charToEndCol[end - 1];
-        matches.push({
-          row,
-          col: startCol,
-          length: Math.max(1, endCol - startCol),
-          text: text.slice(start, end),
-        });
-        idx = lower.indexOf(needle, idx + 1);
+      for (let row = 0; row < buf.length; row++) {
+        const line = buf.getLine(row);
+        if (!line) continue;
+        const { text, charToCol, charToEndCol } = readAlignedLine(line, cols, wasmTerm, row, scrollbackLen);
+        const lower = text.toLowerCase();
+        let idx = lower.indexOf(needle);
+        if (idx === -1) continue;
+
+        // Lowercase the whole line for context-sensitive casing, then map any expansions.
+        const spans = lower.length === text.length ? null : originalSpansForLowercase(text);
+        while (idx !== -1) {
+          const lastIdx = idx + needle.length - 1;
+          const start = spans?.[idx].start ?? idx;
+          const end = spans?.[lastIdx].end ?? lastIdx + 1;
+          const startCol = charToCol[start];
+          const endCol = charToEndCol[end - 1];
+          matches.push({
+            row,
+            col: startCol,
+            length: Math.max(1, endCol - startCol),
+            text: text.slice(start, end),
+          });
+          idx = lower.indexOf(needle, idx + 1);
+        }
       }
+
+      this.cachedQuery = rawQuery;
+      this.cachedBufKey = bufKey;
+      this.cachedMatches = matches;
     }
 
     if (matches.length === 0) {

@@ -207,3 +207,27 @@ test("visibilitychange recovers retry-exhausted panes without restarting exited 
   hook.handleVisibilityChange();
   assert.deepEqual(grants, [{ takeover: false, focus: false }]);
 });
+
+test("sendFitResize includes validated cell pixel metrics when renderer metrics exist", t => {
+  const { hook, sent } = pane(t);
+  hook.term.cols = 80;
+  hook.term.rows = 24;
+  hook.term.renderer = { getMetrics: () => ({ width: 8.4, height: 17.6 }) };
+  hook.sendFitResize(hook.attempt);
+  assert.deepEqual(sent, [
+    { type: "resize", cols: 120, rows: 40, cell_width_px: 8, cell_height_px: 18 },
+  ]);
+});
+
+test("writeTerminal catches WASM write exceptions instead of wedging attempt.rendering", t => {
+  const { hook } = pane(t);
+  const attempt = hook.attempt;
+  hook.term.write = () => {
+    throw new Error("RuntimeError: memory access out of bounds");
+  };
+  attempt.rendering = true;
+  hook.writeTerminal("boom", () => {});
+  assert.equal(attempt.rendering, false);
+  assert.equal(hook.attempt, null);
+  assert.equal(hook.phase, "recovering");
+});

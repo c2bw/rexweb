@@ -209,6 +209,48 @@ class RexWebTerminal extends Terminal {
     // Wide glyphs occupy two cells but should appear only once in copied text.
     selection.getSelection = () =>
       selectedTerminalText(this.wasmTerm, selection.selectionStart, selection.selectionEnd);
+    // ghostty-web 0.4.0 select()/selectAll() use getViewportY() + row instead of
+    // viewportRowToAbsolute(row), breaking search highlights & Copy Mode when scrollback > 0.
+    selection.select = (col, row, len) => {
+      const dims = this.wasmTerm.getDimensions();
+      const clampedRow = Math.max(0, Math.min(row, dims.rows - 1));
+      const clampedCol = Math.max(0, Math.min(col, dims.cols - 1));
+      let endRow = clampedRow;
+      let endCol = clampedCol + Math.max(1, len) - 1;
+      while (endCol >= dims.cols) {
+        endCol -= dims.cols;
+        endRow++;
+      }
+      endRow = Math.min(endRow, dims.rows - 1);
+      selection.selectionStart = {
+        col: clampedCol,
+        absoluteRow: selection.viewportRowToAbsolute(clampedRow),
+      };
+      selection.selectionEnd = {
+        col: endCol,
+        absoluteRow: selection.viewportRowToAbsolute(endRow),
+      };
+      selection.requestRender();
+      selection.selectionChangedEmitter?.fire();
+    };
+    selection.selectAll = () => {
+      const dims = this.wasmTerm.getDimensions();
+      selection.selectionStart = { col: 0, absoluteRow: selection.viewportRowToAbsolute(0) };
+      selection.selectionEnd = {
+        col: Math.max(0, dims.cols - 1),
+        absoluteRow: selection.viewportRowToAbsolute(Math.max(0, dims.rows - 1)),
+      };
+      selection.requestRender();
+      selection.selectionChangedEmitter?.fire();
+    };
+  }
+
+  handleFontChange() {
+    this.clearSelection();
+    if (!this.renderer || !this.wasmTerm) return;
+    this.renderer.devicePixelRatio = window.devicePixelRatio || 1;
+    this.renderer.resize(this.cols, this.rows);
+    this.renderer.render(this.wasmTerm, true, this.viewportY, this);
   }
 
   handleOptionChange(key, value, previous) {
@@ -346,6 +388,7 @@ export const TerminalHook = {
         }
       })
       .catch((err) => {
+        if (this.phase === "disposed") return;
         this.endAttachment("blocked", `Renderer failed: ${err?.message || "wasm error"}`);
       });
 
@@ -703,22 +746,41 @@ export const TerminalHook = {
 
     const sgrMods = (e) => (e.shiftKey ? 4 : 0) + (e.altKey ? 8 : 0) + (e.ctrlKey ? 16 : 0);
 
-    const sendSgrMouse = (e, suffix, baseCode = null) => {
+    const getMouseMode = (mode) => {
+      const wasm = this.term?.wasmTerm;
+      return typeof wasm?.getMode === "function" ? Boolean(wasm.getMode(mode, false)) : false;
+    };
+
+    const sendMouseEvent = (e, suffix, baseCode = null) => {
       if (this.phase !== "live" || this.copyMode || !this.term?.hasMouseTracking?.() ||
           !this.attempt?.writable || this.attempt.ws.readyState !== WebSocket.OPEN) return false;
       const coords = mouseCoords(e);
       if (!coords) return false;
       const btn = baseCode !== null ? baseCode : e.button === 1 ? 1 : e.button === 2 ? 2 : 0;
       const cb = btn + sgrMods(e);
-      this.submitInput("input", "data", `\x1b[<${cb};${coords.col};${coords.row}${suffix}`, 64 * 1024);
-      return true;
+      const hasSgr =
+        typeof this.term?.wasmTerm?.getMode === "function" ? getMouseMode(1006) : true;
+      if (hasSgr) {
+        this.submitInput("input", "data", `\x1b[<${cb};${coords.col};${coords.row}${suffix}`, 64 * 1024);
+        return true;
+      }
+      // X10/VT200 fallback: only emit release/press representable in printable UTF-8/ASCII (<= 95)
+      const x10Btn = suffix === "m" ? 3 + sgrMods(e) : cb;
+      if (x10Btn + 32 <= 127 && coords.col + 32 <= 127 && coords.row + 32 <= 127) {
+        const seq =
+          "\x1b[M" +
+          String.fromCharCode(x10Btn + 32, coords.col + 32, coords.row + 32);
+        this.submitInput("input", "data", seq, 64 * 1024);
+        return true;
+      }
+      return false;
     };
 
     let mouseDownBtn = null;
     let lastDragCell = null;
 
     this.sendInputFn = (data) => {
-      if (this.phase === "live" && !this.copyMode) {
+      if (this.phase !== "disposed" && !this.copyMode) {
         this.submitInput("input", "data", data, 64 * 1024);
       }
     };
@@ -746,7 +808,7 @@ export const TerminalHook = {
     this.el.addEventListener(
       "beforeinput",
       (e) => {
-        if (e.target !== this.el || this.phase !== "live" || this.copyMode) return;
+        if (e.target !== this.el || this.phase === "disposed" || this.copyMode) return;
         if (
           (e.inputType === "insertText" || e.inputType === "insertReplacementText") &&
           !e.isComposing &&
@@ -767,29 +829,45 @@ export const TerminalHook = {
         this.term.focus();
       }
       this.activateTerminal();
-      this.pushEvent("focus_block", { block_id: this.blockId });
+      if (this.el.dataset.focused !== "true") {
+        this.pushEvent("focus_block", { block_id: this.blockId });
+      }
+      // Ignore browser Back/Forward side buttons (3/4) and let Shift+click select text in TUIs
+      if (e.button > 2 || e.shiftKey) return;
       if (e.button === 2 && term.getSelection()) return;
       mouseDownBtn = e.button === 1 ? 1 : e.button === 2 ? 2 : 0;
       lastDragCell = null;
-      sendSgrMouse(e, "M", mouseDownBtn);
+      sendMouseEvent(e, "M", mouseDownBtn);
     });
 
     this.el.addEventListener("mousemove", (e) => {
-      if (mouseDownBtn === null || e.buttons === 0) return;
       if (this.phase !== "live" || this.copyMode || !this.term?.hasMouseTracking?.()) return;
-      const coords = mouseCoords(e);
-      if (!coords) return;
-      const key = `${coords.col},${coords.row}`;
-      if (key === lastDragCell) return;
-      lastDragCell = key;
-      sendSgrMouse(e, "M", mouseDownBtn + 32);
+      if (e.shiftKey) return;
+      const anyMotion = getMouseMode(1003);
+      const dragMotion = anyMotion || getMouseMode(1002);
+      if (mouseDownBtn !== null && e.buttons !== 0) {
+        if (!dragMotion) return;
+        const coords = mouseCoords(e);
+        if (!coords) return;
+        const key = `d:${coords.col},${coords.row}`;
+        if (key === lastDragCell) return;
+        lastDragCell = key;
+        sendMouseEvent(e, "M", mouseDownBtn + 32);
+      } else if (mouseDownBtn === null && anyMotion) {
+        const coords = mouseCoords(e);
+        if (!coords) return;
+        const key = `h:${coords.col},${coords.row}`;
+        if (key === lastDragCell) return;
+        lastDragCell = key;
+        sendMouseEvent(e, "M", 35);
+      }
     });
 
     this.onWindowMouseUp = (e) => {
       const btn = mouseDownBtn;
       mouseDownBtn = null;
       lastDragCell = null;
-      if (btn !== null) sendSgrMouse(e, "m", btn);
+      if (btn !== null) sendMouseEvent(e, "m", btn);
     };
     window.addEventListener("mouseup", this.onWindowMouseUp);
 
@@ -799,7 +877,7 @@ export const TerminalHook = {
         if (this.phase !== "live" || this.copyMode || !this.term?.hasMouseTracking?.()) return;
         if (e.deltaY === 0) return;
         const code = e.deltaY < 0 ? 64 : 65;
-        if (sendSgrMouse(e, "M", code)) {
+        if (sendMouseEvent(e, "M", code)) {
           e.preventDefault();
           e.stopPropagation();
         }
@@ -843,7 +921,9 @@ export const TerminalHook = {
       } else if (this.term) {
         this.term.focus();
       }
-      this.pushEvent("focus_block", { block_id: this.blockId });
+      if (this.el.dataset.focused !== "true") {
+        this.pushEvent("focus_block", { block_id: this.blockId });
+      }
     };
 
     this.el.addEventListener(
@@ -897,7 +977,7 @@ export const TerminalHook = {
           const code = lines > 0 ? 65 : 64;
           const steps = Math.min(5, Math.abs(lines));
           for (let i = 0; i < steps; i++) {
-            sendSgrMouse(
+            sendMouseEvent(
               { clientX: touch.clientX, clientY: touch.clientY, shiftKey: false, altKey: false, ctrlKey: false },
               "M",
               code
@@ -928,8 +1008,10 @@ export const TerminalHook = {
     // Bridge mobile soft-keyboard input (Android keyCode 229 / iOS autocorrect & dictation)
     // that ghostty-web's keydown-only handler ignores and container beforeinput blocks.
     if (term.textarea) {
+      let suppressNextInput = false;
+
       const sendSoftKeyboardData = (raw) => {
-        if (!raw || this.phase !== "live" || this.copyMode) return;
+        if (!raw || this.phase === "disposed" || this.copyMode) return;
         const modified =
           typeof window.__rexwebApplyMobileModifiers === "function"
             ? window.__rexwebApplyMobileModifiers(raw)
@@ -937,8 +1019,19 @@ export const TerminalHook = {
         this.submitInput("input", "data", modified, 64 * 1024);
       };
 
+      // ghostty-web 0.4.0 emits composed IME text on compositionend via onData
+      // without clearing term.textarea.value. Clear it here so the paired input
+      // event does not transmit the composed text a second time.
+      term.textarea.addEventListener("compositionend", () => {
+        suppressNextInput = true;
+        term.textarea.value = "";
+        queueMicrotask(() => {
+          suppressNextInput = false;
+        });
+      });
+
       term.textarea.addEventListener("beforeinput", (e) => {
-        if (this.phase !== "live" || this.copyMode) return;
+        if (this.phase === "disposed" || this.copyMode) return;
 
         if (e.inputType === "insertCompositionText") {
           // Stop bubbling so ghostty-web's container-level beforeinput preventDefault
@@ -982,7 +1075,10 @@ export const TerminalHook = {
       });
 
       term.textarea.addEventListener("input", (e) => {
-        if (e.isComposing) return;
+        if (e.isComposing || suppressNextInput) {
+          if (!e.isComposing) term.textarea.value = "";
+          return;
+        }
         const text = term.textarea.value;
         if (!text) return;
         term.textarea.value = "";
@@ -1086,7 +1182,7 @@ export const TerminalHook = {
     );
 
     term.onData((data) => {
-      if (this.phase !== "live" || this.copyMode) return;
+      if (this.phase === "disposed" || this.copyMode) return;
       const modified =
         typeof window.__rexwebApplyMobileModifiers === "function"
           ? window.__rexwebApplyMobileModifiers(data)
@@ -1515,7 +1611,14 @@ export const TerminalHook = {
     // callback via requestAnimationFrame, which browsers pause in hidden/occluded
     // tabs. Schedule the ack callback with scheduleFrame so backpressure stays
     // frame-paced while visible without stalling ACKs in background tabs.
-    this.term.write(data);
+    try {
+      this.term.write(data);
+      this.searchAddon?.invalidate?.();
+    } catch {
+      if (this.attempt) this.attempt.rendering = false;
+      this.scheduleRetry("Terminal renderer error");
+      return;
+    }
     if (callback) scheduleFrame(callback);
   },
 
@@ -1604,10 +1707,21 @@ export const TerminalHook = {
     if (this.inputNoticeKind === "availability") this.setInputNotice("");
   },
 
+  queryPaneEl(attr) {
+    const local = this.el?.parentElement?.querySelector?.(`[${attr}]`);
+    if (local) return local;
+    if (typeof document === "undefined" || typeof document.querySelector !== "function") return null;
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(this.blockId)
+        : String(this.blockId).replace(/["\\]/g, "\\$&");
+    return document.querySelector(`[${attr}="${escaped}"]`);
+  },
+
   setInputNotice(text, kind = "input") {
     this.inputNotice = text;
     this.inputNoticeKind = text ? kind : null;
-    const notice = document.querySelector(`[data-pane-notice="${this.blockId}"]`);
+    const notice = this.queryPaneEl("data-pane-notice");
     if (notice) {
       notice.textContent = text;
       notice.title = text;
@@ -1641,7 +1755,7 @@ export const TerminalHook = {
     if (this.term.cols !== cols || this.term.rows !== rows) this.term.resize(cols, rows);
     this.setSize(cols, rows);
     this.scrollMobileToBottom?.();
-    const badge = document.querySelector(`[data-pane-size="${this.blockId}"]`);
+    const badge = this.queryPaneEl("data-pane-size");
     if (badge) {
       const ownerText = typeof owner === "string" ? `Rex size owner: ${owner}` : "Rex terminal size";
       const pixels = Number.isInteger(cell_width_px) && cell_width_px > 0 &&
@@ -1681,7 +1795,15 @@ export const TerminalHook = {
     const cols = Math.max(20, Math.min(300, dims.cols));
     const rows = Math.max(5, Math.min(120, dims.rows));
     if (cols === this.term.cols && rows === this.term.rows) return;
-    attempt.ws.send(JSON.stringify({ type: "resize", cols, rows }));
+    const payload = { type: "resize", cols, rows };
+    const metrics = this.term?.renderer?.getMetrics?.();
+    if (metrics) {
+      const cw = Math.round(metrics.width);
+      const ch = Math.round(metrics.height);
+      if (Number.isInteger(cw) && cw >= 1 && cw <= 256) payload.cell_width_px = cw;
+      if (Number.isInteger(ch) && ch >= 1 && ch <= 256) payload.cell_height_px = ch;
+    }
+    attempt.ws.send(JSON.stringify(payload));
     this.retryFit(attempt);
   },
 
@@ -1702,25 +1824,25 @@ export const TerminalHook = {
           ? "connecting"
           : "error";
 
-    const badge = document.querySelector(`[data-pane-status="${this.blockId}"]`);
+    const badge = this.queryPaneEl("data-pane-status");
     if (badge) {
       badge.textContent = text;
       badge.dataset.paneState = state;
     }
 
-    const dot = document.querySelector(`[data-pane-dot="${this.blockId}"]`);
+    const dot = this.queryPaneEl("data-pane-dot");
     if (dot) {
       dot.dataset.paneState = state;
     }
   },
 
   setSize(cols, rows) {
-    const badge = document.querySelector(`[data-pane-size="${this.blockId}"]`);
+    const badge = this.queryPaneEl("data-pane-size");
     if (badge) badge.textContent = `${cols}×${rows}`;
   },
 
   updateHistoryBadge() {
-    const badge = document.querySelector(`[data-pane-history="${this.blockId}"]`);
+    const badge = this.queryPaneEl("data-pane-history");
     if (badge && this.term) {
       const limit = this.term.options.scrollback;
       const scrollbackLines = Math.max(0, this.term.buffer.normal.length - this.term.rows);
@@ -1729,7 +1851,7 @@ export const TerminalHook = {
   },
 
   updatePermissionBadge() {
-    const badge = document.querySelector(`[data-pane-ro="${this.blockId}"]`);
+    const badge = this.queryPaneEl("data-pane-ro");
     if (badge) {
       badge.hidden = this.phase !== "live" || this.attempt?.exited || this.attempt?.writable !== false;
     }

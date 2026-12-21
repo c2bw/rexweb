@@ -16,7 +16,11 @@ defmodule RexWeb.KeymapTest do
   test "validate_override rejects reserved shortcuts, unknown actions, and invalid combos" do
     assert :ok == Keymap.validate_override("Alt+Shift+Q", "pane.zoom")
     assert {:error, :browser_reserved} == Keymap.validate_override("Ctrl+W", "pane.close")
+    assert {:error, :browser_reserved} == Keymap.validate_override("ctrl+w", "pane.close")
     assert {:error, :browser_reserved} == Keymap.validate_override("F12", "pane.zoom")
+    assert {:error, :prefix_reserved} == Keymap.validate_override("Ctrl+Shift+X", "pane.zoom")
+    assert {:error, :invalid_combo} == Keymap.validate_override("a", "pane.zoom")
+    assert {:error, :invalid_combo} == Keymap.validate_override("Enter", "pane.zoom")
     assert {:error, :unknown_action} == Keymap.validate_override("Alt+Shift+Q", "shell.exec")
     assert {:error, :invalid_combo} == Keymap.validate_override("", "pane.zoom")
   end

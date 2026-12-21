@@ -109,9 +109,31 @@ test("mergeBindingsWithOverrides applies valid overrides and ignores reserved br
   const merged = mergeBindingsWithOverrides(DEFAULT_BINDINGS, {
     "workspace.undo_close": "Alt+Shift+U",
     "window.create": "Ctrl+W",
+    "pane.zoom": "ctrl+r",
   });
   const undo = merged.find((b) => b.actionId === "workspace.undo_close" && b.prefix === null);
   const winCreate = merged.find((b) => b.actionId === "window.create" && b.prefix === null);
+  const zoom = merged.find((b) => b.actionId === "pane.zoom" && b.prefix === null);
   assert.equal(undo.combo, "Alt+Shift+U");
   assert.equal(winCreate.combo, "Alt+Shift+T");
+  assert.equal(zoom.combo, "Alt+Shift+Z");
+
+  // Prefix 'u' dispatches workspace.undo_close
+  const engine = createKeymapEngine(DEFAULT_BINDINGS, { prefixTimeoutMs: 1000 });
+  engine.handleKeyDown({ key: "x", ctrlKey: true, shiftKey: true }, "terminal", 100);
+  assert.deepEqual(engine.handleKeyDown({ key: "u" }, "terminal", 200), {
+    handled: true,
+    actionId: "workspace.undo_close",
+    mode: "normal",
+  });
+
+  // Override takes precedence when reusing another action's default combo
+  const overrideReused = mergeBindingsWithOverrides(DEFAULT_BINDINGS, {
+    "pane.zoom": "Alt+Shift+D",
+  });
+  const reusedEngine = createKeymapEngine(overrideReused);
+  assert.deepEqual(
+    reusedEngine.handleKeyDown({ key: "d", altKey: true, shiftKey: true }, "terminal"),
+    { handled: true, actionId: "pane.zoom" }
+  );
 });

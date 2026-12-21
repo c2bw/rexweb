@@ -71,6 +71,13 @@ export const TabDragHook = {
       });
     };
 
+    this.onDragLeave = (e) => {
+      if (!this.draggedId) return;
+      if (!e.relatedTarget || !this.el.contains(e.relatedTarget)) {
+        this.clearDropIndicators();
+      }
+    };
+
     this.onDragEnd = () => {
       this.draggedId = null;
       this.clearAllIndicators();
@@ -78,6 +85,7 @@ export const TabDragHook = {
 
     this.el.addEventListener("dragstart", this.onDragStart);
     this.el.addEventListener("dragover", this.onDragOver);
+    this.el.addEventListener("dragleave", this.onDragLeave);
     this.el.addEventListener("drop", this.onDrop);
     this.el.addEventListener("dragend", this.onDragEnd);
   },
@@ -85,6 +93,7 @@ export const TabDragHook = {
   destroyed() {
     this.el.removeEventListener("dragstart", this.onDragStart);
     this.el.removeEventListener("dragover", this.onDragOver);
+    this.el.removeEventListener("dragleave", this.onDragLeave);
     this.el.removeEventListener("drop", this.onDrop);
     this.el.removeEventListener("dragend", this.onDragEnd);
   },

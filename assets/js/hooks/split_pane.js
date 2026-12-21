@@ -7,17 +7,61 @@
 export const SplitPaneHook = {
   mounted() {
     this.dragging = false;
+    this.pointerId = null;
+    this.initialBeforeFlex = "";
+    this.initialAfterFlex = "";
+
+    this.restoreFlex = () => {
+      const beforeEl = this.el.previousElementSibling;
+      const afterEl = this.el.nextElementSibling;
+      if (beforeEl) beforeEl.style.flex = this.initialBeforeFlex;
+      if (afterEl) afterEl.style.flex = this.initialAfterFlex;
+    };
+
+    this.finishDrag = (e, commit) => {
+      if (!this.dragging || (e && this.pointerId !== null && e.pointerId !== this.pointerId)) return;
+      const pointerId = this.pointerId;
+      const ratio = this.currentRatio;
+      this.dragging = false;
+      this.pointerId = null;
+      this.currentRatio = null;
+      if (pointerId !== null) {
+        try {
+          this.el.releasePointerCapture(pointerId);
+        } catch {
+          // ignore
+        }
+      }
+      document.body.style.userSelect = "";
+
+      if (commit && typeof ratio === "number") {
+        this.pushEvent("resize_split", {
+          first_block_id: this.el.dataset.firstBlockId,
+          second_block_id: this.el.dataset.secondBlockId,
+          direction: this.el.dataset.direction,
+          ratio,
+        });
+      } else {
+        this.restoreFlex();
+      }
+    };
 
     this.onPointerDown = (e) => {
+      if (e.button !== 0 || !e.isPrimary) return;
       e.preventDefault();
       this.dragging = true;
+      this.pointerId = e.pointerId;
       this.currentRatio = null;
+      const beforeEl = this.el.previousElementSibling;
+      const afterEl = this.el.nextElementSibling;
+      this.initialBeforeFlex = beforeEl?.style.flex || "";
+      this.initialAfterFlex = afterEl?.style.flex || "";
       this.el.setPointerCapture(e.pointerId);
       document.body.style.userSelect = "none";
     };
 
     this.onPointerMove = (e) => {
-      if (!this.dragging) return;
+      if (!this.dragging || e.pointerId !== this.pointerId) return;
       const container = this.el.parentElement;
       if (!container) return;
 
@@ -39,25 +83,8 @@ export const SplitPaneHook = {
       }
     };
 
-    this.onPointerUp = (e) => {
-      if (!this.dragging) return;
-      this.dragging = false;
-      try {
-        this.el.releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore
-      }
-      document.body.style.userSelect = "";
-
-      if (typeof this.currentRatio === "number") {
-        this.pushEvent("resize_split", {
-          first_block_id: this.el.dataset.firstBlockId,
-          second_block_id: this.el.dataset.secondBlockId,
-          direction: this.el.dataset.direction,
-          ratio: this.currentRatio,
-        });
-      }
-    };
+    this.onPointerUp = (e) => this.finishDrag(e, true);
+    this.onPointerCancel = (e) => this.finishDrag(e, false);
 
     this.onKeyDown = (e) => {
       const direction = this.el.dataset.direction;
@@ -81,19 +108,22 @@ export const SplitPaneHook = {
     this.el.addEventListener("pointerdown", this.onPointerDown);
     this.el.addEventListener("pointermove", this.onPointerMove);
     this.el.addEventListener("pointerup", this.onPointerUp);
-    this.el.addEventListener("pointercancel", this.onPointerUp);
+    this.el.addEventListener("pointercancel", this.onPointerCancel);
+    this.el.addEventListener("lostpointercapture", this.onPointerCancel);
     this.el.addEventListener("keydown", this.onKeyDown);
   },
 
   destroyed() {
     if (this.dragging) {
       this.dragging = false;
+      this.pointerId = null;
       document.body.style.userSelect = "";
     }
     this.el.removeEventListener("pointerdown", this.onPointerDown);
     this.el.removeEventListener("pointermove", this.onPointerMove);
     this.el.removeEventListener("pointerup", this.onPointerUp);
-    this.el.removeEventListener("pointercancel", this.onPointerUp);
+    this.el.removeEventListener("pointercancel", this.onPointerCancel);
+    this.el.removeEventListener("lostpointercapture", this.onPointerCancel);
     this.el.removeEventListener("keydown", this.onKeyDown);
   },
 };

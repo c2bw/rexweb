@@ -90,14 +90,17 @@ export async function decodeGhosttySnapshotToVT(snapshotBytes, wasmExports = nul
     mem().set(snapshotBytes, inPtr);
 
     decSlot = ex.ghostty_wasm_alloc_opaque();
+    if (decSlot === 0) throw new Error("WASM OOM allocating decoder slot");
     check("snapshot_decoder_new_buf", ex.ghostty_snapshot_decoder_new_buf(0, decSlot, inPtr, snapshotBytes.byteLength));
     dec = ex.ghostty_wasm_take_opaque(decSlot);
 
     termSlot = ex.ghostty_wasm_alloc_opaque();
+    if (termSlot === 0) throw new Error("WASM OOM allocating terminal slot");
     check("snapshot_decoder_decode", ex.ghostty_snapshot_decoder_decode(dec, termSlot));
     term = ex.ghostty_wasm_take_opaque(termSlot);
 
     valPtr = ex.ghostty_wasm_alloc(8);
+    if (valPtr === 0) throw new Error("WASM OOM allocating terminal value buffer");
     const getU16 = (key) => {
       check(`terminal_get(${key})`, ex.ghostty_terminal_get(term, key, valPtr));
       return dv().getUint16(valPtr, true);
@@ -115,10 +118,12 @@ export async function decodeGhosttySnapshotToVT(snapshotBytes, wasmExports = nul
     const cursorVisible = getU8(GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE) !== 0;
 
     fmtSlot = ex.ghostty_wasm_alloc_opaque();
+    if (fmtSlot === 0) throw new Error("WASM OOM allocating formatter slot");
     check("formatter_terminal_new", ex.ghostty_formatter_terminal_new(0, fmtSlot, term));
     fmt = ex.ghostty_wasm_take_opaque(fmtSlot);
 
     optPtr = ex.ghostty_wasm_alloc(8);
+    if (optPtr === 0) throw new Error("WASM OOM allocating formatter options");
     dv().setInt32(optPtr, GHOSTTY_FORMATTER_FORMAT_VT, true);
     check("formatter_set(EMIT)", ex.ghostty_formatter_set(fmt, GHOSTTY_FORMATTER_OPT_EMIT, optPtr));
 

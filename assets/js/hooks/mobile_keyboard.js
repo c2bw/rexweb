@@ -20,6 +20,23 @@ const SPECIAL_SEQUENCES = {
   Interrupt: "\x03",
 };
 
+const CSI_FINAL = {
+  ArrowUp: "A",
+  ArrowDown: "B",
+  ArrowRight: "C",
+  ArrowLeft: "D",
+  Home: "H",
+  End: "F",
+};
+
+const CSI_TILDE = {
+  PageUp: "5",
+  PageDown: "6",
+};
+
+const MIN_FONT_SIZE = 11;
+const MAX_FONT_SIZE = 22;
+
 export function createMobileToolbarEngine() {
   let ctrlLatched = false;
   let altLatched = false;
@@ -42,7 +59,17 @@ export function createMobileToolbarEngine() {
 
     encodeKey(key) {
       if (Object.prototype.hasOwnProperty.call(SPECIAL_SEQUENCES, key)) {
-        const seq = SPECIAL_SEQUENCES[key];
+        const modParam = 1 + (altLatched ? 2 : 0) + (ctrlLatched ? 4 : 0);
+        let seq = SPECIAL_SEQUENCES[key];
+        if (modParam > 1) {
+          if (Object.prototype.hasOwnProperty.call(CSI_FINAL, key)) {
+            seq = `\x1b[1;${modParam}${CSI_FINAL[key]}`;
+          } else if (Object.prototype.hasOwnProperty.call(CSI_TILDE, key)) {
+            seq = `\x1b[${CSI_TILDE[key]};${modParam}~`;
+          } else if (altLatched && (key === "Esc" || key === "Tab")) {
+            seq = `\x1b${seq}`;
+          }
+        }
         this.reset();
         return seq;
       }
@@ -50,9 +77,13 @@ export function createMobileToolbarEngine() {
       if (typeof key !== "string" || key.length !== 1) return "";
       let out = key;
       if (ctrlLatched) {
-        const code = key.toUpperCase().charCodeAt(0);
-        if (code >= 64 && code <= 95) {
-          out = String.fromCharCode(code - 64);
+        if (key === " ") {
+          out = "\x00";
+        } else {
+          const code = key.toUpperCase().charCodeAt(0);
+          if (code >= 64 && code <= 95) {
+            out = String.fromCharCode(code - 64);
+          }
         }
       }
       if (altLatched) {
@@ -95,6 +126,7 @@ export const MobileToolbarHook = {
   mounted() {
     this.engine = createMobileToolbarEngine();
     this.copyTimer = null;
+    this.disposed = false;
 
     this.syncModButtons = () => {
       const st = this.engine.state();
@@ -144,14 +176,14 @@ export const MobileToolbarHook = {
         const text = window.__rexwebTerminal?.getSelection?.() || "";
         if (text) {
           copyTextFallback(text).then((ok) => {
-            if (!ok) return;
+            if (!ok || this.disposed) return;
             if (!copyBtn.dataset.origLabel) {
               copyBtn.dataset.origLabel = copyBtn.textContent;
             }
             copyBtn.textContent = "Copied";
             clearTimeout(this.copyTimer);
             this.copyTimer = setTimeout(() => {
-              copyBtn.textContent = copyBtn.dataset.origLabel || "Copy";
+              if (!this.disposed) copyBtn.textContent = copyBtn.dataset.origLabel || "Copy";
             }, 900);
           });
         }
@@ -165,8 +197,10 @@ export const MobileToolbarHook = {
         let current = 14;
         try {
           const parsed = Number(localStorage.getItem("rexweb:font_size"));
-          if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 24) current = parsed;
-          const next = Math.max(10, Math.min(24, current + delta));
+          if (Number.isFinite(parsed) && parsed >= MIN_FONT_SIZE && parsed <= MAX_FONT_SIZE) {
+            current = parsed;
+          }
+          const next = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, current + delta));
           localStorage.setItem("rexweb:font_size", String(next));
         } catch {
           // ignore
@@ -228,6 +262,7 @@ export const MobileToolbarHook = {
   },
 
   destroyed() {
+    this.disposed = true;
     clearTimeout(this.copyTimer);
     if (window.__rexwebApplyMobileModifiers === this.applyModifiersFn) {
       delete window.__rexwebApplyMobileModifiers;

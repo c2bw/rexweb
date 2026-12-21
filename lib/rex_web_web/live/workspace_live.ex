@@ -885,19 +885,61 @@ defmodule RexWebWeb.WorkspaceLive do
   end
 
   @impl true
+  def handle_event("hydrate_keymap_overrides", %{"overrides" => raw}, socket) when is_map(raw) do
+    valid =
+      Enum.reduce(raw, %{}, fn
+        {action_id, combo}, acc when is_binary(action_id) and is_binary(combo) ->
+          with :ok <- Keymap.validate_override(combo, action_id),
+               {:ok, canonical} <- Keymap.normalize_combo(combo) do
+            Map.put(acc, action_id, canonical)
+          else
+            _ -> acc
+          end
+
+        _, acc ->
+          acc
+      end)
+
+    {:noreply,
+     assign(socket, :keymap_overrides, Map.merge(valid, socket.assigns.keymap_overrides))}
+  end
+
+  def handle_event("hydrate_keymap_overrides", _params, socket), do: {:noreply, socket}
+
+  @impl true
   def handle_event("save_keymap_override", %{"action_id" => action_id, "combo" => combo}, socket)
       when is_binary(action_id) and is_binary(combo) do
-    case Keymap.validate_override(combo, action_id) do
-      :ok ->
-        overrides = Map.put(socket.assigns.keymap_overrides, action_id, String.trim(combo))
+    with :ok <- Keymap.validate_override(combo, action_id),
+         {:ok, canonical} <- Keymap.normalize_combo(combo) do
+      overrides = Map.put(socket.assigns.keymap_overrides, action_id, canonical)
 
-        {:noreply,
-         socket
-         |> assign(:keymap_overrides, overrides)
-         |> assign(:keymap_error, nil)
-         |> assign(:keymap_notice, "Saved #{String.trim(combo)} for #{action_id}")
-         |> push_event("keymap:overrides", %{overrides: overrides})}
+      effective =
+        Enum.map(Keymap.defaults(), fn b ->
+          if is_nil(b.prefix) and Map.has_key?(overrides, b.action_id),
+            do: %{b | combo: Map.fetch!(overrides, b.action_id)},
+            else: b
+        end) ++
+          for {aid, c} <- overrides,
+              not Enum.any?(Keymap.defaults(), &(&1.action_id == aid and is_nil(&1.prefix))),
+              do: %{combo: c, action_id: aid, context: :workspace, prefix: nil}
 
+      conflict_note =
+        case Enum.find(Keymap.detect_conflicts(effective), &(&1.key == {nil, canonical})) do
+          %{actions: actions} ->
+            others = Enum.reject(actions, &(&1 == action_id))
+            " (replaces default for #{Enum.join(others, ", ")})"
+
+          nil ->
+            ""
+        end
+
+      {:noreply,
+       socket
+       |> assign(:keymap_overrides, overrides)
+       |> assign(:keymap_error, nil)
+       |> assign(:keymap_notice, "Saved #{canonical} for #{action_id}#{conflict_note}")
+       |> push_event("keymap:overrides", %{overrides: overrides})}
+    else
       {:error, reason} ->
         {:noreply,
          socket
