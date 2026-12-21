@@ -1451,7 +1451,6 @@ defmodule RexWebWeb.WorkspaceLive do
       )
 
     active_window = assigns.active_window
-    tiled_tree = active_window && (Map.get(active_window, :full_tree) || active_window.tree)
 
     effective_tiled_focus_id =
       cond do
@@ -1459,11 +1458,11 @@ defmodule RexWebWeb.WorkspaceLive do
           nil
 
         is_binary(active_window.focused_block_id) and
-            Layout.contains_block?(tiled_tree, active_window.focused_block_id) ->
+            Layout.contains_block?(active_window.tree, active_window.focused_block_id) ->
           active_window.focused_block_id
 
         true ->
-          Layout.first_leaf_id(tiled_tree) || active_window.focused_block_id
+          Layout.first_leaf_id(active_window.tree) || active_window.focused_block_id
       end
 
     mobile_pane_ids =
@@ -1517,7 +1516,6 @@ defmodule RexWebWeb.WorkspaceLive do
         enabled_hosts: enabled_hosts,
         activity_counts: activity_counts,
         activity_entries: activity_entries,
-        tiled_tree: tiled_tree,
         effective_tiled_focus_id: effective_tiled_focus_id,
         mobile_pane_ids: mobile_pane_ids,
         focused_terminal_id: Layout.focused_terminal_id(active_window),
@@ -2303,11 +2301,10 @@ defmodule RexWebWeb.WorkspaceLive do
 
             <.layout_node
               :if={@view && @active_window}
-              node={@tiled_tree}
+              node={@active_window.tree}
               host_id={@selected_host_id}
               session_id={@selected_session_id}
               focused_block_id={@effective_tiled_focus_id}
-              zoomed_block_id={@active_window.tiled_zoomed_block_id}
               program_statuses={@pane_statuses}
               search_block_id={@search_block_id}
               search_query={@search_query}

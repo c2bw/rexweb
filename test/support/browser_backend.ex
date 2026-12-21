@@ -4,8 +4,9 @@ defmodule RexWeb.BrowserBackend do
 
   alias RexWeb.RexBackend.Fake
 
+  @streams_table :rexweb_browser_backend_streams
+
   defdelegate start_client(opts), to: Fake
-  defdelegate stop_client(client), to: Fake
   defdelegate await_ready(client, opts), to: Fake
   defdelegate readiness(client, opts), to: Fake
   defdelegate server_version(client), to: Fake
@@ -15,7 +16,6 @@ defmodule RexWeb.BrowserBackend do
   defdelegate ack_event(client, ref, count), to: Fake
   defdelegate unsubscribe_events(client, ref), to: Fake
   defdelegate ack_stream(subscription, count), to: Fake
-  defdelegate unsubscribe_stream(subscription), to: Fake
   defdelegate program_status(client, target), to: Fake
   defdelegate move_window(client, sid, wid, before), to: Fake
   defdelegate transfer_window(client, sid, wid, dest, opts), to: Fake
@@ -73,7 +73,16 @@ defmodule RexWeb.BrowserBackend do
         end)
       end
 
-    Agent.start_link(fn -> {sessions, Enum.sort(Map.keys(sessions))} end, name: __MODULE__)
+    Agent.start_link(
+      fn ->
+        if :ets.whereis(@streams_table) == :undefined do
+          :ets.new(@streams_table, [:named_table, :public, :set, read_concurrency: true])
+        end
+
+        {sessions, Enum.sort(Map.keys(sessions))}
+      end,
+      name: __MODULE__
+    )
   end
 
   def create_session(_client, _opts), do: {:error, :fixture_operation_unavailable}
@@ -216,9 +225,25 @@ defmodule RexWeb.BrowserBackend do
     {:ok, %{}}
   end
 
-  def subscribe_stream(_client, _target, _opts) do
+  def stop_client(client) do
+    if :ets.whereis(@streams_table) != :undefined do
+      :ets.delete(@streams_table, client)
+    end
+
+    Fake.stop_client(client)
+  end
+
+  def unsubscribe_stream({owner, ref} = sub) do
+    if :ets.whereis(@streams_table) != :undefined do
+      :ets.match_delete(@streams_table, {:_, owner, ref})
+    end
+
+    Fake.unsubscribe_stream(sub)
+  end
+
+  def subscribe_stream(client, _target, _opts) do
     ref = make_ref()
-    Process.put({__MODULE__, :stream}, ref)
+    :ets.insert(@streams_table, {client, self(), ref})
     snapshot = File.read!(System.fetch_env!("REXWEB_E2E_SNAPSHOT"))
     <<header::binary-size(7), rest::binary>> = snapshot
 
@@ -232,30 +257,31 @@ defmodule RexWeb.BrowserBackend do
     {:ok, {self(), ref}}
   end
 
-  def request_size(_client, _target, cols, rows, _opts) do
+  def request_size(client, _target, cols, rows, _opts) do
     output =
       "\e_rex1;18446744073709551615;" <>
         Jason.encode!(%{type: "resize", cols: cols, rows: rows}) <> "\e\\"
 
-    emit(output)
+    emit(client, output)
     {:ok, :resized}
   end
 
-  def write(_client, _target, data) do
+  def write(client, _target, data) do
     if data == "#" and System.get_env("REXWEB_E2E_SAMPLES") not in [nil, ""] do
       emit(
+        client,
         :binary.copy("synthetic terminal output 0123456789\r\n", 1_500) <>
           "M7_BURST_END\r\n"
       )
     else
-      emit(data)
+      emit(client, data)
     end
 
     {:ok, byte_size(data)}
   end
 
-  def paste(_client, _target, text) do
-    emit(text)
+  def paste(client, _target, text) do
+    emit(client, text)
     {:ok, :pasted}
   end
 
@@ -294,7 +320,13 @@ defmodule RexWeb.BrowserBackend do
     }
   end
 
-  defp emit(data), do: send(self(), {:rex_ex, Process.get({__MODULE__, :stream}), {:data, data}})
+  defp emit(client, data) do
+    case :ets.lookup(@streams_table, client) do
+      [{^client, owner, ref}] -> send(owner, {:rex_ex, ref, {:data, data}})
+      [] -> :ok
+    end
+  end
+
   defp unique_id, do: Integer.to_string(System.unique_integer([:positive]))
   defp leaf(id), do: %{"block_id" => id}
 
