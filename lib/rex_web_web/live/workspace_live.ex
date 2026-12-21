@@ -30,7 +30,7 @@ defmodule RexWebWeb.WorkspaceLive do
     WorkspaceController
   }
 
-  alias RexWebWeb.WorkspaceLive.{HostHandlers, ScriptHandlers}
+  alias RexWebWeb.WorkspaceLive.{HostHandlers, PortDiscovery, ScriptHandlers}
 
   @script_events ScriptHandlers.events()
   @host_events HostHandlers.events()
@@ -249,15 +249,9 @@ defmodule RexWebWeb.WorkspaceLive do
     HostHandlers.handle_async(name, outcome, socket)
   end
 
-  def handle_async(:load_detected_ports, {:ok, ports}, socket) when is_list(ports) do
-    {:noreply, assign(socket, :detected_ports, ports)}
+  def handle_async({:load_detected_ports, key}, result, socket) do
+    {:noreply, PortDiscovery.complete(socket, key, result)}
   end
-
-  def handle_async(:load_detected_ports, _other, socket) do
-    {:noreply, assign(socket, :detected_ports, [])}
-  end
-
-  # --- Controller State Push ---
 
   @impl true
   def handle_info({:workspace_state, ws_state}, socket) do
@@ -302,6 +296,7 @@ defmodule RexWebWeb.WorkspaceLive do
         |> assign(:stale?, ws_state.stale?)
         |> then(fn s -> if context_changed?, do: assign(s, :pending_confirm, nil), else: s end)
         |> maybe_complete_pending_focus(ws_state)
+        |> PortDiscovery.refresh_if_changed(PortDiscovery.context(socket.assigns))
 
       {:noreply, socket}
     end
@@ -1275,7 +1270,7 @@ defmodule RexWebWeb.WorkspaceLive do
 
   @impl true
   def handle_event("refresh_detected_ports", _params, socket) do
-    {:noreply, start_detected_ports_async(socket)}
+    {:noreply, PortDiscovery.refresh(socket)}
   end
 
   @impl true
@@ -2737,7 +2732,7 @@ defmodule RexWebWeb.WorkspaceLive do
         |> assign(:forwards, ForwardManager.list_forwards(socket.assigns.session_token || ""))
         |> assign(:detected_ports, [])
         |> assign(:transfers, TransferManager.list_transfers(socket.assigns.session_token || ""))
-        |> start_detected_ports_async()
+        |> PortDiscovery.refresh()
 
       _ ->
         socket
@@ -2799,22 +2794,6 @@ defmodule RexWebWeb.WorkspaceLive do
       push_event(socket, "terminal:focus", %{block_id: target})
     else
       socket
-    end
-  end
-
-  defp start_detected_ports_async(socket) do
-    ctrl = socket.assigns.controller
-    bid = Layout.focused_terminal_id(socket.assigns.active_window)
-
-    if is_pid(ctrl) and is_binary(bid) do
-      start_async(socket, :load_detected_ports, fn ->
-        case WorkspaceController.terminal_ports(ctrl, bid) do
-          {:ok, ports} -> ports
-          _ -> []
-        end
-      end)
-    else
-      assign(socket, :detected_ports, [])
     end
   end
 
@@ -2894,6 +2873,7 @@ defmodule RexWebWeb.WorkspaceLive do
     |> assign(:connection_status, :connecting)
     |> assign(:pending_confirm, nil)
     |> assign(:pending_focus_block, pending_focus)
+    |> assign(:detected_ports, [])
   end
 
   defp maybe_complete_pending_focus(
