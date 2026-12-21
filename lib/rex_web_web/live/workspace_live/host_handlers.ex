@@ -468,6 +468,34 @@ defmodule RexWebWeb.WorkspaceLive.HostHandlers do
   def format_host_error(:host_reconfigured),
     do: "This profile changed. Test the connection again before approving trust."
 
+  def format_host_error(:connect_timeout),
+    do:
+      "Timed out waiting for the SSH tunnel socket. Check host reachability and local socket permissions."
+
+  def format_host_error(:ssh_keyscan_failed),
+    do: "SSH host-key discovery failed. Check the hostname, port and network route from RexWeb."
+
+  def format_host_error(:dns_resolution_failed), do: "RexWeb could not resolve the SSH hostname."
+
+  def format_host_error(:connection_refused),
+    do: "The SSH host refused the connection. Check the SSH port."
+
+  def format_host_error(:ssh_connection_timeout),
+    do: "SSH timed out connecting to the host. Check the address, port and network route."
+
+  def format_host_error(:host_key_verification_failed),
+    do: "OpenSSH rejected the server key. Verify the host fingerprint before changing trust."
+
+  def format_host_error(:ssh_disconnected),
+    do: "The SSH connection closed unexpectedly. Check the remote SSH service."
+
+  def format_host_error(%{kind: :endpoint_identity}),
+    do: "Rex server identity verification failed. Check the pinned Rex host ID."
+
+  def format_host_error({:rex_probe_failed, _}),
+    do:
+      "The SSH tunnel opened, but Rex did not respond successfully. Check the remote socket path and Rex service."
+
   def format_host_error(:ssh_command_timeout),
     do: "SSH discovery or host-key scanning exceeded its time limit."
 

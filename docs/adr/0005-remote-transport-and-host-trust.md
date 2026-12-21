@@ -36,3 +36,7 @@ M14 requires evaluating native remote Rex transport (SSH, Tailscale, device pair
   operation that saves the pin. A changed profile retires the old tunnel socket
   and dependent resources. SSH key scans and socket discovery use hard subprocess
   deadlines and cancel the subprocess group when setup is interrupted.
+
+### Testing forwarding
+
+The ordinary suite checks the effective configuration with OpenSSH `ssh -G` when available. Run `REXWEB_TEST_SSHD_IMAGE=<local-image> mix test test/rex_web/ssh_forward_test.exs` for a bidirectional socket check. This requires Python 3, Docker and a trusted local Debian image with OpenSSH server, PAM and /run/sshd. The fixture publishes a random loopback port and accepts a disposable public key with shell sessions disabled. The server sees a read-only temporary directory containing its own host key, the public key, configuration and a test socket. No Rex server is involved.

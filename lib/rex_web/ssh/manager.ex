@@ -390,7 +390,11 @@ defmodule RexWeb.SSH.Manager do
                )
              ) do
           {:ok, local_sock} ->
-            probe_bridge_socket(local_sock, profile, backend)
+            case probe_bridge_socket(local_sock, profile, backend) do
+              {:error, %{kind: :endpoint_identity}} = error -> error
+              {:error, reason} -> {:error, {:rex_probe_failed, reason}}
+              result -> result
+            end
 
           {:error, reason} ->
             {:error, reason}

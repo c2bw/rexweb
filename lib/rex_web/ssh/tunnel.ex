@@ -448,7 +448,10 @@ defmodule RexWeb.SSH.Tunnel do
         end
 
       {:ok, output, code} ->
-        {:error, classify_ssh_exit(code, output)}
+        case classify_ssh_exit(code, output) do
+          :ssh_disconnected when code != 255 -> {:error, :remote_socket_discovery_failed}
+          reason -> {:error, reason}
+        end
 
       {:error, _} = error ->
         error
@@ -518,6 +521,9 @@ defmodule RexWeb.SSH.Tunnel do
 
       String.contains?(down, "permission denied") ->
         :permission_denied
+
+      String.contains?(down, "connection timed out") ->
+        :ssh_connection_timeout
 
       String.contains?(down, "connection refused") ->
         :connection_refused
