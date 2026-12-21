@@ -11,6 +11,7 @@ defmodule RexWeb.Activity.Reducer do
   """
 
   @max_entries 200
+  @max_muted_keys 500
 
   defstruct entries: %{}, muted_keys: MapSet.new(), stale_hosts: MapSet.new(), complete_polls: %{}
 
@@ -30,13 +31,18 @@ defmodule RexWeb.Activity.Reducer do
   def put_record(%__MODULE__{} = state, host_id, session_id, block_id, program_key, record)
       when is_binary(host_id) and is_binary(session_id) and is_binary(block_id) and
              is_binary(program_key) and is_map(record) do
+    do_put_record(state, host_id, session_id, block_id, program_key, record, true)
+  end
+
+  defp do_put_record(state, host_id, session_id, block_id, program_key, record, enforce?) do
     key = {host_id, session_id, block_id, program_key}
     raw_state = Map.get(record, :state) || Map.get(record, "state") || "unknown"
-    summary = Map.get(record, :summary) || Map.get(record, "summary")
-    seq = Map.get(record, :seq) || Map.get(record, "seq") || 0
+    summary = extract_summary(record)
+    seq = Map.get(record, :seq) || Map.get(record, "seq")
+    reported_at = Map.get(record, :updated_at) || Map.get(record, "updated_at")
     prev = Map.get(state.entries, key)
 
-    if not is_nil(prev) and is_integer(seq) and is_integer(prev.seq) and seq < prev.seq do
+    if older_record?(prev, seq, reported_at) do
       state
     else
       entry = %{
@@ -51,17 +57,42 @@ defmodule RexWeb.Activity.Reducer do
         seq: seq,
         stale?: false,
         read?: if(prev && prev.state == to_string(raw_state), do: prev.read?, else: false),
-        reported_at: Map.get(record, :updated_at) || Map.get(record, "updated_at"),
-        updated_at: System.system_time(:second)
+        reported_at: reported_at,
+        updated_at: System.system_time(:second),
+        updated_mono: System.unique_integer([:monotonic])
       }
 
-      entries =
-        state.entries
-        |> Map.put(key, entry)
-        |> enforce_bound()
+      entries = Map.put(state.entries, key, entry)
+      entries = if enforce?, do: enforce_bound(entries), else: entries
 
       %{state | entries: entries, stale_hosts: MapSet.delete(state.stale_hosts, host_id)}
     end
+  end
+
+  defp extract_summary(record) do
+    Enum.find_value(
+      [:summary, "summary", :msg, "msg", :title, "title", :app, "app"],
+      fn field ->
+        case Map.get(record, field) do
+          val when is_binary(val) and byte_size(val) > 0 -> val
+          _ -> nil
+        end
+      end
+    )
+  end
+
+  defp older_record?(nil, _seq, _reported_at), do: false
+
+  defp older_record?(prev, seq, _reported_at)
+       when is_integer(seq) and is_integer(prev.seq) do
+    seq < prev.seq
+  end
+
+  defp older_record?(prev, _seq, reported_at) do
+    RexWeb.ProgramStatus.older?(
+      %{updated_at: reported_at},
+      %{updated_at: prev.reported_at}
+    )
   end
 
   @spec mark_host_stale(t(), String.t()) :: t()
@@ -81,9 +112,15 @@ defmodule RexWeb.Activity.Reducer do
       |> Enum.reject(fn {_k, entry} -> entry.host_id == host_id end)
       |> Map.new()
 
+    muted_keys =
+      state.muted_keys
+      |> Enum.reject(fn {h, _s, _b, _p} -> h == host_id end)
+      |> MapSet.new()
+
     %{
       state
       | entries: entries,
+        muted_keys: muted_keys,
         stale_hosts: MapSet.delete(state.stale_hosts, host_id),
         complete_polls: Map.delete(state.complete_polls, host_id)
     }
@@ -112,7 +149,8 @@ defmodule RexWeb.Activity.Reducer do
       Enum.reduce(polled_records, {state, MapSet.new()}, fn {sid, bid, prog_key, rec},
                                                             {red_acc, keys_acc} ->
         k = {host_id, sid, bid, prog_key}
-        {put_record(red_acc, host_id, sid, bid, prog_key, rec), MapSet.put(keys_acc, k)}
+
+        {do_put_record(red_acc, host_id, sid, bid, prog_key, rec, false), MapSet.put(keys_acc, k)}
       end)
 
     if complete? do
@@ -122,6 +160,7 @@ defmodule RexWeb.Activity.Reducer do
           entry.host_id != host_id or MapSet.member?(live_keys, k)
         end)
         |> Map.new()
+        |> enforce_bound()
 
       %{
         updated
@@ -132,13 +171,15 @@ defmodule RexWeb.Activity.Reducer do
       }
     else
       entries =
-        Map.new(updated.entries, fn {k, entry} ->
+        updated.entries
+        |> Map.new(fn {k, entry} ->
           if entry.host_id == host_id and not MapSet.member?(live_keys, k) do
             {k, %{entry | stale?: true}}
           else
             {k, entry}
           end
         end)
+        |> enforce_bound()
 
       %{updated | entries: entries, stale_hosts: MapSet.put(updated.stale_hosts, host_id)}
     end
@@ -155,9 +196,20 @@ defmodule RexWeb.Activity.Reducer do
   @spec toggle_mute(t(), key()) :: t()
   def toggle_mute(%__MODULE__{} = state, key) do
     muted =
-      if MapSet.member?(state.muted_keys, key),
-        do: MapSet.delete(state.muted_keys, key),
-        else: MapSet.put(state.muted_keys, key)
+      if MapSet.member?(state.muted_keys, key) do
+        MapSet.delete(state.muted_keys, key)
+      else
+        next = MapSet.put(state.muted_keys, key)
+
+        if MapSet.size(next) > @max_muted_keys do
+          next
+          |> Enum.filter(&(&1 == key or Map.has_key?(state.entries, &1)))
+          |> Enum.take(@max_muted_keys)
+          |> MapSet.new()
+        else
+          next
+        end
+      end
 
     %{state | muted_keys: muted}
   end
@@ -235,16 +287,21 @@ defmodule RexWeb.Activity.Reducer do
     }
   end
 
-  defp classify_group("working"), do: :working
-  defp classify_group(s) when s in ["blocked", "error"], do: :attention
-  defp classify_group("done"), do: :finished
+  defp classify_group(s) when s in ["working", "running", "busy"], do: :working
+
+  defp classify_group(s) when s in ["blocked", "error", "waiting", "needs_input", "failed"],
+    do: :attention
+
+  defp classify_group(s) when s in ["done", "finished", "completed"], do: :finished
   defp classify_group(_), do: :other
 
   defp enforce_bound(entries) when map_size(entries) <= @max_entries, do: entries
 
   defp enforce_bound(entries) do
     entries
-    |> Enum.sort_by(fn {_k, v} -> -v.updated_at end)
+    |> Enum.sort_by(fn {_k, v} ->
+      {if(v.stale?, do: 1, else: 0), -v.updated_at, -Map.get(v, :updated_mono, 0)}
+    end)
     |> Enum.take(@max_entries)
     |> Map.new()
   end

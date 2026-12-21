@@ -71,10 +71,10 @@ defmodule RexWebWeb.Plugs.TerminalWsPlug do
 
   defp maybe_select_subprotocol(conn) do
     case get_req_header(conn, "sec-websocket-protocol") do
-      [header] ->
+      [_ | _] = headers ->
         protocols =
-          header
-          |> String.split(",")
+          headers
+          |> Enum.flat_map(&String.split(&1, ","))
           |> Enum.map(&String.trim/1)
 
         if "rexweb.terminal.v1" in protocols do

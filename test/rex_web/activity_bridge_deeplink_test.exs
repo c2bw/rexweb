@@ -44,6 +44,35 @@ defmodule RexWeb.ActivityBridgeDeepLinkTest do
     # Gap marks host entries stale so stale working states aren't counted as active
     stale_idx = Reducer.mark_host_stale(idx, "local")
     assert Reducer.counts(stale_idx) == %{working: 0, attention: 0, finished: 0}
+
+    # Real RexEx.ProgramStatus fields (:msg/:title/:updated_at without :seq) extract summaries,
+    # enforce timestamp out-of-order rejection, and remove_host prunes muted_keys
+    real_idx =
+      Reducer.new()
+      |> Reducer.put_record("local", "s1", "b1", "claude", %{
+        state: "running",
+        msg: "Building release",
+        updated_at: "2026-02-01T12:00:10Z"
+      })
+      |> Reducer.put_record("local", "s1", "b1", "claude", %{
+        state: "done",
+        msg: "Stale older event",
+        updated_at: "2026-02-01T12:00:05Z"
+      })
+      |> Reducer.toggle_mute({"local", "s1", "b1", "claude"})
+
+    [real_entry] = Reducer.list(real_idx)
+    assert real_entry.group == :working
+    assert real_entry.summary == "Building release"
+    assert real_entry.muted? == true
+
+    removed = Reducer.remove_host(real_idx, "local")
+    assert removed.entries == %{}
+    assert MapSet.size(removed.muted_keys) == 0
+
+    # SDK.normalize_terminal_pwd tolerates unescaped % in OSC-7 file:// URIs
+    assert RexWeb.RexBackend.SDK.normalize_terminal_pwd("file://host/tmp/100%done") ==
+             "/tmp/100%done"
   end
 
   test "Activity.Reducer.session_statuses/2 aggregates highest non-stale status per session on host" do

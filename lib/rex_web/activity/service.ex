@@ -27,6 +27,7 @@ defmodule RexWeb.Activity.Service do
   @topic "rexweb:activity"
   @default_max_sessions_per_host 16
   @default_max_blocks_per_session 32
+  @default_max_blocks_per_poll 64
   @default_poll_interval_ms 15_000
   @default_host_timeout_ms 5_000
   @default_max_concurrency 4
@@ -59,6 +60,7 @@ defmodule RexWeb.Activity.Service do
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
+    :ok = HostRegistry.subscribe()
 
     poll_interval =
       Keyword.get_lazy(opts, :poll_interval_ms, fn ->
@@ -77,6 +79,7 @@ defmodule RexWeb.Activity.Service do
         Keyword.get(opts, :max_sessions_per_host, @default_max_sessions_per_host),
       max_blocks_per_session:
         Keyword.get(opts, :max_blocks_per_session, @default_max_blocks_per_session),
+      max_blocks_per_poll: Keyword.get(opts, :max_blocks_per_poll, @default_max_blocks_per_poll),
       poll_timer: nil,
       in_flight: %{},
       queue: :queue.new(),
@@ -104,14 +107,14 @@ defmodule RexWeb.Activity.Service do
   def handle_call({:sync_host, host_id, opts}, from, state) do
     backend = Keyword.get(opts, :backend) || state.default_backend || Config.rex_backend()
 
-    case HostRegistry.client_opts(host_id) do
-      {:ok, client_opts} ->
-        state = enqueue_or_attach_poll(state, host_id, client_opts, backend, from)
+    case HostRegistry.fetch_enabled(host_id) do
+      {:ok, %{revision: revision}} ->
+        state = enqueue_or_attach_poll(state, host_id, revision, backend, from)
         {:noreply, state}
 
-      {:error, reason} when reason in [:unknown_host, :host_disabled] ->
+      {:error, reason} ->
         next_reducer = Reducer.remove_host(state.reducer, host_id)
-        broadcast(next_reducer)
+        maybe_broadcast(state.reducer, next_reducer)
 
         {:reply, {:error, reason},
          %{
@@ -119,11 +122,6 @@ defmodule RexWeb.Activity.Service do
            | reducer: next_reducer,
              poll_cursors: Map.delete(state.poll_cursors, host_id)
          }}
-
-      {:error, reason} ->
-        next_reducer = Reducer.mark_host_stale(state.reducer, host_id)
-        broadcast(next_reducer)
-        {:reply, {:error, reason}, %{state | reducer: next_reducer}}
     end
   end
 
@@ -141,6 +139,48 @@ defmodule RexWeb.Activity.Service do
     {:noreply, schedule_next_poll(next_state)}
   end
 
+  def handle_info({:host_profile_changed, host_id, revision}, state) do
+    reason =
+      case HostRegistry.fetch_enabled(host_id) do
+        {:ok, _} -> :host_reconfigured
+        {:error, err} -> err
+      end
+
+    state =
+      case Map.get(state.in_flight, host_id) do
+        %{revision: ^revision} = job ->
+          if job.timer, do: Process.cancel_timer(job.timer)
+          Process.demonitor(job.mon, [:flush])
+          if Process.alive?(job.pid), do: Process.exit(job.pid, :kill)
+          reply_waiters(job.waiters, {:error, reason})
+          %{state | in_flight: Map.delete(state.in_flight, host_id)}
+
+        _ ->
+          state
+      end
+
+    {dropped_queue, kept_queue} =
+      state.queue
+      |> :queue.to_list()
+      |> Enum.split_with(fn {hid, rev, _, _} -> hid == host_id and rev == revision end)
+
+    Enum.each(dropped_queue, fn {_hid, _rev, _b, waiters} ->
+      reply_waiters(waiters, {:error, reason})
+    end)
+
+    next_reducer = Reducer.remove_host(state.reducer, host_id)
+    maybe_broadcast(state.reducer, next_reducer)
+
+    state = %{
+      state
+      | queue: :queue.from_list(kept_queue),
+        reducer: next_reducer,
+        poll_cursors: Map.delete(state.poll_cursors, host_id)
+    }
+
+    {:noreply, drain_queue(state)}
+  end
+
   def handle_info({:poll_result, host_id, pid, result}, state) do
     case Map.get(state.in_flight, host_id) do
       %{pid: ^pid} = job ->
@@ -149,9 +189,9 @@ defmodule RexWeb.Activity.Service do
         state = %{state | in_flight: Map.delete(state.in_flight, host_id)}
 
         {reply, next_reducer, next_cursors} =
-          apply_fenced_poll_result(state, host_id, job.client_opts, result)
+          apply_fenced_poll_result(state, host_id, job.revision, result)
 
-        broadcast(next_reducer)
+        maybe_broadcast(state.reducer, next_reducer)
         reply_waiters(job.waiters, reply)
         {:noreply, drain_queue(%{state | reducer: next_reducer, poll_cursors: next_cursors})}
 
@@ -167,7 +207,7 @@ defmodule RexWeb.Activity.Service do
         if Process.alive?(pid), do: Process.exit(pid, :kill)
         state = %{state | in_flight: Map.delete(state.in_flight, host_id)}
         next_reducer = Reducer.mark_host_stale(state.reducer, host_id)
-        broadcast(next_reducer)
+        maybe_broadcast(state.reducer, next_reducer)
         reply_waiters(job.waiters, {:error, :timeout})
         {:noreply, drain_queue(%{state | reducer: next_reducer})}
 
@@ -189,7 +229,7 @@ defmodule RexWeb.Activity.Service do
             {{:error, :worker_exited}, Reducer.mark_host_stale(state.reducer, host_id)}
           end
 
-        broadcast(next_reducer)
+        maybe_broadcast(state.reducer, next_reducer)
         reply_waiters(job.waiters, reply)
         {:noreply, drain_queue(%{state | reducer: next_reducer})}
 
@@ -204,13 +244,14 @@ defmodule RexWeb.Activity.Service do
   # --- Async Scheduling & Concurrency Control ---
 
   defp dispatch_sync_all(state, backend) do
+    initial_reducer = state.reducer
+
     enabled_hosts =
       HostRegistry.list_public()
       |> Enum.filter(& &1.enabled?)
 
     enabled_ids = MapSet.new(enabled_hosts, & &1.id)
 
-    # Prune entries belonging to hosts that were disabled or removed from HostRegistry
     stale_or_removed_hosts =
       state.reducer.entries
       |> Map.values()
@@ -227,8 +268,6 @@ defmodule RexWeb.Activity.Service do
             Reducer.remove_host(acc, hid)
           end)
 
-        broadcast(pruned)
-
         %{
           state
           | reducer: pruned,
@@ -236,43 +275,40 @@ defmodule RexWeb.Activity.Service do
         }
       end
 
-    Enum.reduce(enabled_hosts, state, fn host, acc ->
-      case HostRegistry.client_opts(host.id) do
-        {:ok, client_opts} ->
-          enqueue_or_attach_poll(acc, host.id, client_opts, backend, nil)
+    state =
+      Enum.reduce(enabled_hosts, state, fn host, acc ->
+        case HostRegistry.fetch_enabled(host.id) do
+          {:ok, %{revision: revision}} ->
+            enqueue_or_attach_poll(acc, host.id, revision, backend, nil)
 
-        {:error, reason} when reason in [:unknown_host, :host_disabled] ->
-          pruned = Reducer.remove_host(acc.reducer, host.id)
-          broadcast(pruned)
+          {:error, _reason} ->
+            pruned = Reducer.remove_host(acc.reducer, host.id)
 
-          %{
-            acc
-            | reducer: pruned,
-              poll_cursors: Map.delete(acc.poll_cursors, host.id)
-          }
+            %{
+              acc
+              | reducer: pruned,
+                poll_cursors: Map.delete(acc.poll_cursors, host.id)
+            }
+        end
+      end)
 
-        {:error, _reason} ->
-          marked = Reducer.mark_host_stale(acc.reducer, host.id)
-          broadcast(marked)
-          %{acc | reducer: marked}
-      end
-    end)
+    maybe_broadcast(initial_reducer, state.reducer)
+    state
   end
 
-  defp enqueue_or_attach_poll(state, host_id, client_opts, backend, waiter) do
+  defp enqueue_or_attach_poll(state, host_id, revision, backend, waiter) do
     case Map.get(state.in_flight, host_id) do
-      %{client_opts: ^client_opts, waiters: waiters} = job ->
+      %{revision: ^revision, waiters: waiters} = job ->
         updated_waiters = if waiter, do: [waiter | waiters], else: waiters
         %{state | in_flight: Map.put(state.in_flight, host_id, %{job | waiters: updated_waiters})}
 
       %{} = stale_job ->
-        # Host was reconfigured while an older poll was still in-flight: cancel stale worker
         if stale_job.timer, do: Process.cancel_timer(stale_job.timer)
         Process.demonitor(stale_job.mon, [:flush])
         if Process.alive?(stale_job.pid), do: Process.exit(stale_job.pid, :kill)
         reply_waiters(stale_job.waiters, {:error, :host_reconfigured})
         pruned = Reducer.remove_host(state.reducer, host_id)
-        broadcast(pruned)
+        maybe_broadcast(state.reducer, pruned)
 
         state = %{
           state
@@ -282,33 +318,32 @@ defmodule RexWeb.Activity.Service do
         }
 
         if map_size(state.in_flight) < state.max_concurrency do
-          start_poll_worker(state, host_id, client_opts, backend, List.wrap(waiter))
+          start_poll_worker(state, host_id, revision, backend, List.wrap(waiter))
         else
-          enqueue_pending(state, host_id, client_opts, backend, waiter)
+          enqueue_pending(state, host_id, revision, backend, waiter)
         end
 
       nil ->
         if map_size(state.in_flight) < state.max_concurrency do
-          start_poll_worker(state, host_id, client_opts, backend, List.wrap(waiter))
+          start_poll_worker(state, host_id, revision, backend, List.wrap(waiter))
         else
-          enqueue_pending(state, host_id, client_opts, backend, waiter)
+          enqueue_pending(state, host_id, revision, backend, waiter)
         end
     end
   end
 
-  defp enqueue_pending(state, host_id, client_opts, backend, waiter) do
-    # Avoid duplicate queued entries for the same host_id; attach waiter if already queued
+  defp enqueue_pending(state, host_id, revision, backend, waiter) do
     items = :queue.to_list(state.queue)
 
     case Enum.find_index(items, fn {hid, _, _, _} -> hid == host_id end) do
       nil ->
-        item = {host_id, client_opts, backend, List.wrap(waiter)}
+        item = {host_id, revision, backend, List.wrap(waiter)}
         %{state | queue: :queue.in(item, state.queue)}
 
       idx ->
         updated =
-          List.update_at(items, idx, fn {hid, copts, b, ws} ->
-            {hid, copts, b, if(waiter, do: [waiter | ws], else: ws)}
+          List.update_at(items, idx, fn {hid, _rev, _b, ws} ->
+            {hid, revision, backend, if(waiter, do: [waiter | ws], else: ws)}
           end)
 
         %{state | queue: :queue.from_list(updated)}
@@ -318,16 +353,16 @@ defmodule RexWeb.Activity.Service do
   defp drain_queue(state) do
     if map_size(state.in_flight) < state.max_concurrency do
       case :queue.out(state.queue) do
-        {{:value, {host_id, queued_opts, backend, waiters}}, rest} ->
+        {{:value, {host_id, queued_rev, backend, waiters}}, rest} ->
           state = %{state | queue: rest}
 
           state =
-            case HostRegistry.client_opts(host_id) do
-              {:ok, current_opts} ->
+            case HostRegistry.fetch_enabled(host_id) do
+              {:ok, %{revision: current_rev}} ->
                 state =
-                  if current_opts != queued_opts do
+                  if current_rev != queued_rev do
                     pruned = Reducer.remove_host(state.reducer, host_id)
-                    broadcast(pruned)
+                    maybe_broadcast(state.reducer, pruned)
 
                     %{
                       state
@@ -340,15 +375,15 @@ defmodule RexWeb.Activity.Service do
 
                 if Map.has_key?(state.in_flight, host_id) do
                   Enum.reduce(waiters, state, fn w, acc ->
-                    enqueue_or_attach_poll(acc, host_id, current_opts, backend, w)
+                    enqueue_or_attach_poll(acc, host_id, current_rev, backend, w)
                   end)
                 else
-                  start_poll_worker(state, host_id, current_opts, backend, waiters)
+                  start_poll_worker(state, host_id, current_rev, backend, waiters)
                 end
 
-              {:error, reason} when reason in [:unknown_host, :host_disabled] ->
+              {:error, reason} ->
                 pruned = Reducer.remove_host(state.reducer, host_id)
-                broadcast(pruned)
+                maybe_broadcast(state.reducer, pruned)
                 reply_waiters(waiters, {:error, reason})
 
                 %{
@@ -356,12 +391,6 @@ defmodule RexWeb.Activity.Service do
                   | reducer: pruned,
                     poll_cursors: Map.delete(state.poll_cursors, host_id)
                 }
-
-              {:error, reason} ->
-                marked = Reducer.mark_host_stale(state.reducer, host_id)
-                broadcast(marked)
-                reply_waiters(waiters, {:error, reason})
-                %{state | reducer: marked}
             end
 
           drain_queue(state)
@@ -374,17 +403,40 @@ defmodule RexWeb.Activity.Service do
     end
   end
 
-  defp start_poll_worker(state, host_id, client_opts, backend, waiters) do
+  defp start_poll_worker(state, host_id, revision, backend, waiters) do
     service_pid = self()
     timeout_ms = state.host_timeout_ms
     max_sessions = state.max_sessions_per_host
     max_blocks = state.max_blocks_per_session
+    max_total_blocks = state.max_blocks_per_poll
     cursor = Map.get(state.poll_cursors, host_id, %{session_offset: 0, block_offsets: %{}})
 
     pid =
       spawn_link(fn ->
         result =
-          poll_host(backend, client_opts, timeout_ms, max_sessions, max_blocks, cursor)
+          case HostRegistry.connection_opts(host_id) do
+            {:ok, client_opts, ^revision} ->
+              bounded_opts =
+                client_opts
+                |> Keyword.put_new(:timeout, min(timeout_ms, 2_000))
+                |> Keyword.put_new(:connect_timeout, min(timeout_ms, 2_000))
+
+              poll_host(
+                backend,
+                bounded_opts,
+                timeout_ms,
+                max_sessions,
+                max_blocks,
+                max_total_blocks,
+                cursor
+              )
+
+            {:ok, _opts, _other_rev} ->
+              {:error, :host_reconfigured}
+
+            {:error, reason} ->
+              {:error, reason}
+          end
 
         send(service_pid, {:poll_result, host_id, self(), result})
       end)
@@ -392,33 +444,34 @@ defmodule RexWeb.Activity.Service do
     mon = Process.monitor(pid)
     timer = Process.send_after(self(), {:poll_timeout, host_id, pid}, timeout_ms)
 
-    job = %{pid: pid, mon: mon, timer: timer, waiters: waiters, client_opts: client_opts}
+    job = %{pid: pid, mon: mon, timer: timer, waiters: waiters, revision: revision}
     %{state | in_flight: Map.put(state.in_flight, host_id, job)}
   end
 
-  defp apply_fenced_poll_result(state, host_id, job_client_opts, result) do
-    case HostRegistry.client_opts(host_id) do
-      {:ok, ^job_client_opts} ->
+  defp apply_fenced_poll_result(state, host_id, job_revision, result) do
+    case HostRegistry.fetch_enabled(host_id) do
+      {:ok, %{revision: ^job_revision}} ->
         case result do
           {:ok, records, complete?, next_cursor} ->
             {:ok, Reducer.reconcile_host_poll(state.reducer, host_id, records, complete?),
              Map.put(state.poll_cursors, host_id, next_cursor)}
+
+          {:error, :host_reconfigured} ->
+            {{:error, :host_reconfigured}, Reducer.remove_host(state.reducer, host_id),
+             Map.delete(state.poll_cursors, host_id)}
 
           {:error, reason} ->
             {{:error, reason}, Reducer.mark_host_stale(state.reducer, host_id),
              state.poll_cursors}
         end
 
-      {:ok, _reconfigured_opts} ->
+      {:ok, _reconfigured} ->
         {{:error, :host_reconfigured}, Reducer.remove_host(state.reducer, host_id),
          Map.delete(state.poll_cursors, host_id)}
 
-      {:error, reason} when reason in [:unknown_host, :host_disabled] ->
+      {:error, reason} ->
         {{:error, reason}, Reducer.remove_host(state.reducer, host_id),
          Map.delete(state.poll_cursors, host_id)}
-
-      {:error, reason} ->
-        {{:error, reason}, Reducer.mark_host_stale(state.reducer, host_id), state.poll_cursors}
     end
   end
 
@@ -428,7 +481,17 @@ defmodule RexWeb.Activity.Service do
 
   # --- Worker-Side Polling (Runs Outside GenServer) ---
 
-  defp poll_host(backend, client_opts, timeout_ms, max_sessions, max_blocks, cursor) do
+  defp poll_host(
+         backend,
+         client_opts,
+         timeout_ms,
+         max_sessions,
+         max_blocks,
+         max_total_blocks,
+         cursor
+       ) do
+    soft_deadline = System.monotonic_time(:millisecond) + max(div(timeout_ms * 4, 5), 1)
+
     case backend.start_client(client_opts) do
       {:ok, client} ->
         try do
@@ -449,13 +512,28 @@ defmodule RexWeb.Activity.Service do
             pruned_block_offsets =
               Map.filter(block_offsets, fn {sid, _} -> MapSet.member?(live_session_ids, sid) end)
 
-            {records, complete?, next_block_offsets} =
+            {records, complete?, next_block_offsets, _budget} =
               Enum.reduce(
                 sessions,
-                {[], not truncated_sessions?, pruned_block_offsets},
-                fn s, {rec_acc, comp_acc, b_offs} ->
-                  sid = Map.get(s, "session_id") || Map.get(s, :id)
-                  poll_session(backend, client, sid, max_blocks, rec_acc, comp_acc, b_offs)
+                {[], not truncated_sessions?, pruned_block_offsets, max_total_blocks},
+                fn s, {rec_acc, comp_acc, b_offs, budget} ->
+                  if budget <= 0 or System.monotonic_time(:millisecond) >= soft_deadline do
+                    {rec_acc, false, b_offs, 0}
+                  else
+                    sid = Map.get(s, "session_id") || Map.get(s, :id)
+
+                    poll_session(
+                      backend,
+                      client,
+                      sid,
+                      min(max_blocks, budget),
+                      soft_deadline,
+                      rec_acc,
+                      comp_acc,
+                      b_offs,
+                      budget
+                    )
+                  end
                 end
               )
 
@@ -475,7 +553,17 @@ defmodule RexWeb.Activity.Service do
     end
   end
 
-  defp poll_session(backend, client, sid, max_blocks, records, complete?, block_offsets)
+  defp poll_session(
+         backend,
+         client,
+         sid,
+         max_blocks,
+         soft_deadline,
+         records,
+         complete?,
+         block_offsets,
+         budget
+       )
        when is_binary(sid) do
     case backend.session_blocks(client, sid) do
       {:ok, blocks} when is_list(blocks) ->
@@ -489,23 +577,30 @@ defmodule RexWeb.Activity.Service do
             do: Map.put(block_offsets, sid, next_offset),
             else: Map.delete(block_offsets, sid)
 
-        {next_records, next_complete?} =
-          Enum.reduce(sliced_blocks, {records, complete? and not truncated_blocks?}, fn b,
-                                                                                        {rec_acc,
-                                                                                         comp_acc} ->
-            bid = Map.get(b, "block_id") || Map.get(b, :id)
-            poll_block(backend, client, sid, bid, rec_acc, comp_acc)
-          end)
+        {next_records, next_complete?, rem_budget} =
+          Enum.reduce(
+            sliced_blocks,
+            {records, complete? and not truncated_blocks?, budget},
+            fn b, {rec_acc, comp_acc, b_left} ->
+              if b_left <= 0 or System.monotonic_time(:millisecond) >= soft_deadline do
+                {rec_acc, false, 0}
+              else
+                bid = Map.get(b, "block_id") || Map.get(b, :id)
+                {r, c} = poll_block(backend, client, sid, bid, rec_acc, comp_acc)
+                {r, c, b_left - 1}
+              end
+            end
+          )
 
-        {next_records, next_complete?, next_block_offsets}
+        {next_records, next_complete?, next_block_offsets, rem_budget}
 
       _ ->
-        {records, false, block_offsets}
+        {records, false, block_offsets, budget}
     end
   end
 
-  defp poll_session(_, _, _, _, records, complete?, block_offsets),
-    do: {records, complete?, block_offsets}
+  defp poll_session(_, _, _, _, _, records, complete?, block_offsets, budget),
+    do: {records, complete?, block_offsets, budget}
 
   defp take_fair_slice(list, offset, limit)
        when is_list(list) and is_integer(limit) and limit > 0 do
@@ -548,6 +643,9 @@ defmodule RexWeb.Activity.Service do
   end
 
   defp schedule_next_poll(state), do: state
+
+  defp maybe_broadcast(prev, prev), do: :ok
+  defp maybe_broadcast(_prev, next), do: broadcast(next)
 
   defp broadcast(reducer) do
     Phoenix.PubSub.broadcast(RexWeb.PubSub, @topic, {:global_activity_update, reducer})

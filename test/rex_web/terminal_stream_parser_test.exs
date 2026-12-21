@@ -131,4 +131,14 @@ defmodule RexWeb.TerminalStreamParserTest do
     assert {:error, :invalid_rex_apc} =
              TerminalStreamParser.feed(parser, prefix <> "{" <> "\e[1m")
   end
+
+  test "flushes unterminated non-authentic ESC _ rex1; text without stalling live output" do
+    parser = TerminalStreamParser.new(@nonce, starts_at: :live)
+    sample = "\e_rex1;not-a-nonce\r\nprompt$ "
+
+    {:ok, events, next_parser} = TerminalStreamParser.feed(parser, sample)
+    out = for {:output, b} <- events, into: <<>>, do: b
+    assert out == sample
+    assert next_parser.buffer == <<>>
+  end
 end

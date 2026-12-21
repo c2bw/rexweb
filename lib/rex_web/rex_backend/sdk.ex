@@ -64,7 +64,9 @@ defmodule RexWeb.RexBackend.SDK do
   def list_sessions(client) do
     case RexEx.Sessions.list(client) do
       {:ok, %{"sessions" => sessions}} when is_list(sessions) -> {:ok, sessions}
+      {:ok, %{"sessions" => nil}} -> {:ok, []}
       {:ok, sessions} when is_list(sessions) -> {:ok, sessions}
+      {:ok, _} -> {:ok, []}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -116,7 +118,9 @@ defmodule RexWeb.RexBackend.SDK do
   def session_blocks(client, session_id) do
     case RexEx.Sessions.blocks(client, session_id) do
       {:ok, %{"blocks" => blocks}} when is_list(blocks) -> {:ok, blocks}
+      {:ok, %{"blocks" => nil}} -> {:ok, []}
       {:ok, blocks} when is_list(blocks) -> {:ok, blocks}
+      {:ok, _} -> {:ok, []}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -145,31 +149,26 @@ defmodule RexWeb.RexBackend.SDK do
     win_opts =
       opts
       |> Keyword.take([:focus, :idempotency_key, :window_label])
+      |> maybe_put_window_label(Keyword.get(opts, :label))
 
-    case RexEx.Windows.create(client, session_id, terminal_layout(opts), win_opts) do
-      {:ok, win} ->
-        label = Keyword.get(opts, :label)
-        win_id = Map.get(win, :id) || Map.get(win, "window_id")
-
-        if is_binary(label) and label != "" and is_binary(win_id) do
-          _ = RexEx.Windows.set_label(client, session_id, win_id, label)
-        end
-
-        {:ok, win}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
+    RexEx.Windows.create(client, session_id, terminal_layout(opts), win_opts)
   end
 
+  defp maybe_put_window_label(opts, label) when is_binary(label) and byte_size(label) > 0 do
+    Keyword.put_new(opts, :window_label, label)
+  end
+
+  defp maybe_put_window_label(opts, _), do: opts
+
   defp terminal_layout(opts) do
+    cwd_opts = maybe_put_cwd([], Keyword.get(opts, :cwd))
+
     case Keyword.get(opts, :command) do
       nil ->
-        RexEx.Layout.terminal()
+        RexEx.Layout.terminal(cwd_opts)
 
       command ->
-        [shell: "none", command: command, exit_on_completion: false]
-        |> maybe_put_cwd(Keyword.get(opts, :cwd))
+        ([shell: "none", command: command, exit_on_completion: false] ++ cwd_opts)
         |> RexEx.Layout.terminal()
     end
   end
@@ -405,7 +404,13 @@ defmodule RexWeb.RexBackend.SDK do
       String.starts_with?(trimmed, "file://") ->
         case URI.parse(trimmed) do
           %URI{path: path} when is_binary(path) and byte_size(path) > 0 ->
-            decoded = URI.decode(path)
+            decoded =
+              try do
+                URI.decode(path)
+              rescue
+                ArgumentError -> path
+              end
+
             if byte_size(decoded) > 0, do: decoded, else: nil
 
           _ ->

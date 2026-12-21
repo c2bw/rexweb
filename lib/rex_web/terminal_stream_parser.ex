@@ -31,6 +31,7 @@ defmodule RexWeb.TerminalStreamParser do
   @rex_apc_prefix <<0x1B, ?_, "rex1;">>
   @st <<0x1B, ?\\>>
   @max_apc_bytes 64 * 1024
+  @max_spoofed_apc_bytes 4 * 1024
   @max_nonce 18_446_744_073_709_551_615
 
   defstruct [
@@ -284,11 +285,22 @@ defmodule RexWeb.TerminalStreamParser do
     auth_prefix = state.channel_nonce_str <> ";"
     authentic? = String.starts_with?(after_prefix, auth_prefix)
 
+    possible_authentic? =
+      authentic? or
+        (byte_size(after_prefix) < byte_size(auth_prefix) and
+           String.starts_with?(auth_prefix, after_prefix))
+
     case :binary.match(after_prefix, [@st, <<0x1B>>]) do
       {body_len, 2} when prefix_len + body_len + 2 <= @max_apc_bytes ->
         <<body::binary-size(^body_len), _st::binary-size(2), rest::binary>> = after_prefix
-        events = maybe_emit_metadata(state.channel_nonce_str, body, events)
-        parse_loop(state, rest, events)
+
+        if authentic? or looks_like_spoofed_apc?(body) do
+          events = maybe_emit_metadata(state.channel_nonce_str, body, events)
+          parse_loop(state, rest, events)
+        else
+          <<esc::binary-size(1), rest_from_esc::binary>> = data
+          parse_loop(state, rest_from_esc, [{:output, esc} | events])
+        end
 
       {pos, 1} when pos + 1 < byte_size(after_prefix) ->
         if authentic? do
@@ -315,9 +327,48 @@ defmodule RexWeb.TerminalStreamParser do
         end
 
       _ ->
-        {:ok, Enum.reverse(events), %{state | buffer: data}}
+        cond do
+          possible_authentic? ->
+            {:ok, Enum.reverse(events), %{state | buffer: data}}
+
+          byte_size(data) <= @max_spoofed_apc_bytes and possible_spoofed_apc_prefix?(after_prefix) ->
+            {:ok, Enum.reverse(events), %{state | buffer: data}}
+
+          true ->
+            <<esc::binary-size(1), rest::binary>> = data
+            parse_loop(state, rest, [{:output, esc} | events])
+        end
     end
   end
+
+  defp looks_like_spoofed_apc?(body) do
+    case String.split(body, ";", parts: 2) do
+      [nonce, payload] when byte_size(nonce) in 1..20 ->
+        all_ascii_digits?(nonce) and not contains_line_control?(payload)
+
+      _ ->
+        false
+    end
+  end
+
+  defp possible_spoofed_apc_prefix?(after_prefix) do
+    case String.split(after_prefix, ";", parts: 2) do
+      [digits] when byte_size(digits) <= 20 ->
+        all_ascii_digits?(digits)
+
+      [digits, payload] when byte_size(digits) in 1..20 ->
+        all_ascii_digits?(digits) and not contains_line_control?(payload)
+
+      _ ->
+        false
+    end
+  end
+
+  defp all_ascii_digits?(<<>>), do: true
+  defp all_ascii_digits?(<<c, rest::binary>>) when c in ?0..?9, do: all_ascii_digits?(rest)
+  defp all_ascii_digits?(_), do: false
+
+  defp contains_line_control?(bin), do: :binary.match(bin, ["\r", "\n", <<0>>]) != :nomatch
 
   defp maybe_emit_metadata(expected_nonce_str, body, events) do
     case String.split(body, ";", parts: 2) do

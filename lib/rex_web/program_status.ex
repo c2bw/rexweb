@@ -30,8 +30,9 @@ defmodule RexWeb.ProgramStatus do
 
   def from_string(state), do: Enum.find(@priority, &(Atom.to_string(&1) == state))
 
-  def older?(%RexEx.ProgramStatus{updated_at: new}, %RexEx.ProgramStatus{updated_at: previous}),
-    do: timestamp(new) < timestamp(previous)
+  def older?(%{updated_at: new}, %{updated_at: previous})
+      when is_binary(new) and is_binary(previous),
+      do: timestamp(new) < timestamp(previous)
 
   def older?(_, _), do: false
 

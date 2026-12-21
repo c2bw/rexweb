@@ -19,6 +19,7 @@ defmodule RexWeb.TerminalBridge do
   alias RexWeb.{Config, HostRegistry, TerminalStreamParser}
 
   @snapshot_chunk_size 64 * 1024
+  @rpc_timeout_ms 5_000
 
   defstruct [
     :backend,
@@ -37,8 +38,11 @@ defmodule RexWeb.TerminalBridge do
     :sub_ref,
     :parser,
     :ack_timer_ref,
+    :ack_timer_deadline,
     :snapshot_seq,
     :snapshot_timer,
+    :rpc_worker,
+    rpc_queue: :queue.new(),
     stream_closed?: false,
     next_seq: 1,
     acked_seq: 0,
@@ -56,15 +60,27 @@ defmodule RexWeb.TerminalBridge do
   end
 
   def send_input(bridge, data) when is_binary(data) do
-    GenServer.call(bridge, {:send_input, data}, 5_000)
+    GenServer.call(bridge, {:send_input, data}, @rpc_timeout_ms + 1_000)
   end
 
   def send_paste(bridge, text) when is_binary(text) do
-    GenServer.call(bridge, {:send_paste, text}, 5_000)
+    GenServer.call(bridge, {:send_paste, text}, @rpc_timeout_ms + 1_000)
   end
 
   def request_resize(bridge, cols, rows, opts \\ []) do
-    GenServer.call(bridge, {:request_resize, cols, rows, opts}, 5_000)
+    GenServer.call(bridge, {:request_resize, cols, rows, opts}, @rpc_timeout_ms + 1_000)
+  end
+
+  def dispatch_input(bridge, data) when is_binary(data) do
+    GenServer.cast(bridge, {:dispatch_input, data})
+  end
+
+  def dispatch_paste(bridge, text) when is_binary(text) do
+    GenServer.cast(bridge, {:dispatch_paste, text})
+  end
+
+  def dispatch_resize(bridge, cols, rows, opts \\ []) do
+    GenServer.cast(bridge, {:dispatch_resize, cols, rows, opts})
   end
 
   def set_writable(bridge, writable) when is_boolean(writable) do
@@ -160,86 +176,82 @@ defmodule RexWeb.TerminalBridge do
   end
 
   @impl true
-  def handle_call({:send_input, _data}, _from, %{writable: false} = state) do
-    {:reply, {:error, :read_only}, state}
+  def handle_call({:send_input, data}, from, state) do
+    case validate_input(state, data) do
+      :ok ->
+        op = fn backend, client, target -> backend.write(client, target, data) end
+        {:noreply, enqueue_rpc(state, {:call, from}, op)}
+
+      {:error, _} = error ->
+        {:reply, error, state}
+    end
   end
 
-  def handle_call({:send_input, data}, _from, state) do
-    max_input = Config.limit(:max_input_bytes)
+  def handle_call({:send_paste, text}, from, state) do
+    case validate_paste(state, text) do
+      :ok ->
+        op = fn backend, client, target -> backend.paste(client, target, text) end
+        {:noreply, enqueue_rpc(state, {:call, from}, op)}
 
-    cond do
-      byte_size(data) > max_input ->
-        {:reply, {:error, :input_too_large}, state}
+      {:error, _} = error ->
+        {:reply, error, state}
+    end
+  end
 
-      not String.valid?(data) ->
-        {:reply, {:error, :invalid_utf8}, state}
+  def handle_call({:request_resize, cols, rows, opts}, from, state) do
+    case validate_resize(state, cols, rows, opts) do
+      {:ok, px_opts} ->
+        op = fn backend, client, target ->
+          backend.request_size(client, target, cols, rows, px_opts)
+        end
 
-      is_nil(state.snapshot_seq) or state.acked_seq < state.snapshot_seq ->
-        {:reply, {:error, :not_hydrated}, state}
+        {:noreply, enqueue_rpc(state, {:call, from}, op)}
 
-      true ->
-        reply = state.backend.write(state.client, state.target, data)
-        {:reply, reply, state}
+      {:error, _} = error ->
+        {:reply, error, state}
     end
   end
 
   @impl true
-  def handle_call({:send_paste, _text}, _from, %{writable: false} = state) do
-    {:reply, {:error, :read_only}, state}
-  end
+  def handle_cast({:dispatch_input, data}, state) do
+    case validate_input(state, data) do
+      :ok ->
+        op = fn backend, client, target -> backend.write(client, target, data) end
+        {:noreply, enqueue_rpc(state, {:input_result, byte_size(data)}, op)}
 
-  def handle_call({:send_paste, text}, _from, state) do
-    max_paste = Config.limit(:max_paste_bytes)
-
-    cond do
-      byte_size(text) > max_paste ->
-        {:reply, {:error, :paste_too_large}, state}
-
-      not String.valid?(text) ->
-        {:reply, {:error, :invalid_utf8}, state}
-
-      is_nil(state.snapshot_seq) or state.acked_seq < state.snapshot_seq ->
-        {:reply, {:error, :not_hydrated}, state}
-
-      true ->
-        reply = state.backend.paste(state.client, state.target, text)
-        {:reply, reply, state}
+      {:error, reason} ->
+        send_input_result(state.socket_pid, byte_size(data), {:error, reason})
+        {:noreply, state}
     end
   end
 
-  @impl true
-  def handle_call({:request_resize, _cols, _rows, _opts}, _from, %{writable: false} = state) do
-    {:reply, {:error, :read_only}, state}
-  end
+  def handle_cast({:dispatch_paste, text}, state) do
+    case validate_paste(state, text) do
+      :ok ->
+        op = fn backend, client, target -> backend.paste(client, target, text) end
+        {:noreply, enqueue_rpc(state, {:input_result, nil}, op)}
 
-  def handle_call({:request_resize, cols, rows, opts}, _from, state) do
-    min_c = Config.limit(:min_cols)
-    max_c = Config.limit(:max_cols)
-    min_r = Config.limit(:min_rows)
-    max_r = Config.limit(:max_rows)
-
-    cond do
-      not is_integer(cols) or not is_integer(rows) ->
-        {:reply, {:error, :invalid_dimensions}, state}
-
-      cols < min_c or cols > max_c or rows < min_r or rows > max_r ->
-        {:reply, {:error, :dimensions_out_of_range}, state}
-
-      is_nil(state.snapshot_seq) or state.acked_seq < state.snapshot_seq ->
-        {:reply, {:error, :not_hydrated}, state}
-
-      true ->
-        px_opts =
-          []
-          |> maybe_put_px(:cell_width_px, Keyword.get(opts, :cell_width_px))
-          |> maybe_put_px(:cell_height_px, Keyword.get(opts, :cell_height_px))
-
-        reply = state.backend.request_size(state.client, state.target, cols, rows, px_opts)
-        {:reply, reply, state}
+      {:error, reason} ->
+        send_input_result(state.socket_pid, nil, {:error, reason})
+        {:noreply, state}
     end
   end
 
-  @impl true
+  def handle_cast({:dispatch_resize, cols, rows, opts}, state) do
+    case validate_resize(state, cols, rows, opts) do
+      {:ok, px_opts} ->
+        op = fn backend, client, target ->
+          backend.request_size(client, target, cols, rows, px_opts)
+        end
+
+        {:noreply, enqueue_rpc(state, :resize_result, op)}
+
+      {:error, reason} ->
+        send_resize_result(state.socket_pid, {:error, reason})
+        {:noreply, state}
+    end
+  end
+
   def handle_cast({:set_writable, writable}, state) do
     send(state.socket_pid, {:bridge_control, %{type: "permission", writable: writable}})
     {:noreply, %{state | writable: writable}}
@@ -361,6 +373,29 @@ defmodule RexWeb.TerminalBridge do
     {:stop, :normal, state}
   end
 
+  def handle_info({:rpc_done, pid, reply}, %{rpc_worker: %{pid: pid} = worker} = state) do
+    Process.cancel_timer(worker.timer)
+    Process.demonitor(worker.mon, [:flush])
+    deliver_rpc_reply(state.socket_pid, worker.reply_to, reply)
+    {:noreply, start_next_rpc(%{state | rpc_worker: nil})}
+  end
+
+  def handle_info({:timeout, timer, :rpc}, %{rpc_worker: %{timer: timer} = worker} = state) do
+    Process.demonitor(worker.mon, [:flush])
+    if Process.alive?(worker.pid), do: Process.exit(worker.pid, :kill)
+    deliver_rpc_reply(state.socket_pid, worker.reply_to, {:error, :outcome_unknown})
+    {:noreply, start_next_rpc(%{state | rpc_worker: nil})}
+  end
+
+  def handle_info(
+        {:DOWN, mon, :process, pid, _reason},
+        %{rpc_worker: %{mon: mon, pid: pid} = worker} = state
+      ) do
+    Process.cancel_timer(worker.timer)
+    deliver_rpc_reply(state.socket_pid, worker.reply_to, {:error, :outcome_unknown})
+    {:noreply, start_next_rpc(%{state | rpc_worker: nil})}
+  end
+
   def handle_info({:DOWN, mon, :process, _pid, _reason}, %{client_mon: mon} = state) do
     send(state.socket_pid, {:bridge_control, %{type: "gap", reason: "rex_client_stopped"}})
     {:stop, :normal, state}
@@ -388,6 +423,7 @@ defmodule RexWeb.TerminalBridge do
   def terminate(_reason, state) do
     if state.ack_timer_ref, do: Process.cancel_timer(state.ack_timer_ref)
     if state.snapshot_timer, do: Process.cancel_timer(state.snapshot_timer)
+    cancel_active_rpc(state)
 
     if state.subscription do
       try do
@@ -541,17 +577,183 @@ defmodule RexWeb.TerminalBridge do
   end
 
   defp update_ack_timer(state) do
-    if state.ack_timer_ref, do: Process.cancel_timer(state.ack_timer_ref)
-
     case :queue.peek(state.inflight) do
       :empty ->
-        %{state | ack_timer_ref: nil}
+        if state.ack_timer_ref, do: Process.cancel_timer(state.ack_timer_ref)
+        %{state | ack_timer_ref: nil, ack_timer_deadline: nil}
 
       {:value, {_seq, _bytes, deadline}} ->
-        ref = :erlang.start_timer(deadline, self(), :ack, [{:abs, true}])
-        %{state | ack_timer_ref: ref}
+        if state.ack_timer_ref != nil and state.ack_timer_deadline == deadline do
+          state
+        else
+          if state.ack_timer_ref, do: Process.cancel_timer(state.ack_timer_ref)
+          ref = :erlang.start_timer(deadline, self(), :ack, [{:abs, true}])
+          %{state | ack_timer_ref: ref, ack_timer_deadline: deadline}
+        end
     end
   end
+
+  defp validate_input(%{writable: false}, _data), do: {:error, :read_only}
+
+  defp validate_input(state, data) do
+    max_input = Config.limit(:max_input_bytes)
+
+    cond do
+      byte_size(data) > max_input ->
+        {:error, :input_too_large}
+
+      not String.valid?(data) ->
+        {:error, :invalid_utf8}
+
+      is_nil(state.snapshot_seq) or state.acked_seq < state.snapshot_seq ->
+        {:error, :not_hydrated}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_paste(%{writable: false}, _text), do: {:error, :read_only}
+
+  defp validate_paste(state, text) do
+    max_paste = Config.limit(:max_paste_bytes)
+
+    cond do
+      byte_size(text) > max_paste ->
+        {:error, :paste_too_large}
+
+      not String.valid?(text) ->
+        {:error, :invalid_utf8}
+
+      is_nil(state.snapshot_seq) or state.acked_seq < state.snapshot_seq ->
+        {:error, :not_hydrated}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_resize(%{writable: false}, _cols, _rows, _opts), do: {:error, :read_only}
+
+  defp validate_resize(state, cols, rows, opts) do
+    min_c = Config.limit(:min_cols)
+    max_c = Config.limit(:max_cols)
+    min_r = Config.limit(:min_rows)
+    max_r = Config.limit(:max_rows)
+
+    cond do
+      not is_integer(cols) or not is_integer(rows) ->
+        {:error, :invalid_dimensions}
+
+      cols < min_c or cols > max_c or rows < min_r or rows > max_r ->
+        {:error, :dimensions_out_of_range}
+
+      is_nil(state.snapshot_seq) or state.acked_seq < state.snapshot_seq ->
+        {:error, :not_hydrated}
+
+      true ->
+        px_opts =
+          []
+          |> maybe_put_px(:cell_width_px, Keyword.get(opts, :cell_width_px))
+          |> maybe_put_px(:cell_height_px, Keyword.get(opts, :cell_height_px))
+
+        {:ok, px_opts}
+    end
+  end
+
+  defp enqueue_rpc(state, reply_to, op) do
+    state = %{state | rpc_queue: :queue.in({reply_to, op}, state.rpc_queue)}
+    if is_nil(state.rpc_worker), do: start_next_rpc(state), else: state
+  end
+
+  defp start_next_rpc(%{rpc_worker: nil} = state) do
+    case :queue.out(state.rpc_queue) do
+      {{:value, {reply_to, op}}, rest} ->
+        bridge = self()
+        backend = state.backend
+        client = state.client
+        target = state.target
+
+        {pid, mon} =
+          spawn_monitor(fn ->
+            reply =
+              try do
+                op.(backend, client, target)
+              catch
+                :exit, _ -> {:error, :outcome_unknown}
+              end
+
+            send(bridge, {:rpc_done, self(), reply})
+          end)
+
+        timer = :erlang.start_timer(@rpc_timeout_ms, self(), :rpc)
+
+        %{
+          state
+          | rpc_queue: rest,
+            rpc_worker: %{pid: pid, mon: mon, timer: timer, reply_to: reply_to}
+        }
+
+      {:empty, _} ->
+        state
+    end
+  end
+
+  defp cancel_active_rpc(state) do
+    if worker = state.rpc_worker do
+      Process.cancel_timer(worker.timer)
+      if Process.alive?(worker.pid), do: Process.exit(worker.pid, :kill)
+      deliver_rpc_reply(state.socket_pid, worker.reply_to, {:error, :outcome_unknown})
+    end
+
+    Enum.each(:queue.to_list(state.rpc_queue), fn {reply_to, _op} ->
+      deliver_rpc_reply(state.socket_pid, reply_to, {:error, :outcome_unknown})
+    end)
+  end
+
+  defp deliver_rpc_reply(_socket_pid, {:call, from}, reply) do
+    GenServer.reply(from, reply)
+  end
+
+  defp deliver_rpc_reply(socket_pid, {:input_result, expected_bytes}, reply) do
+    send_input_result(socket_pid, expected_bytes, reply)
+  end
+
+  defp deliver_rpc_reply(socket_pid, :resize_result, reply) do
+    send_resize_result(socket_pid, reply)
+  end
+
+  defp send_input_result(socket_pid, expected_bytes, reply) do
+    result =
+      case reply do
+        :ok ->
+          %{type: "input_result", ok: true}
+
+        {:ok, accepted} when is_integer(expected_bytes) and accepted != expected_bytes ->
+          %{type: "input_result", ok: false, error: "partial_write"}
+
+        {:ok, _} ->
+          %{type: "input_result", ok: true}
+
+        {:error, reason} ->
+          %{type: "input_result", ok: false, error: format_rpc_error(reason)}
+      end
+
+    send(socket_pid, {:bridge_control, result})
+  end
+
+  defp send_resize_result(_socket_pid, :ok), do: :ok
+  defp send_resize_result(_socket_pid, {:ok, _}), do: :ok
+
+  defp send_resize_result(socket_pid, {:error, reason}) do
+    send(socket_pid, {:bridge_error, "resize_failed", format_rpc_error(reason)})
+  end
+
+  defp format_rpc_error(%{outcome: :outcome_unknown}), do: "outcome_unknown"
+  defp format_rpc_error(%{kind: kind}), do: to_string(kind)
+  defp format_rpc_error(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp format_rpc_error(reason) when is_binary(reason), do: reason
+  defp format_rpc_error(reason), do: inspect(reason)
 
   defp finish_stream(state) do
     send(state.socket_pid, {:bridge_control, %{type: "closed", reason: "upstream_closed"}})

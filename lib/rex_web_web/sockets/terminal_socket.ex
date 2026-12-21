@@ -23,6 +23,7 @@ defmodule RexWebWeb.Sockets.TerminalSocket do
   defstruct [
     :session_token,
     :pre_auth_timer,
+    :ws_ping_timer,
     :bridge,
     :bridge_mon,
     :generation,
@@ -30,6 +31,7 @@ defmodule RexWebWeb.Sockets.TerminalSocket do
   ]
 
   @max_json_bytes 6 * 256 * 1024 + 128
+  @ws_ping_interval_ms 25_000
 
   def max_json_bytes, do: @max_json_bytes
 
@@ -66,12 +68,14 @@ defmodule RexWebWeb.Sockets.TerminalSocket do
                  ) do
               {:ok, bridge} ->
                 mon = Process.monitor(bridge)
+                ping_timer = Process.send_after(self(), :ws_ping, @ws_ping_interval_ms)
 
                 {:ok,
                  %{
                    state
                    | phase: :attached,
                      pre_auth_timer: nil,
+                     ws_ping_timer: ping_timer,
                      bridge: bridge,
                      bridge_mon: mon,
                      generation: grant.generation
@@ -112,12 +116,18 @@ defmodule RexWebWeb.Sockets.TerminalSocket do
         end
 
       {:ok, %{"type" => "input", "data" => data}} when is_binary(data) ->
-        input_result(state, byte_size(data), fn ->
-          TerminalBridge.send_input(state.bridge, data)
-        end)
+        dispatch_writer(
+          state,
+          fn -> TerminalBridge.dispatch_input(state.bridge, data) end,
+          :input
+        )
 
       {:ok, %{"type" => "paste", "text" => paste_text}} when is_binary(paste_text) ->
-        input_result(state, nil, fn -> TerminalBridge.send_paste(state.bridge, paste_text) end)
+        dispatch_writer(
+          state,
+          fn -> TerminalBridge.dispatch_paste(state.bridge, paste_text) end,
+          :input
+        )
 
       {:ok, %{"type" => "resize", "cols" => cols, "rows" => rows} = msg}
       when is_integer(cols) and is_integer(rows) ->
@@ -126,20 +136,11 @@ defmodule RexWebWeb.Sockets.TerminalSocket do
           cell_height_px: Map.get(msg, "cell_height_px")
         ]
 
-        case with_writer(state, fn ->
-               TerminalBridge.request_resize(state.bridge, cols, rows, opts)
-             end) do
-          :ok ->
-            {:ok, state}
-
-          {:ok, _} ->
-            {:ok, state}
-
-          {:error, reason} ->
-            {:push,
-             json_frame(%{type: "error", code: "resize_failed", message: format_error(reason)}),
-             state}
-        end
+        dispatch_writer(
+          state,
+          fn -> TerminalBridge.dispatch_resize(state.bridge, cols, rows, opts) end,
+          :resize
+        )
 
       {:ok, %{"type" => "ping"}} ->
         {:push, json_frame(%{type: "pong"}), state}
@@ -169,6 +170,13 @@ defmodule RexWebWeb.Sockets.TerminalSocket do
   end
 
   def handle_info(:pre_auth_timeout, state), do: {:ok, state}
+
+  def handle_info(:ws_ping, %{phase: :attached} = state) do
+    ping_timer = Process.send_after(self(), :ws_ping, @ws_ping_interval_ms)
+    {:push, {:ping, <<>>}, %{state | ws_ping_timer: ping_timer}}
+  end
+
+  def handle_info(:ws_ping, state), do: {:ok, state}
 
   def handle_info(:session_revoked, state) do
     {:stop, :normal, {4004, "session_revoked"}, state}
@@ -204,6 +212,7 @@ defmodule RexWebWeb.Sockets.TerminalSocket do
   @impl true
   def terminate(_reason, state) do
     if state.pre_auth_timer, do: Process.cancel_timer(state.pre_auth_timer)
+    if state.ws_ping_timer, do: Process.cancel_timer(state.ws_ping_timer)
     :ok
   end
 
@@ -225,36 +234,29 @@ defmodule RexWebWeb.Sockets.TerminalSocket do
 
   defp parse_seq(_), do: :error
 
-  defp input_result(state, expected_bytes, operation) do
-    result =
-      case with_writer(state, operation) do
-        :ok ->
-          %{type: "input_result", ok: true}
+  defp dispatch_writer(state, operation, kind) do
+    if Auth.writable_socket?(state.session_token, self()) do
+      operation.()
+      {:ok, state}
+    else
+      case kind do
+        :input ->
+          {:push, json_frame(%{type: "input_result", ok: false, error: "read_only"}), state}
 
-        {:ok, accepted} when is_integer(expected_bytes) and accepted != expected_bytes ->
-          %{type: "input_result", ok: false, error: "partial_write"}
-
-        {:ok, _} ->
-          %{type: "input_result", ok: true}
-
-        {:error, reason} ->
-          %{type: "input_result", ok: false, error: format_error(reason)}
+        :resize ->
+          {:push, json_frame(%{type: "error", code: "resize_failed", message: "read_only"}),
+           state}
       end
-
-    {:push, json_frame(result), state}
-  end
-
-  defp with_writer(state, operation) do
-    if Auth.writable_socket?(state.session_token, self()),
-      do: operation.(),
-      else: {:error, :read_only}
+    end
   catch
-    :exit, _ -> {:error, :outcome_unknown}
-  end
+    :exit, _ ->
+      case kind do
+        :input ->
+          {:push, json_frame(%{type: "input_result", ok: false, error: "outcome_unknown"}), state}
 
-  defp format_error(%{outcome: :outcome_unknown}), do: "outcome_unknown"
-  defp format_error(%{kind: kind}), do: to_string(kind)
-  defp format_error(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp format_error(reason) when is_binary(reason), do: reason
-  defp format_error(reason), do: inspect(reason)
+        :resize ->
+          {:push, json_frame(%{type: "error", code: "resize_failed", message: "outcome_unknown"}),
+           state}
+      end
+  end
 end

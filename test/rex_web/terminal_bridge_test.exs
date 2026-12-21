@@ -135,6 +135,62 @@ defmodule RexWeb.TerminalBridgeTest do
     assert_receive {:DOWN, ^mon, :process, ^bridge, :normal}
   end
 
+  defmodule SlowWriteBackend do
+    def start_client(_opts), do: RexWeb.RexBackend.Fake.start_client([])
+    def stop_client(c), do: RexWeb.RexBackend.Fake.stop_client(c)
+    def await_ready(c, o), do: RexWeb.RexBackend.Fake.await_ready(c, o)
+    def bind_target(c, s, b), do: RexWeb.RexBackend.Fake.bind_target(c, s, b)
+    def terminal_size(c, t), do: RexWeb.RexBackend.Fake.terminal_size(c, t)
+    def subscribe_stream(c, t, o), do: RexWeb.RexBackend.Fake.subscribe_stream(c, t, o)
+    def ack_stream(s, n), do: RexWeb.RexBackend.Fake.ack_stream(s, n)
+    def unsubscribe_stream(s), do: RexWeb.RexBackend.Fake.unsubscribe_stream(s)
+
+    def write(_client, _target, data) do
+      pid = :persistent_term.get({__MODULE__, :gate_pid})
+      send(pid, {:write_started, self()})
+
+      receive do
+        :finish_write -> {:ok, byte_size(data)}
+      after
+        2_000 -> {:error, :timeout}
+      end
+    end
+  end
+
+  test "TerminalBridge processes browser ACKs while a write RPC is in flight" do
+    :persistent_term.put({SlowWriteBackend, :gate_pid}, self())
+    on_exit(fn -> :persistent_term.erase({SlowWriteBackend, :gate_pid}) end)
+
+    {:ok, bridge} =
+      TerminalBridge.start_link(
+        backend: SlowWriteBackend,
+        socket_pid: self(),
+        rex_session_id: "session:fake-1",
+        block_id: "block:fake-term-1",
+        generation: 1
+      )
+
+    assert_receive {:fake_subscribed, ^bridge, ref, _target}
+    send(bridge, {:rex_ex, ref, {:ready, %{channel_nonce: 42, starts_at: :beginning}}})
+    send(bridge, {:rex_ex, ref, {:data, minimal_snapshot()}})
+    assert_receive {:bridge_binary, <<1, 1::big-64, _::binary>>}
+    TerminalBridge.browser_ack(bridge, 1)
+    assert_receive {:fake_ack_stream, ^ref, 1}
+
+    # Dispatch a slow write; while it is blocked, live output and browser_ack must proceed
+    TerminalBridge.dispatch_input(bridge, "slow")
+    assert_receive {:write_started, writer_pid}, 1_000
+
+    send(bridge, {:rex_ex, ref, {:data, "while-writing"}})
+    assert_receive {:bridge_binary, <<2, 2::big-64, "while-writing">>}, 1_000
+    TerminalBridge.browser_ack(bridge, 2)
+    assert_receive {:fake_ack_stream, ^ref, 1}, 1_000
+
+    send(writer_pid, :finish_write)
+    assert_receive {:bridge_control, %{type: "input_result", ok: true}}, 1_000
+    GenServer.stop(bridge)
+  end
+
   defp start_fixture do
     {:ok, bridge} =
       TerminalBridge.start_link(

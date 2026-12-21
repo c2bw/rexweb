@@ -53,7 +53,7 @@ Custom script launches are workspace control operations. RexWeb joins the saved 
 
 ### Pre-Auth Phase (5s timeout)
 - Browser MUST send JSON text frame: `{"type":"auth","grant":"<single-use-grant>"}`.
-- Server atomically redeems the grant scoped to `{session_token, rex_session_id, block_id, writable, generation}`. No terminal bytes are streamed before acceptance.
+- Server atomically redeems the grant scoped to `{session_token, host_id, host_revision, rex_session_id, block_id, writable, takeover, generation}`. No terminal bytes are streamed before acceptance.
 
 ### Server -> Browser Frames
 - **Binary frames** (`9-byte header + payload`):
@@ -74,15 +74,15 @@ Custom script launches are workspace control operations. RexWeb joins the saved 
 - `ack`: `{"type":"ack","seq":"<decimal>"}` — sent **only** after `ghostty-web`'s `term.write(bytes)` ingests the bytes into WASM and the frame-paced completion callback runs (via `requestAnimationFrame` when visible, with a timer fallback when hidden or occluded so background tabs do not stall ACKs).
 - `input`: `{"type":"input","data":"<valid UTF-8>"}` -> `RexEx.Terminals.write/3`
 - `paste`: `{"type":"paste","text":"<valid UTF-8>"}` -> `RexEx.Terminals.paste/3`
-- `resize`: `{"type":"resize","cols":N,"rows":M}` (validated 20..300 x 5..120, 150ms debounced) -> `RexEx.Terminals.request_size/5`
-- `ping`: `{"type":"ping"}` -> `{"type":"pong"}`
+- `resize`: `{"type":"resize","cols":N,"rows":M,"cell_width_px":W?,"cell_height_px":H?}` (validated 20..300 x 5..120, optional pixel metrics 1..256, 150ms debounced) -> `RexEx.Terminals.request_size/5`
+- `ping`: `{"type":"ping"}` -> `{"type":"pong"}` (additionally, the server sends RFC 6455 WebSocket `Ping` control frames every 25 s so hidden/throttled browser tabs stay alive past the 60 s idle timeout)
 
 ## 3. Initial Hydration & End-to-End Backpressure
 
 1. `TerminalBridge` stages and verifies the `GHOSTSNP` boundary, sends `0x01` binary chunks + `snapshot_end`.
 2. Browser concatenates the staged snapshot (capped at `8 MiB`), decodes it in `ghostty-vt-small.wasm` via `ghostty_snapshot_decoder_new_buf` + `ghostty_snapshot_decoder_decode`, and formats it via `ghostty_formatter_terminal_new` (`GHOSTTY_FORMATTER_FORMAT_VT`, `TRIM=false`, `EXTRAS=GHOSTTY_FORMATTER_EXTRAS_ALL`).
 3. The formatter queries its output size before allocating, caps VT hydration at 32 MiB, and formats the active screen. This emits the 256-color palette (`OSC 4`), active modes (including `?1049h` alternate screen, `?25l` cursor visibility, `?1h` application cursor keys, `?1000h`/`?1006h` SGR mouse), tabstops, scrolling region, full cell grid, and cursor position.
-4. During `term.write(vtBytes, cb)`, `onData` is suppressed so emulator query replies are never echoed back to Rex.
+4. `TerminalHook` permanently replaces `ghostty-web`'s `processTerminalResponses` to drain `wasmTerm.readResponse()` across both snapshot hydration and live streaming, so emulator query replies are never echoed back to Rex.
 5. The bridge can release credit for snapshot fragments it has staged in its bounded parser before `FINISH`. This lets snapshots span the 16-delivery RexEx window. After frames are emitted, each SDK delivery is recorded in FIFO order through its final WebSocket sequence. Metadata-only deliveries behind outstanding frames wait for the same renderer ACK. Duplicate and future ACKs grant no credit. The oldest outstanding delivery has a 10 s deadline. Snapshot assembly has a 15 s deadline.
 6. The bridge rejects a delivery that would exceed 256 KiB of outstanding live output before forwarding it. At EOF it drains frames already sent and explicitly reports incomplete framing. The browser validates contiguous binary sequences and the exact snapshot byte total, and queues output with resize and exit metadata in wire order while ghostty-web consumes writes.
 
