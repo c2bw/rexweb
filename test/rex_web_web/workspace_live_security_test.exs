@@ -212,6 +212,104 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
     refute has_element?(view, tab)
   end
 
+  test "page title reflects working and attention states across all sessions and hosts", %{
+    conn: conn,
+    password: password
+  } do
+    {view, _} = mount_workspace(conn, password)
+
+    %{controller: ctrl, selected_session_id: sid, active_window: window} =
+      :sys.get_state(view.pid).socket.assigns
+
+    %{event_ref: ref, event_seq: seq} = :sys.get_state(ctrl)
+    [bid] = window.terminal_ids
+
+    assert page_title(view) == "RexWeb"
+
+    # Live working status in the active session updates the title immediately
+    send_status_event(ctrl, ref, sid, bid, seq + 1, "agent", "working")
+    _ = render(view)
+    assert page_title(view) == "[1] working · RexWeb"
+
+    # Global poll with the same active session + another session/host avoids double counting
+    reducer =
+      RexWeb.Activity.Reducer.new()
+      |> RexWeb.Activity.Reducer.put_record("local", sid, bid, "agent", status_record("working"))
+      |> RexWeb.Activity.Reducer.put_record("local", "other-session", "b-other", "agent", %{
+        "state" => "working",
+        "updated_at" => "2026-01-01T00:00:00Z"
+      })
+      |> RexWeb.Activity.Reducer.put_record("remote-host", "s-remote", "b-remote", "agent", %{
+        "state" => "done",
+        "updated_at" => "2026-01-01T00:00:00Z"
+      })
+
+    send(view.pid, {:global_activity_update, reducer})
+    _ = render(view)
+    assert page_title(view) == "[2] working · RexWeb"
+
+    # Attention (blocked/error) and working states both appear in the title
+    with_attention =
+      RexWeb.Activity.Reducer.put_record(
+        reducer,
+        "remote-host",
+        "s-remote",
+        "b-blocked",
+        "agent",
+        %{"state" => "blocked", "updated_at" => "2026-01-01T00:00:01Z"}
+      )
+
+    send(view.pid, {:global_activity_update, with_attention})
+    _ = render(view)
+    assert page_title(view) == "[1] attention · [2] working · RexWeb"
+
+    # Active session transitioning to done drops its working count immediately (even before next poll)
+    send_status_event(ctrl, ref, sid, bid, seq + 2, "agent", "done")
+    _ = render(view)
+    assert page_title(view) == "[1] attention · [1] working · RexWeb"
+
+    # Active session transitioning to error increments attention immediately
+    send_status_event(ctrl, ref, sid, bid, seq + 3, "agent", "error")
+    _ = render(view)
+    assert page_title(view) == "[2] attention · [1] working · RexWeb"
+
+    # Clearing background working/attention leaves only the active session's error state
+    cleared_bg =
+      RexWeb.Activity.Reducer.new()
+      |> RexWeb.Activity.Reducer.put_record("remote-host", "s-remote", "b-remote", "agent", %{
+        "state" => "done",
+        "updated_at" => "2026-01-01T00:00:02Z"
+      })
+
+    send(view.pid, {:global_activity_update, cleared_bg})
+    _ = render(view)
+    assert page_title(view) == "[1] attention · RexWeb"
+
+    # When everything is done/idle, title reverts to default "RexWeb"
+    send_status_event(ctrl, ref, sid, bid, seq + 4, "agent", "done")
+    _ = render(view)
+    assert page_title(view) == "RexWeb"
+
+    send_status_event(ctrl, ref, sid, bid, seq + 5, "agent", "idle")
+    _ = render(view)
+    assert page_title(view) == "RexWeb"
+  end
+
+  defp send_status_event(ctrl, ref, sid, bid, seq, id, state) do
+    event = %RexEx.Event{
+      type: "session_event",
+      session_id: sid,
+      block_id: bid,
+      block_event: "program_status_changed",
+      seq: seq,
+      payload: %{"id" => id, "record" => status_record(state)},
+      raw: %{}
+    }
+
+    send(ctrl, {:rex_ex, ref, {:event, event}})
+    _ = :sys.get_state(ctrl)
+  end
+
   test "P1 #2 crafted destructive LiveView events cannot bypass server-owned confirmation", %{
     conn: conn,
     password: password

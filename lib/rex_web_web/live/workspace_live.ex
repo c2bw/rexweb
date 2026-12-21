@@ -113,6 +113,7 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:host_form, HostHandlers.blank_host_form())
       |> assign(:host_test_results, %{})
       |> assign(:ssh_statuses, %{})
+      |> put_page_title()
 
     if connected?(socket) do
       connect_params = get_connect_params(socket) || %{}
@@ -294,6 +295,7 @@ defmodule RexWebWeb.WorkspaceLive do
         |> assign(:program_statuses, statuses)
         |> assign(:activity_index, activity_index)
         |> assign(:stale?, ws_state.stale?)
+        |> put_page_title()
         |> then(fn s -> if context_changed?, do: assign(s, :pending_confirm, nil), else: s end)
         |> maybe_complete_pending_focus(ws_state)
         |> PortDiscovery.refresh_if_changed(PortDiscovery.context(socket.assigns))
@@ -311,7 +313,11 @@ defmodule RexWebWeb.WorkspaceLive do
 
   def handle_info({:global_activity_update, reducer}, socket) do
     reconcile_pane_statuses(socket.assigns, reducer)
-    {:noreply, assign(socket, :activity_index, reducer)}
+
+    {:noreply,
+     socket
+     |> assign(:activity_index, reducer)
+     |> put_page_title()}
   end
 
   def handle_info({:transfer_update, _transfer}, socket) do
@@ -2851,6 +2857,62 @@ defmodule RexWebWeb.WorkspaceLive do
   defp merge_selected_session_status(session_statuses, _sid, _view, _stale?, _pane_statuses),
     do: session_statuses
 
+  defp put_page_title(socket) do
+    assign(socket, :page_title, workspace_page_title(socket.assigns))
+  end
+
+  defp workspace_page_title(assigns) do
+    %{attention: attention, working: working} = title_activity_counts(assigns)
+
+    parts =
+      []
+      |> maybe_append_title_part(attention, "attention")
+      |> maybe_append_title_part(working, "working")
+
+    case parts do
+      [] -> "RexWeb"
+      _ -> Enum.join(parts, " · ") <> " · RexWeb"
+    end
+  end
+
+  defp maybe_append_title_part(parts, count, label) when count > 0,
+    do: parts ++ ["[#{count}] #{label}"]
+
+  defp maybe_append_title_part(parts, _count, _label), do: parts
+
+  defp title_activity_counts(%{
+         activity_index: index,
+         selected_host_id: host_id,
+         selected_session_id: session_id,
+         view: view,
+         stale?: false,
+         program_statuses: pane_statuses
+       })
+       when is_binary(host_id) and is_binary(session_id) and not is_nil(view) do
+    base =
+      Enum.reduce(index.entries, %{working: 0, attention: 0}, fn {_k, e}, acc ->
+        cond do
+          e.stale? -> acc
+          e.host_id == host_id and e.session_id == session_id -> acc
+          e.group == :working -> %{acc | working: acc.working + 1}
+          e.group == :attention -> %{acc | attention: acc.attention + 1}
+          true -> acc
+        end
+      end)
+
+    Enum.reduce(pane_statuses, base, fn {_block_id, state}, acc ->
+      case state do
+        :working -> %{acc | working: acc.working + 1}
+        s when s in [:blocked, :error] -> %{acc | attention: acc.attention + 1}
+        _ -> acc
+      end
+    end)
+  end
+
+  defp title_activity_counts(%{activity_index: index}) do
+    ActivityReducer.counts(index)
+  end
+
   defp switch_controller_host(socket, host_id, target_session_id, pending_focus) do
     next_gen =
       if ctrl = socket.assigns.controller do
@@ -2874,6 +2936,7 @@ defmodule RexWebWeb.WorkspaceLive do
     |> assign(:pending_confirm, nil)
     |> assign(:pending_focus_block, pending_focus)
     |> assign(:detected_ports, [])
+    |> put_page_title()
   end
 
   defp maybe_complete_pending_focus(
