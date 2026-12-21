@@ -77,6 +77,8 @@ Custom script launches are workspace control operations. RexWeb joins the saved 
 - `resize`: `{"type":"resize","cols":N,"rows":M,"cell_width_px":W?,"cell_height_px":H?}` (validated 20..300 x 5..120, optional pixel metrics 1..256, 150ms debounced) -> `RexEx.Terminals.request_size/5`
 - `ping`: `{"type":"ping"}` -> `{"type":"pong"}` (additionally, the server sends RFC 6455 WebSocket `Ping` control frames every 25 s so hidden/throttled browser tabs stay alive past the 60 s idle timeout)
 
+A full bridge queue rejects work with `queue_full`. Requests that expire before dispatch return `queue_timeout`. Lease changes reject pending operations with `read_only`. An interrupted active write can have an unknown outcome and must not be automatically replayed.
+
 ## 3. Initial Hydration & End-to-End Backpressure
 
 1. `TerminalBridge` stages and verifies the `GHOSTSNP` boundary, sends `0x01` binary chunks + `snapshot_end`.

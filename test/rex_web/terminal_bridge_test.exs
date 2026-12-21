@@ -186,9 +186,50 @@ defmodule RexWeb.TerminalBridgeTest do
     TerminalBridge.browser_ack(bridge, 2)
     assert_receive {:fake_ack_stream, ^ref, 1}, 1_000
 
+    TerminalBridge.dispatch_input(bridge, "queued")
+    TerminalBridge.set_writable(bridge, false)
+    assert_receive {:bridge_control, %{type: "input_result", error: "read_only"}}
     send(writer_pid, :finish_write)
     assert_receive {:bridge_control, %{type: "input_result", ok: true}}, 1_000
+    refute_receive {:write_started, _}
     GenServer.stop(bridge)
+  end
+
+  test "queue bounds, resize coalescing and expired work" do
+    s = %TerminalBridge{
+      rpc_worker: :busy,
+      writable: true,
+      socket_pid: self(),
+      snapshot_seq: 1,
+      acked_seq: 1
+    }
+
+    now = System.monotonic_time(:millisecond)
+
+    {:noreply, _} =
+      TerminalBridge.handle_cast({:dispatch_input, "expired", now - 6000}, %{s | rpc_worker: nil})
+
+    assert_receive {:bridge_control, %{error: "queue_timeout"}}
+
+    s =
+      Enum.reduce(1..100, s, fn _, acc ->
+        {:noreply, next} = TerminalBridge.handle_cast({:dispatch_resize, 80, 24, [], now}, acc)
+        next
+      end)
+
+    assert :queue.len(s.rpc_queue) == 1
+
+    s =
+      Enum.reduce(1..64, s, fn _, acc ->
+        {:noreply, next} = TerminalBridge.handle_cast({:dispatch_input, "a", now}, acc)
+        next
+      end)
+
+    assert :queue.len(s.rpc_queue) == 64
+    assert_receive {:bridge_control, %{error: "queue_full"}}
+    {:noreply, s} = TerminalBridge.handle_cast({:set_writable, false}, s)
+    assert :queue.is_empty(s.rpc_queue)
+    assert s.rpc_bytes == 0
   end
 
   defp start_fixture do

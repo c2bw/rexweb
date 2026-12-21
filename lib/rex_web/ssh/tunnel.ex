@@ -536,6 +536,7 @@ defmodule RexWeb.SSH.Tunnel do
   end
 
   defp schedule_reconnect(state, reason) do
+    :telemetry.execute([:rex_web, :ssh, :reconnect], %{count: 1}, %{})
     reply_waiters(state.waiters, {:error, reason})
     timer = Process.send_after(self(), :start_tunnel, state.backoff_ms)
     next_backoff = min(state.backoff_ms * 2, @max_backoff_ms)

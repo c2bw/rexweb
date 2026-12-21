@@ -21,6 +21,11 @@ defmodule RexWebWeb.Telemetry do
 
   def metrics do
     [
+      summary("rex_web.terminal.rpc.duration", unit: :millisecond),
+      summary("rex_web.terminal.ack.duration", unit: :millisecond),
+      summary("rex_web.terminal.queue.depth"),
+      summary("rex_web.terminal.queue.bytes"),
+      counter("rex_web.ssh.reconnect.count"),
       # Phoenix Metrics
       summary("phoenix.endpoint.start.system_time",
         unit: {:native, :millisecond}

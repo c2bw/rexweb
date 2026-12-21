@@ -43,6 +43,7 @@ defmodule RexWeb.TerminalBridge do
     :snapshot_timer,
     :rpc_worker,
     rpc_queue: :queue.new(),
+    rpc_bytes: 0,
     stream_closed?: false,
     next_seq: 1,
     acked_seq: 0,
@@ -60,27 +61,27 @@ defmodule RexWeb.TerminalBridge do
   end
 
   def send_input(bridge, data) when is_binary(data) do
-    GenServer.call(bridge, {:send_input, data}, @rpc_timeout_ms + 1_000)
+    GenServer.call(bridge, {:send_input, data, now_ms()}, @rpc_timeout_ms + 1_000)
   end
 
   def send_paste(bridge, text) when is_binary(text) do
-    GenServer.call(bridge, {:send_paste, text}, @rpc_timeout_ms + 1_000)
+    GenServer.call(bridge, {:send_paste, text, now_ms()}, @rpc_timeout_ms + 1_000)
   end
 
   def request_resize(bridge, cols, rows, opts \\ []) do
-    GenServer.call(bridge, {:request_resize, cols, rows, opts}, @rpc_timeout_ms + 1_000)
+    GenServer.call(bridge, {:request_resize, cols, rows, opts, now_ms()}, @rpc_timeout_ms + 1_000)
   end
 
   def dispatch_input(bridge, data) when is_binary(data) do
-    GenServer.cast(bridge, {:dispatch_input, data})
+    GenServer.cast(bridge, {:dispatch_input, data, now_ms()})
   end
 
   def dispatch_paste(bridge, text) when is_binary(text) do
-    GenServer.cast(bridge, {:dispatch_paste, text})
+    GenServer.cast(bridge, {:dispatch_paste, text, now_ms()})
   end
 
   def dispatch_resize(bridge, cols, rows, opts \\ []) do
-    GenServer.cast(bridge, {:dispatch_resize, cols, rows, opts})
+    GenServer.cast(bridge, {:dispatch_resize, cols, rows, opts, now_ms()})
   end
 
   def set_writable(bridge, writable) when is_boolean(writable) do
@@ -176,36 +177,36 @@ defmodule RexWeb.TerminalBridge do
   end
 
   @impl true
-  def handle_call({:send_input, data}, from, state) do
+  def handle_call({:send_input, data, submitted}, from, state) do
     case validate_input(state, data) do
       :ok ->
         op = fn backend, client, target -> backend.write(client, target, data) end
-        {:noreply, enqueue_rpc(state, {:call, from}, op)}
+        {:noreply, enqueue_rpc(state, {:call, from}, op, submitted, byte_size(data))}
 
       {:error, _} = error ->
         {:reply, error, state}
     end
   end
 
-  def handle_call({:send_paste, text}, from, state) do
+  def handle_call({:send_paste, text, submitted}, from, state) do
     case validate_paste(state, text) do
       :ok ->
         op = fn backend, client, target -> backend.paste(client, target, text) end
-        {:noreply, enqueue_rpc(state, {:call, from}, op)}
+        {:noreply, enqueue_rpc(state, {:call, from}, op, submitted, byte_size(text))}
 
       {:error, _} = error ->
         {:reply, error, state}
     end
   end
 
-  def handle_call({:request_resize, cols, rows, opts}, from, state) do
+  def handle_call({:request_resize, cols, rows, opts, submitted}, from, state) do
     case validate_resize(state, cols, rows, opts) do
       {:ok, px_opts} ->
         op = fn backend, client, target ->
           backend.request_size(client, target, cols, rows, px_opts)
         end
 
-        {:noreply, enqueue_rpc(state, {:call, from}, op)}
+        {:noreply, enqueue_rpc(state, {:call, from}, op, submitted, 0)}
 
       {:error, _} = error ->
         {:reply, error, state}
@@ -213,11 +214,13 @@ defmodule RexWeb.TerminalBridge do
   end
 
   @impl true
-  def handle_cast({:dispatch_input, data}, state) do
+  def handle_cast({:dispatch_input, data, submitted}, state) do
     case validate_input(state, data) do
       :ok ->
         op = fn backend, client, target -> backend.write(client, target, data) end
-        {:noreply, enqueue_rpc(state, {:input_result, byte_size(data)}, op)}
+
+        {:noreply,
+         enqueue_rpc(state, {:input_result, byte_size(data)}, op, submitted, byte_size(data))}
 
       {:error, reason} ->
         send_input_result(state.socket_pid, byte_size(data), {:error, reason})
@@ -225,11 +228,11 @@ defmodule RexWeb.TerminalBridge do
     end
   end
 
-  def handle_cast({:dispatch_paste, text}, state) do
+  def handle_cast({:dispatch_paste, text, submitted}, state) do
     case validate_paste(state, text) do
       :ok ->
         op = fn backend, client, target -> backend.paste(client, target, text) end
-        {:noreply, enqueue_rpc(state, {:input_result, nil}, op)}
+        {:noreply, enqueue_rpc(state, {:input_result, nil}, op, submitted, byte_size(text))}
 
       {:error, reason} ->
         send_input_result(state.socket_pid, nil, {:error, reason})
@@ -237,14 +240,14 @@ defmodule RexWeb.TerminalBridge do
     end
   end
 
-  def handle_cast({:dispatch_resize, cols, rows, opts}, state) do
+  def handle_cast({:dispatch_resize, cols, rows, opts, submitted}, state) do
     case validate_resize(state, cols, rows, opts) do
       {:ok, px_opts} ->
         op = fn backend, client, target ->
           backend.request_size(client, target, cols, rows, px_opts)
         end
 
-        {:noreply, enqueue_rpc(state, :resize_result, op)}
+        {:noreply, enqueue_rpc(state, :resize_result, op, submitted, 0)}
 
       {:error, reason} ->
         send_resize_result(state.socket_pid, {:error, reason})
@@ -254,7 +257,8 @@ defmodule RexWeb.TerminalBridge do
 
   def handle_cast({:set_writable, writable}, state) do
     send(state.socket_pid, {:bridge_control, %{type: "permission", writable: writable}})
-    {:noreply, %{state | writable: writable}}
+    state = %{state | writable: writable}
+    {:noreply, if(writable, do: state, else: reject_pending(state, :read_only))}
   end
 
   @impl true
@@ -377,14 +381,14 @@ defmodule RexWeb.TerminalBridge do
     Process.cancel_timer(worker.timer)
     Process.demonitor(worker.mon, [:flush])
     deliver_rpc_reply(state.socket_pid, worker.reply_to, reply)
-    {:noreply, start_next_rpc(%{state | rpc_worker: nil})}
+    {:noreply, finish_rpc(state, worker)}
   end
 
   def handle_info({:timeout, timer, :rpc}, %{rpc_worker: %{timer: timer} = worker} = state) do
     Process.demonitor(worker.mon, [:flush])
     if Process.alive?(worker.pid), do: Process.exit(worker.pid, :kill)
     deliver_rpc_reply(state.socket_pid, worker.reply_to, {:error, :outcome_unknown})
-    {:noreply, start_next_rpc(%{state | rpc_worker: nil})}
+    {:noreply, finish_rpc(state, worker)}
   end
 
   def handle_info(
@@ -393,7 +397,7 @@ defmodule RexWeb.TerminalBridge do
       ) do
     Process.cancel_timer(worker.timer)
     deliver_rpc_reply(state.socket_pid, worker.reply_to, {:error, :outcome_unknown})
-    {:noreply, start_next_rpc(%{state | rpc_worker: nil})}
+    {:noreply, finish_rpc(state, worker)}
   end
 
   def handle_info({:DOWN, mon, :process, _pid, _reason}, %{client_mon: mon} = state) do
@@ -562,7 +566,13 @@ defmodule RexWeb.TerminalBridge do
 
   defp release_acked_inflight(state, ack_seq, acc_sdk_acks) do
     case :queue.out(state.inflight) do
-      {{:value, {chunk_last_seq, bytes, _deadline}}, rest} when chunk_last_seq <= ack_seq ->
+      {{:value, {chunk_last_seq, bytes, deadline}}, rest} when chunk_last_seq <= ack_seq ->
+        :telemetry.execute(
+          [:rex_web, :terminal, :ack],
+          %{duration: now_ms() - deadline + Config.limit(:ack_timeout_ms)},
+          %{}
+        )
+
         next_state = %{
           state
           | inflight: rest,
@@ -661,42 +671,94 @@ defmodule RexWeb.TerminalBridge do
     end
   end
 
-  defp enqueue_rpc(state, reply_to, op) do
-    state = %{state | rpc_queue: :queue.in({reply_to, op}, state.rpc_queue)}
-    if is_nil(state.rpc_worker), do: start_next_rpc(state), else: state
+  defp now_ms, do: System.monotonic_time(:millisecond)
+
+  defp finish_rpc(state, worker) do
+    :telemetry.execute([:rex_web, :terminal, :rpc], %{duration: now_ms() - worker.submitted}, %{})
+    start_next_rpc(%{state | rpc_worker: nil})
   end
+
+  defp enqueue_rpc(state, reply_to, op, submitted, bytes) do
+    queue = state.rpc_queue
+    entry = {reply_to, op, submitted, bytes}
+
+    queue =
+      case {reply_to, :queue.peek_r(queue)} do
+        {:resize_result, {:value, {:resize_result, _, _, _}}} -> :queue.drop_r(queue)
+        _ -> queue
+      end
+
+    if :queue.len(queue) >= 64 or state.rpc_bytes + bytes > Config.limit(:max_paste_bytes) * 2 do
+      deliver_rpc_reply(state.socket_pid, reply_to, {:error, :queue_full})
+      state
+    else
+      state = %{state | rpc_queue: :queue.in(entry, queue), rpc_bytes: state.rpc_bytes + bytes}
+      if is_nil(state.rpc_worker), do: start_next_rpc(state), else: measure_queue(state)
+    end
+  end
+
+  defp measure_queue(state) do
+    :telemetry.execute(
+      [:rex_web, :terminal, :queue],
+      %{depth: :queue.len(state.rpc_queue), bytes: state.rpc_bytes},
+      %{}
+    )
+
+    state
+  end
+
+  defp reject_pending(state, reason) do
+    Enum.each(:queue.to_list(state.rpc_queue), fn {reply_to, _, _, _} ->
+      deliver_rpc_reply(state.socket_pid, reply_to, {:error, reason})
+    end)
+
+    measure_queue(%{state | rpc_queue: :queue.new(), rpc_bytes: 0})
+  end
+
+  defp start_next_rpc(%{writable: false} = state), do: reject_pending(state, :read_only)
 
   defp start_next_rpc(%{rpc_worker: nil} = state) do
     case :queue.out(state.rpc_queue) do
-      {{:value, {reply_to, op}}, rest} ->
-        bridge = self()
-        backend = state.backend
-        client = state.client
-        target = state.target
+      {{:value, {reply_to, op, submitted, bytes}}, rest} ->
+        state = measure_queue(%{state | rpc_queue: rest, rpc_bytes: state.rpc_bytes - bytes})
+        deadline = submitted + @rpc_timeout_ms
 
-        {pid, mon} =
-          spawn_monitor(fn ->
-            reply =
-              try do
-                op.(backend, client, target)
-              catch
-                :exit, _ -> {:error, :outcome_unknown}
-              end
-
-            send(bridge, {:rpc_done, self(), reply})
-          end)
-
-        timer = :erlang.start_timer(@rpc_timeout_ms, self(), :rpc)
-
-        %{
-          state
-          | rpc_queue: rest,
-            rpc_worker: %{pid: pid, mon: mon, timer: timer, reply_to: reply_to}
-        }
+        if deadline <= now_ms() do
+          deliver_rpc_reply(state.socket_pid, reply_to, {:error, :queue_timeout})
+          start_next_rpc(state)
+        else
+          launch_rpc(state, reply_to, op, submitted, deadline)
+        end
 
       {:empty, _} ->
         state
     end
+  end
+
+  defp launch_rpc(state, reply_to, op, submitted, deadline) do
+    bridge = self()
+    backend = state.backend
+    client = state.client
+    target = state.target
+
+    {pid, mon} =
+      spawn_monitor(fn ->
+        reply =
+          try do
+            op.(backend, client, target)
+          catch
+            :exit, _ -> {:error, :outcome_unknown}
+          end
+
+        send(bridge, {:rpc_done, self(), reply})
+      end)
+
+    timer = :erlang.start_timer(deadline, self(), :rpc, abs: true)
+
+    %{
+      state
+      | rpc_worker: %{submitted: submitted, pid: pid, mon: mon, timer: timer, reply_to: reply_to}
+    }
   end
 
   defp cancel_active_rpc(state) do
@@ -706,9 +768,7 @@ defmodule RexWeb.TerminalBridge do
       deliver_rpc_reply(state.socket_pid, worker.reply_to, {:error, :outcome_unknown})
     end
 
-    Enum.each(:queue.to_list(state.rpc_queue), fn {reply_to, _op} ->
-      deliver_rpc_reply(state.socket_pid, reply_to, {:error, :outcome_unknown})
-    end)
+    reject_pending(state, :closed)
   end
 
   defp deliver_rpc_reply(_socket_pid, {:call, from}, reply) do

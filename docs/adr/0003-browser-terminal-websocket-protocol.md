@@ -26,3 +26,7 @@ Serve a dedicated WebSocket route (`GET /ws/terminal`, subprotocol `rexweb.termi
 - Complete separation of control plane (LiveView) and data plane (binary WebSocket).
 - Bounded server memory under slow consumers.
 - Zero Rex internals or credentials exposed to browser JavaScript.
+
+### Pending terminal operations
+
+Each bridge runs one RPC at a time. At most 64 more operations and twice the maximum paste size in payload bytes may wait. Only adjacent asynchronous resizes coalesce. The five-second budget starts before mailbox delivery. Revoking the writer lease rejects pending operations while an already dispatched operation may still complete. Queue depth, queued bytes, RPC and ACK milliseconds and SSH reconnect counts are available via RexWeb telemetry without payloads or host labels.
