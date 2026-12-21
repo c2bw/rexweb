@@ -15,7 +15,7 @@ Moving to `ghostty-web` (`0.4.0`, MIT) brings Ghostty's actual `libghostty-vt` V
    - Avoids `ghostty-web`'s default `fetch("data:application/wasm;base64,...")` fallback, preserving RexWeb's strict CSP (`connect-src 'self' <allowed ws/wss origins>`, `script-src 'self' 'wasm-unsafe-eval'`).
    - Refuses instantiation if the WASM SHA-256 digest does not match the pinned hash.
 3. **Preserve authoritative Rex PTY query ownership:** Override `term.processTerminalResponses` to drain `wasmTerm.readResponse()` without emitting duplicate DA1/DSR/OSC query replies into `onData`, keeping Rex's server-side `libghostty-vt` as the single authoritative responder.
-4. **Preserve end-to-end backpressure:** Keep `RexEx.Terminals.ack_stream/2` driven strictly by post-`term.write(bytes)` WASM VT ingestion callbacks (frame-paced via `requestAnimationFrame` when visible, with a timer fallback when hidden or occluded so background tabs do not stall ACKs).
+4. **Preserve end-to-end backpressure:** Keep `RexEx.Terminals.ack_stream/2` driven strictly by post-`term.write(bytes, callback)` WASM VT ingestion callbacks (frame-paced via `requestAnimationFrame` when visible, with a timer fallback when hidden or occluded so background tabs do not stall ACKs).
 5. **Retain `priv/static/wasm/ghostty-vt-small.wasm` for `GHOSTSNP` v1 snapshot decoding** until upstream `ghostty-web` exposes native `GHOSTSNP` binary snapshot loading directly into a live `GhosttyTerminal` instance.
 6. **Backport upstream page-buffer initialization to the browser WASM build.** Zero reused page buffers before initializing them so stale cells cannot reappear when a column resize reflows styled text. The JavaScript package and WASM interface stay at `ghostty-web` 0.4.0. [Build provenance](../ghostty-wasm.md#browser-renderer)
 
@@ -23,3 +23,5 @@ Moving to `ghostty-web` (`0.4.0`, MIT) brings Ghostty's actual `libghostty-vt` V
 - **Benefits:** Native Ghostty VT parsing, grapheme cluster handling, SGR stack fidelity (`XTPUSHSGR`/`XTPOPSGR`), and predictable WASM throughput; removes `@xterm/*` dependencies.
 - **Unchanged invariants:** Dedicated binary WebSocket `/ws/terminal`, `phx-update="ignore"`, `onData` suppression during hydration, borrowed-session ownership, and strict CSP remain intact.
 - **Known remaining limit:** Because `ghostty-web@0.4.0` still receives formatted VT bytes from `ghostty-vt-small.wasm` on fresh `GHOSTSNP` hydration, restoring the inactive primary buffer after a fresh mid-TUI reattachment remains an upstream `libghostty-vt` / `ghostty-web` enhancement.
+
+The browser bundle injects a frame scheduler that recognizes marked write callbacks by identity. Ghostty 0.4.0 schedules the callback directly after ingestion. Only then can the background timer start. Ordinary animation frames use the browser scheduler unchanged. Recheck callback identity and hidden-tab recovery when upgrading Ghostty.

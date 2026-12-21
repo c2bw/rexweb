@@ -71,7 +71,7 @@ Custom script launches are workspace control operations. RexWeb joins the saved 
   - `input_result`: `{type,ok,error?}`, one FIFO result per input or paste frame. Success means Rex accepted the request. An ambiguous SDK result or a lost reply is surfaced without replay.
 
 ### Browser -> Server Frames (JSON text only)
-- `ack`: `{"type":"ack","seq":"<decimal>"}` — sent **only** after `ghostty-web`'s `term.write(bytes)` ingests the bytes into WASM and the frame-paced completion callback runs (via `requestAnimationFrame` when visible, with a timer fallback when hidden or occluded so background tabs do not stall ACKs).
+- `ack`: `{"type":"ack","seq":"<decimal>"}` — sent **only** after `ghostty-web`'s `term.write(bytes, callback)` ingests the bytes into WASM and the frame-paced completion callback runs (via `requestAnimationFrame` when visible, with a timer fallback when hidden or occluded so background tabs do not stall ACKs).
 - `input`: `{"type":"input","data":"<valid UTF-8>"}` -> `RexEx.Terminals.write/3`
 - `paste`: `{"type":"paste","text":"<valid UTF-8>"}` -> `RexEx.Terminals.paste/3`
 - `resize`: `{"type":"resize","cols":N,"rows":M,"cell_width_px":W?,"cell_height_px":H?}` (validated 20..300 x 5..120, optional pixel metrics 1..256, 150ms debounced) -> `RexEx.Terminals.request_size/5`

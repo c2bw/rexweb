@@ -515,24 +515,30 @@ test("releases the old terminal when switching workspace tabs", async ({ page })
 
 test("resnapshots after the browser is suspended during a terminal disconnect", async ({ page, context, browserName }) => {
   test.skip(browserName !== "chromium", "CDP lifecycle freeze is Chromium-specific");
-  let firstSocket;
+  let currentSocket;
   let attachments = 0;
   await page.routeWebSocket("**/ws/terminal", (socket) => {
-    if (++attachments === 1) firstSocket = socket;
+    attachments++;
+    currentSocket = socket;
     socket.connectToServer();
   });
   await login(page);
   await connected(page);
   const debuggerSession = await context.newCDPSession(page);
-  await debuggerSession.send("Page.setWebLifecycleState", { state: "frozen" });
   try {
-    firstSocket.close({ code: 1012, reason: "fixture_sleep" });
+    for (let cycle = 1; cycle <= 5; cycle++) {
+      await debuggerSession.send("Page.setWebLifecycleState", { state: "frozen" });
+      try {
+        currentSocket.close({ code: 1012, reason: "fixture_sleep" });
+      } finally {
+        await debuggerSession.send("Page.setWebLifecycleState", { state: "active" });
+      }
+      await expect.poll(() => attachments).toBe(cycle + 1);
+      await connected(page);
+    }
   } finally {
-    await debuggerSession.send("Page.setWebLifecycleState", { state: "active" });
     await debuggerSession.detach();
   }
-  await expect.poll(() => attachments).toBe(2);
-  await connected(page);
   await expect.poll(() => screen(page)).toMatchObject({
     text: expect.stringContaining("M6_SNAPSHOT 日本語"),
     alternate: true,

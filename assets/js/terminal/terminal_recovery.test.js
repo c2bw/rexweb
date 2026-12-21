@@ -1,3 +1,4 @@
+import { requestAnimationFrame as rendererFrame } from "./frame.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { TerminalHook } from "./terminal_hook.js";
@@ -105,7 +106,7 @@ test("drainOutput acknowledges writes in hidden tabs without waiting for request
     delete globalThis.requestAnimationFrame;
   });
 
-  hook.term.write = data => written.push(data);
+  hook.term.write = (data, done) => { written.push(data); rendererFrame(done); };
   hook.updateHistoryBadge = () => {};
   hook.attempt.queue = [{ frameType: 2, seq: 7n, payload: new Uint8Array([65, 66]) }];
   hook.attempt.queuedBytes = 2;
@@ -136,7 +137,7 @@ test("writeTerminal falls back when requestAnimationFrame stalls in an occluded 
     delete globalThis.cancelAnimationFrame;
   });
 
-  hook.term.write = () => {};
+  hook.term.write = (_, done) => rendererFrame(done);
   hook.writeTerminal("hello", () => { completions++; });
   assert.equal(completions, 0);
   assert.equal(typeof rafCb, "function");
@@ -163,7 +164,7 @@ test("writeTerminal uses requestAnimationFrame when visible and cancels the fall
     delete globalThis.cancelAnimationFrame;
   });
 
-  hook.term.write = () => {};
+  hook.term.write = (_, done) => rendererFrame(done);
   hook.writeTerminal("hello", () => { completions++; });
   rafCb();
   assert.equal(completions, 1);
@@ -230,4 +231,18 @@ test("writeTerminal catches WASM write exceptions instead of wedging attempt.ren
   assert.equal(attempt.rendering, false);
   assert.equal(hook.attempt, null);
   assert.equal(hook.phase, "recovering");
+});
+
+test("no ACK until the renderer schedules completion, even after the fallback interval", t => {
+  const { hook, sent, tick } = pane(t);
+  let complete;
+  hook.term.write = (_, done) => { complete = done; };
+  hook.updateHistoryBadge = () => {};
+  hook.attempt.queue = [{ frameType: 2, seq: 11n, payload: new Uint8Array([65]) }];
+  hook.attempt.queuedBytes = 1;
+  hook.drainOutput(hook.attempt);
+  tick(5000);
+  assert.deepEqual(sent, []);
+  complete();
+  assert.deepEqual(sent, [{ type: "ack", seq: "11" }]);
 });

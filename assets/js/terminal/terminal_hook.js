@@ -13,6 +13,7 @@
  *   without double-wrapping bracketed paste.
  */
 
+import { rendererCompletion, scheduleFrame } from "./frame.js";
 import { Terminal, FitAddon, KeyEncoderOption } from "ghostty-web";
 import { loadGhosttyWeb } from "./ghostty_web_loader.js";
 import { BufferSearch } from "./buffer_search.js";
@@ -36,7 +37,7 @@ const MAX_PENDING_INPUTS = 64;
 const MAX_QUEUED_EVENTS = 4096;
 const MAX_RETRIES = 6;
 const ATTACH_TIMEOUT_MS = 15_000;
-const FRAME_FALLBACK_MS = 100;
+
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const HEARTBEAT_TIMEOUT_MS = 10_000;
 const CLIPBOARD_NOTICE_MS = 2_000;
@@ -101,27 +102,6 @@ const TERMINAL_THEMES = {
     selectionBackground: "#344156",
   },
 };
-
-function scheduleFrame(callback) {
-  if ((typeof document !== "undefined" && document.hidden) || typeof requestAnimationFrame !== "function") {
-    setTimeout(callback, 0);
-    return;
-  }
-  let done = false;
-  let rafId = null;
-  let timerId = null;
-  const run = () => {
-    if (done) return;
-    done = true;
-    if (rafId !== null && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(rafId);
-    }
-    if (timerId !== null) clearTimeout(timerId);
-    callback();
-  };
-  rafId = requestAnimationFrame(run);
-  timerId = setTimeout(run, FRAME_FALLBACK_MS);
-}
 
 const THEME_COLORS = Object.keys(TERMINAL_THEMES.dark);
 
@@ -1602,24 +1582,14 @@ export const TerminalHook = {
 
   writeTerminal(data, callback) {
     if (!this.term) return;
-    const len = typeof data === "string" ? data.length : data?.byteLength ?? 0;
-    if (len === 0) {
-      if (callback) scheduleFrame(callback);
-      return;
-    }
-    // ghostty-web ingests bytes into wasmTerm synchronously and invokes its write
-    // callback via requestAnimationFrame, which browsers pause in hidden/occluded
-    // tabs. Schedule the ack callback with scheduleFrame so backpressure stays
-    // frame-paced while visible without stalling ACKs in background tabs.
     try {
-      this.term.write(data);
+      this.term.write(data, rendererCompletion(callback));
       this.searchAddon?.invalidate?.();
     } catch {
       if (this.attempt) this.attempt.rendering = false;
       this.scheduleRetry("Terminal renderer error");
       return;
     }
-    if (callback) scheduleFrame(callback);
   },
 
   sendAck(attempt, seq) {
