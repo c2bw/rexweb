@@ -811,4 +811,112 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
     assert :sys.get_state(view.pid).socket.assigns.zen_mode == false
     assert has_element?(view, "[data-testid='toggle-sidebar-btn']")
   end
+
+  test "malformed or unknown LiveView events do not crash WorkspaceLive", %{
+    conn: conn,
+    password: password
+  } do
+    {view, _conn} = mount_workspace(conn, password)
+    pid = view.pid
+
+    render_hook(view, "bogus_unknown_event", %{"bad" => 123})
+    render_hook(view, "create_loopback_forward", %{"target_port" => 8080, "listen_port" => 9090})
+    render_hook(view, "open_edit_host_form", %{"host_id" => 42})
+    render_hook(view, "disconnect_ssh_host", %{"host_id" => nil})
+
+    assert Process.alive?(pid)
+    assert view.pid == pid
+  end
+
+  test "invalid deep-link host displays error banner without disconnecting active host", %{
+    conn: conn,
+    password: password
+  } do
+    conn = login_conn(conn, password)
+    {:ok, view, html} = live(conn, "/hosts/nonexistent-host/sessions/sess-1")
+
+    assert html =~ "nonexistent-host"
+    state = :sys.get_state(view.pid).socket.assigns
+    assert state.selected_host_id == "local"
+  end
+
+  test "keymap overrides hydrate from client and merge with newly saved overrides", %{
+    conn: conn,
+    password: password
+  } do
+    {view, _conn} = mount_workspace(conn, password)
+
+    render_hook(view, "hydrate_keymap_overrides", %{
+      "overrides" => %{
+        "pane.zoom" => "alt+shift+z",
+        "invalid.action" => "Alt+Shift+Q",
+        "pane.split_right" => "Ctrl+W"
+      }
+    })
+
+    state = :sys.get_state(view.pid).socket.assigns
+    assert state.keymap_overrides == %{"pane.zoom" => "Alt+Shift+Z"}
+
+    render_hook(view, "save_keymap_override", %{
+      "action_id" => "pane.split_right",
+      "combo" => "alt+shift+d"
+    })
+
+    state = :sys.get_state(view.pid).socket.assigns
+
+    assert state.keymap_overrides == %{
+             "pane.zoom" => "Alt+Shift+Z",
+             "pane.split_right" => "Alt+Shift+D"
+           }
+  end
+
+  test "editing an SSH host profile can explicitly clear optional secret paths", %{
+    conn: conn,
+    password: password
+  } do
+    {view, _conn} = mount_workspace(conn, password)
+
+    render_hook(view, "open_panel", %{"panel" => "activity"})
+    render_hook(view, "open_add_host_form", %{})
+
+    render_hook(view, "save_host_profile", %{
+      "host" => %{
+        "id" => "ui-ssh-clear",
+        "name" => "Clearable SSH",
+        "kind" => "ssh",
+        "ssh_host" => "clear.internal",
+        "ssh_user" => "rexop",
+        "ssh_port" => "22",
+        "identity_file" => "/run/secrets/clear_me_key",
+        "remote_socket_path" => "/run/user/1000/rex/clear_me.sock"
+      }
+    })
+
+    {:ok, saved} = HostRegistry.fetch("ui-ssh-clear")
+    assert saved.identity_file == "/run/secrets/clear_me_key"
+    assert saved.remote_socket_path == "/run/user/1000/rex/clear_me.sock"
+
+    render_hook(view, "open_edit_host_form", %{"host_id" => "ui-ssh-clear"})
+
+    render_hook(view, "save_host_profile", %{
+      "host" => %{
+        "id" => "ui-ssh-clear",
+        "name" => "Clearable SSH",
+        "kind" => "ssh",
+        "ssh_host" => "clear.internal",
+        "ssh_user" => "rexop",
+        "ssh_port" => "22",
+        "identity_file" => "",
+        "remote_socket_path" => "",
+        "clear_identity_file" => "true",
+        "clear_remote_socket_path" => "true"
+      }
+    })
+
+    {:ok, cleared} = HostRegistry.fetch("ui-ssh-clear")
+    assert is_nil(cleared.identity_file)
+    assert is_nil(cleared.remote_socket_path)
+
+    :ok = HostRegistry.remove_profile("ui-ssh-clear")
+  end
 end

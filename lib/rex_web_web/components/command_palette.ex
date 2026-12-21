@@ -15,7 +15,12 @@ defmodule RexWebWeb.CommandPalette do
   attr :pending_input, :map, default: nil
 
   def command_palette(assigns) do
-    active_descendant = if assigns.selected_id, do: "palette-opt-#{assigns.selected_id}"
+    selected_entry =
+      if assigns.selected_id do
+        Enum.find(assigns.entries, &(&1.id == assigns.selected_id and &1.available?))
+      end
+
+    active_descendant = if selected_entry, do: "palette-opt-#{selected_entry.id}"
 
     assigns =
       assigns
@@ -101,13 +106,19 @@ defmodule RexWebWeb.CommandPalette do
               Back (Esc)
             </button>
           </div>
-          <form phx-submit="submit_palette_input" class="flex items-center gap-2">
+          <.form
+            for={%{}}
+            id="palette-param-form"
+            phx-submit="submit_palette_input"
+            class="flex items-center gap-2"
+          >
             <input
               id="palette-param-input"
               data-overlay-focus
               type="text"
               name={@pending_input.action.input_prompt.field}
               placeholder={@pending_input.action.input_prompt.placeholder}
+              aria-label={@pending_input.action.title}
               autofocus
               autocomplete="off"
               data-testid="palette-param-input"
@@ -120,13 +131,19 @@ defmodule RexWebWeb.CommandPalette do
             >
               {@pending_input.action.input_prompt.submit}
             </button>
-          </form>
+          </.form>
         </div>
 
         <div :if={is_nil(@pending_input)}>
           <div class="rex-panel-header border-b px-4 py-3 flex items-center gap-2.5">
             <.ui_icon name={:command} class="size-4 rex-text-muted shrink-0" />
-            <form phx-change="palette_search" phx-submit="palette_submit" class="flex-1">
+            <.form
+              for={%{}}
+              id="command-palette-search-form"
+              phx-change="palette_search"
+              phx-submit="palette_submit"
+              class="flex-1"
+            >
               <input
                 id="command-palette-input"
                 data-overlay-focus
@@ -134,6 +151,7 @@ defmodule RexWebWeb.CommandPalette do
                 name="query"
                 value={@query}
                 placeholder="Type a command…"
+                aria-label="Search commands"
                 autocomplete="off"
                 autofocus
                 role="combobox"
@@ -144,7 +162,7 @@ defmodule RexWebWeb.CommandPalette do
                 data-testid="command-palette-input"
                 class="w-full bg-transparent text-sm focus:outline-none"
               />
-            </form>
+            </.form>
             <kbd class="rex-kbd rounded px-1.5 py-0.5 text-[10px]">
               Esc
             </kbd>
@@ -161,8 +179,16 @@ defmodule RexWebWeb.CommandPalette do
               No matching commands.
             </div>
 
-            <div :for={{section_label, section_entries} <- @grouped_entries} class="mb-1">
-              <div class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider rex-text-muted">
+            <div
+              :for={{section_label, section_entries, section_idx} <- @grouped_entries}
+              role="group"
+              aria-labelledby={"palette-group-#{section_idx}"}
+              class="mb-1"
+            >
+              <div
+                id={"palette-group-#{section_idx}"}
+                class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider rex-text-muted"
+              >
                 {section_label}
               </div>
 
@@ -226,20 +252,25 @@ defmodule RexWebWeb.CommandPalette do
   defp group_entries(entries, query) do
     trimmed = String.trim(query || "")
 
-    if trimmed == "" do
-      {recents, rest} = Enum.split_with(entries, & &1.recent?)
+    groups =
+      if trimmed == "" do
+        {recents, rest} = Enum.split_with(entries, & &1.recent?)
 
-      recent_group =
-        if recents == [], do: [], else: [{"Recent", recents}]
+        recent_group =
+          if recents == [], do: [], else: [{"Recent", recents}]
 
-      other_groups =
-        rest
-        |> Enum.chunk_by(& &1.group_label)
-        |> Enum.map(fn [first | _] = chunk -> {first.group_label, chunk} end)
+        other_groups =
+          rest
+          |> Enum.chunk_by(& &1.group_label)
+          |> Enum.map(fn [first | _] = chunk -> {first.group_label, chunk} end)
 
-      recent_group ++ other_groups
-    else
-      if entries == [], do: [], else: [{"Matching Commands", entries}]
-    end
+        recent_group ++ other_groups
+      else
+        if entries == [], do: [], else: [{"Matching Commands", entries}]
+      end
+
+    groups
+    |> Enum.with_index()
+    |> Enum.map(fn {{label, items}, idx} -> {label, items, idx} end)
   end
 end

@@ -6,12 +6,15 @@ defmodule RexWebWeb.WorkspaceComponents do
   use Phoenix.Component
   import RexWebWeb.Icons
 
+  alias RexWeb.Layout
+
   attr :node, :any, required: true
   attr :dockable, :boolean, default: false
   attr :dock_in_new_tab, :boolean, default: false
   attr :host_id, :string, default: "local"
   attr :session_id, :string, required: true
   attr :focused_block_id, :string, default: nil
+  attr :zoomed_block_id, :string, default: nil
   attr :program_statuses, :map, default: %{}
   attr :search_block_id, :string, default: nil
   attr :search_query, :string, default: ""
@@ -26,10 +29,14 @@ defmodule RexWebWeb.WorkspaceComponents do
   end
 
   def layout_node(%{node: {:leaf, block}} = assigns) do
+    hidden_by_zoom? =
+      is_binary(assigns.zoomed_block_id) and assigns.zoomed_block_id != block.id
+
     assigns =
       assign(assigns,
         block: block,
         focused?: assigns.focused_block_id == block.id,
+        hidden_by_zoom?: hidden_by_zoom?,
         program_status: Map.get(assigns.program_statuses, block.id),
         searching?: assigns.search_block_id == block.id
       )
@@ -40,7 +47,11 @@ defmodule RexWebWeb.WorkspaceComponents do
       data-testid={"pane-#{@block.id}"}
       class={[
         "rex-pane group/pane relative flex-1 flex-col min-w-0 min-h-0 border-0 lg:border lg:rounded-xl lg:overflow-hidden",
-        if(@mobile_focus_only && not @focused?, do: "hidden lg:flex", else: "flex"),
+        cond do
+          @hidden_by_zoom? -> "hidden"
+          @mobile_focus_only && not @focused? -> "hidden lg:flex"
+          true -> "flex"
+        end,
         if(@focused?, do: "rex-pane-focused")
       ]}
     >
@@ -223,7 +234,9 @@ defmodule RexWebWeb.WorkspaceComponents do
         :if={@block.terminal? && @searching?}
         class="rex-pane-header shrink-0 border-b px-2 py-1 text-xs"
       >
-        <form
+        <.form
+          for={%{}}
+          id={"pane-search-form-#{@block.id}"}
           phx-submit="search_next"
           data-escape-scope
           class="flex min-w-0 flex-wrap items-center gap-1.5"
@@ -262,7 +275,7 @@ defmodule RexWebWeb.WorkspaceComponents do
           >
             <.ui_icon name={:close} class="size-3.5" />
           </button>
-        </form>
+        </.form>
       </div>
 
       <div
@@ -308,15 +321,26 @@ defmodule RexWebWeb.WorkspaceComponents do
   end
 
   def layout_node(%{node: {:split, split}} = assigns) do
-    before_has_focus? = node_contains_block?(split.before, assigns.focused_block_id)
-    after_has_focus? = node_contains_block?(split.after, assigns.focused_block_id)
+    before_has_focus? = Layout.contains_block?(split.before, assigns.focused_block_id)
+    after_has_focus? = Layout.contains_block?(split.after, assigns.focused_block_id)
+
+    zoomed? = is_binary(assigns.zoomed_block_id)
+    before_has_zoom? = zoomed? and Layout.contains_block?(split.before, assigns.zoomed_block_id)
+    after_has_zoom? = zoomed? and Layout.contains_block?(split.after, assigns.zoomed_block_id)
+
+    before_hidden_zoom? = zoomed? and not before_has_zoom?
+    after_hidden_zoom? = zoomed? and not after_has_zoom?
 
     assigns =
       assign(assigns,
         split: split,
         vertical?: split.direction == :vertical,
-        before_flex: "#{split.ratio} 1 0%",
-        after_flex: "#{Float.round(1.0 - split.ratio, 4)} 1 0%",
+        before_flex: if(after_hidden_zoom?, do: "1 1 0%", else: "#{split.ratio} 1 0%"),
+        after_flex:
+          if(before_hidden_zoom?, do: "1 1 0%", else: "#{Float.round(1.0 - split.ratio, 4)} 1 0%"),
+        before_hidden_zoom?: before_hidden_zoom?,
+        after_hidden_zoom?: after_hidden_zoom?,
+        divider_hidden_zoom?: before_hidden_zoom? or after_hidden_zoom?,
         before_hidden_mobile?:
           assigns.mobile_focus_only && not before_has_focus? && after_has_focus?,
         after_hidden_mobile?:
@@ -334,7 +358,11 @@ defmodule RexWebWeb.WorkspaceComponents do
       <div
         class={[
           "min-w-0 min-h-0",
-          if(@before_hidden_mobile?, do: "hidden lg:flex", else: "flex"),
+          cond do
+            @before_hidden_zoom? -> "hidden"
+            @before_hidden_mobile? -> "hidden lg:flex"
+            true -> "flex"
+          end,
           if(@after_hidden_mobile?, do: "rex-mobile-solo")
         ]}
         style={"flex: #{@before_flex}"}
@@ -344,6 +372,7 @@ defmodule RexWebWeb.WorkspaceComponents do
           host_id={@host_id}
           session_id={@session_id}
           focused_block_id={@focused_block_id}
+          zoomed_block_id={@zoomed_block_id}
           program_statuses={@program_statuses}
           search_block_id={@search_block_id}
           search_query={@search_query}
@@ -361,13 +390,18 @@ defmodule RexWebWeb.WorkspaceComponents do
         data-second-block-id={@split.second_block_id}
         role="separator"
         tabindex="0"
+        aria-label={if(@vertical?, do: "Resize vertical split", else: "Resize horizontal split")}
         aria-orientation={if(@vertical?, do: "horizontal", else: "vertical")}
         aria-valuemin="10"
         aria-valuemax="90"
         aria-valuenow={round((@split.ratio || 0.5) * 100)}
         class={[
           "rex-split-divider shrink-0 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--rex-mint)]",
-          if(@mobile_focus_only, do: "hidden lg:block", else: "block"),
+          cond do
+            @divider_hidden_zoom? -> "hidden"
+            @mobile_focus_only -> "hidden lg:block"
+            true -> "block"
+          end,
           if(@vertical?, do: "h-2 cursor-row-resize", else: "w-2 cursor-col-resize")
         ]}
       />
@@ -375,7 +409,11 @@ defmodule RexWebWeb.WorkspaceComponents do
       <div
         class={[
           "min-w-0 min-h-0",
-          if(@after_hidden_mobile?, do: "hidden lg:flex", else: "flex"),
+          cond do
+            @after_hidden_zoom? -> "hidden"
+            @after_hidden_mobile? -> "hidden lg:flex"
+            true -> "flex"
+          end,
           if(@before_hidden_mobile?, do: "rex-mobile-solo")
         ]}
         style={"flex: #{@after_flex}"}
@@ -385,6 +423,7 @@ defmodule RexWebWeb.WorkspaceComponents do
           host_id={@host_id}
           session_id={@session_id}
           focused_block_id={@focused_block_id}
+          zoomed_block_id={@zoomed_block_id}
           program_statuses={@program_statuses}
           search_block_id={@search_block_id}
           search_query={@search_query}
@@ -396,14 +435,6 @@ defmodule RexWebWeb.WorkspaceComponents do
     </div>
     """
   end
-
-  defp node_contains_block?({:leaf, %{id: id}}, target), do: id == target
-
-  defp node_contains_block?({:split, %{before: b, after: a}}, target) do
-    node_contains_block?(b, target) or node_contains_block?(a, target)
-  end
-
-  defp node_contains_block?(_, _), do: false
 
   attr :state, :atom, required: true
   attr :test_id, :string, required: true

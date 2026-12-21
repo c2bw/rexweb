@@ -7,7 +7,131 @@ defmodule RexWebWeb.WorkspacePanels do
 
   use Phoenix.Component
 
+  alias RexWeb.Actions.Keymap
   alias RexWeb.{CustomScripts, Preferences}
+
+  attr :open, :boolean, required: true
+  attr :keymap_error, :string, default: nil
+  attr :keymap_notice, :string, default: nil
+  attr :keymap_overrides, :map, default: %{}
+  attr :action_ids, :list, default: []
+
+  def keymap_modal(assigns) do
+    ~H"""
+    <div
+      :if={@open}
+      id="workspace-keymap-dialog"
+      tabindex="-1"
+      data-dismiss-event="close_keymap"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Keyboard Shortcuts"
+      data-testid="keymap-dialog"
+      class="rex-backdrop fixed inset-0 z-50 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div class="rex-panel w-full max-w-2xl max-h-[80vh] rounded-2xl border flex flex-col overflow-hidden text-xs">
+        <div class="rex-panel-header px-5 py-3.5 border-b flex items-center justify-between">
+          <div>
+            <h2 class="text-sm font-semibold">Keyboard Shortcuts &amp; Modes</h2>
+            <p class="text-[11px] rex-text-muted">
+              Browser-safe defaults. Prefix sequence:
+              <kbd class="rex-kbd rounded px-1 py-0.5 font-mono text-[10px]">Ctrl+Shift+X</kbd>
+              (2s timeout, Esc cancels).
+            </p>
+          </div>
+          <button
+            type="button"
+            phx-click="close_keymap"
+            data-overlay-focus
+            class="rex-control min-h-7 rounded-lg px-2.5 cursor-pointer"
+          >
+            Close
+          </button>
+        </div>
+        <div class="rex-panel-footer px-5 py-3 border-b space-y-2">
+          <div
+            :if={@keymap_error}
+            role="alert"
+            class="rex-alert-error rounded-lg px-2.5 py-1.5"
+          >
+            {@keymap_error}
+          </div>
+          <div
+            :if={@keymap_notice}
+            role="status"
+            class="rex-alert-notice rounded-lg px-2.5 py-1.5"
+          >
+            {@keymap_notice}
+          </div>
+          <.form
+            for={%{}}
+            id="keymap-override-form"
+            phx-submit="save_keymap_override"
+            class="flex flex-wrap items-center gap-2"
+          >
+            <select
+              name="action_id"
+              id="keymap-action-select"
+              aria-label="Action"
+              data-preserve-choice
+              data-testid="keymap-action-select"
+              class="rex-input flex-1 min-w-[160px] rounded-md px-2 py-1 font-mono"
+            >
+              <option :for={aid <- @action_ids} value={aid}>
+                {aid}
+              </option>
+            </select>
+            <input
+              id="keymap-combo-input"
+              type="text"
+              name="combo"
+              aria-label="Shortcut key combination"
+              placeholder="e.g. Alt+Shift+U"
+              required
+              data-testid="keymap-combo-input"
+              class="rex-input w-40 rounded-md px-2 py-1 font-mono"
+            />
+            <button
+              type="submit"
+              data-testid="keymap-save-btn"
+              class="rex-primary rounded-md px-2.5 py-1"
+            >
+              Bind
+            </button>
+            <button
+              type="button"
+              phx-click="reset_keymap_overrides"
+              data-testid="keymap-reset-btn"
+              class="rex-control rounded-md px-2.5 py-1"
+            >
+              Reset
+            </button>
+          </.form>
+        </div>
+        <div id="keymap-bindings" data-preserve-scroll class="flex-1 overflow-y-auto p-4 space-y-2">
+          <div
+            :for={b <- Keymap.defaults()}
+            class="flex items-center justify-between border-b rex-border pb-1.5"
+          >
+            <span class="font-mono">{b.action_id}</span>
+            <span class="flex items-center gap-2">
+              <span
+                :if={is_nil(b.prefix) && Map.has_key?(@keymap_overrides, b.action_id)}
+                class="rex-badge-accent rounded px-1.5 py-0.5 text-[10px] font-mono"
+              >
+                {@keymap_overrides[b.action_id]}
+              </span>
+              <span class="text-[10px] uppercase rex-text-muted">{b.context}</span>
+              <kbd class="rex-kbd rounded px-1.5 py-0.5 font-mono text-[11px]">
+                {if b.prefix, do: "#{b.prefix} → #{b.combo}", else: b.combo}
+              </kbd>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+    """
+  end
 
   attr :open, :boolean, required: true
   attr :scripts, :any, required: true
@@ -356,12 +480,23 @@ defmodule RexWebWeb.WorkspacePanels do
                 id={"custom-script-message-row-#{key}"}
                 class="space-y-1"
               >
-                <label
-                  for={"custom-script-message-#{key}"}
-                  class="block text-[11px] font-medium rex-text-secondary"
-                >
-                  {if index == 1, do: "Additional message", else: "Additional message #{index}"}
-                </label>
+                <div class="flex items-center justify-between gap-2">
+                  <label
+                    for={"custom-script-message-#{key}"}
+                    class="block text-[11px] font-medium rex-text-secondary"
+                  >
+                    {if index == 1, do: "Additional message", else: "Additional message #{index}"}
+                  </label>
+                  <button
+                    :if={map_size(@form[:script_messages].value) > 1}
+                    type="button"
+                    phx-click="remove_custom_script_message"
+                    phx-value-key={key}
+                    class="rex-quiet-control rounded px-1.5 py-0.5 text-[10px] cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                </div>
                 <textarea
                   id={"custom-script-message-#{key}"}
                   name={"#{@form[:script_messages].name}[#{key}]"}
@@ -456,7 +591,10 @@ defmodule RexWebWeb.WorkspacePanels do
               <button
                 type="submit"
                 disabled={
-                  not @ready or not Enum.any?(@harnesses, &(&1["id"] == @form[:harness_id].value))
+                  not @ready or
+                    not Enum.any?(@harnesses, &(&1["id"] == @form[:harness_id].value)) or
+                    (@form[:destination].value != "" and
+                       not Enum.any?(@sessions, &(&1.id == @form[:destination].value)))
                 }
                 phx-disable-with="Launching…"
                 class="rex-primary min-h-8 rounded-lg px-3.5 cursor-pointer"
@@ -631,10 +769,17 @@ defmodule RexWebWeb.WorkspacePanels do
           >
             {@ghostty_import_notice}
           </div>
-          <form phx-submit="import_ghostty_theme" class="space-y-2">
+          <.form
+            for={%{}}
+            id="ghostty-theme-import-form"
+            phx-submit="import_ghostty_theme"
+            class="space-y-2"
+          >
             <textarea
+              id="ghostty-theme-textarea"
               name="theme_text"
               rows="3"
+              aria-label="Ghostty theme text"
               placeholder="background = #1e1e2e\nforeground = #cdd6f4\ncursor-color = #f5e0dc"
               data-testid="ghostty-theme-textarea"
               class="rex-input w-full rounded-md p-2 font-mono text-[11px]"
@@ -648,7 +793,7 @@ defmodule RexWebWeb.WorkspacePanels do
                 Import Theme
               </button>
             </div>
-          </form>
+          </.form>
         </div>
       </div>
     </div>
@@ -935,6 +1080,38 @@ defmodule RexWebWeb.WorkspacePanels do
               />
             </label>
 
+            <div
+              :if={
+                @editing_host &&
+                  (Map.get(@editing_host, :has_identity_file) ||
+                     Map.get(@editing_host, :has_remote_socket_path) ||
+                     (@host_form_kind == "ssh" && Map.get(@editing_host, :has_expected_host_id)))
+              }
+              class="flex flex-wrap items-center gap-3 text-[10px] rex-text-muted"
+            >
+              <label
+                :if={Map.get(@editing_host, :has_identity_file)}
+                class="inline-flex items-center gap-1 cursor-pointer"
+              >
+                <input type="checkbox" name="host[clear_identity_file]" value="true" />
+                <span>Clear key path</span>
+              </label>
+              <label
+                :if={Map.get(@editing_host, :has_remote_socket_path)}
+                class="inline-flex items-center gap-1 cursor-pointer"
+              >
+                <input type="checkbox" name="host[clear_remote_socket_path]" value="true" />
+                <span>Clear remote socket</span>
+              </label>
+              <label
+                :if={@host_form_kind == "ssh" && Map.get(@editing_host, :has_expected_host_id)}
+                class="inline-flex items-center gap-1 cursor-pointer"
+              >
+                <input type="checkbox" name="host[clear_expected_host_id]" value="true" />
+                <span>Clear pinned ID</span>
+              </label>
+            </div>
+
             <div class="flex justify-end gap-2 pt-1">
               <button
                 type="button"
@@ -1005,7 +1182,7 @@ defmodule RexWebWeb.WorkspacePanels do
                     Tunnel:
                     <span class="font-mono rex-text-secondary">{@ssh_statuses[host.id].status}</span>
                     <span :if={@ssh_statuses[host.id].error} class="text-[var(--rex-danger-text)]">
-                      ({inspect(@ssh_statuses[host.id].error)})
+                      ({format_ssh_status_error(@ssh_statuses[host.id].error)})
                     </span>
                   </div>
                 </div>
@@ -1061,6 +1238,7 @@ defmodule RexWebWeb.WorkspacePanels do
                   type="button"
                   phx-click="reset_ssh_trust"
                   phx-value-host_id={host.id}
+                  data-confirm={"Reset stored SSH host-key trust for #{host.name}?"}
                   data-testid={"reset-trust-#{host.id}"}
                   class="rex-badge-warn rounded-md px-2 py-0.5 text-[10px] hover:opacity-85 cursor-pointer"
                 >
@@ -1090,6 +1268,7 @@ defmodule RexWebWeb.WorkspacePanels do
                   type="button"
                   phx-click="remove_host_profile"
                   phx-value-host_id={host.id}
+                  data-confirm={"Remove host profile #{host.name}?"}
                   data-testid={"remove-host-#{host.id}"}
                   class="rex-btn-danger rounded-md px-2 py-0.5 text-[10px] cursor-pointer"
                 >
@@ -1173,7 +1352,7 @@ defmodule RexWebWeb.WorkspacePanels do
             <button
               :for={
                 {val, label, dot_class, count} <- [
-                  {"all", "All", nil, length(@activity_entries)},
+                  {"all", "All", nil, nil},
                   {"working", "Working", "bg-sky-400", @activity_counts.working},
                   {"attention", "Attention", "bg-amber-400", @activity_counts.attention},
                   {"finished", "Done", "bg-emerald-400", @activity_counts.finished}
@@ -1364,24 +1543,33 @@ defmodule RexWebWeb.WorkspacePanels do
                 Refresh Ports
               </button>
             </div>
-            <form phx-submit="create_loopback_forward" class="flex items-center gap-2">
+            <.form
+              for={%{}}
+              id="create-loopback-forward-form"
+              phx-submit="create_loopback_forward"
+              class="flex items-center gap-2"
+            >
               <input
+                id="forward-target-port"
                 type="number"
                 name="target_port"
                 min="1"
                 max="65535"
                 placeholder="Target port (e.g. 3000)"
+                aria-label="Target port"
                 required
                 data-testid="forward-target-port"
                 class="rex-input flex-1 rounded-lg px-2.5 py-1.5"
               />
               <input
+                id="forward-listen-port"
                 type="number"
                 name="listen_port"
                 min="0"
                 max="65535"
                 value="0"
                 placeholder="Local port (0=auto)"
+                aria-label="Local listen port"
                 data-testid="forward-listen-port"
                 class="rex-input w-32 rounded-lg px-2.5 py-1.5"
               />
@@ -1393,7 +1581,7 @@ defmodule RexWebWeb.WorkspacePanels do
               >
                 Add Forward
               </button>
-            </form>
+            </.form>
             <p class="text-[10px] rex-text-muted">
               Reverse forwarding and same-origin iframe previews are disabled to preserve RexWeb's CSP and cookie origin boundary.
             </p>
@@ -1467,11 +1655,18 @@ defmodule RexWebWeb.WorkspacePanels do
               <code class="font-mono">/downloads/:token</code>
               link. Uploads remain blocked pending a safe no-overwrite SDK contract.
             </p>
-            <form phx-submit="start_file_download" class="flex items-center gap-2">
+            <.form
+              for={%{}}
+              id="start-file-download-form"
+              phx-submit="start_file_download"
+              class="flex items-center gap-2"
+            >
               <input
+                id="download-remote-path"
                 type="text"
                 name="remote_path"
                 placeholder="/absolute/path/to/file.log"
+                aria-label="Remote file path"
                 data-testid="download-path-input"
                 class="rex-input flex-1 rounded-lg px-2.5 py-1.5 font-mono"
               />
@@ -1483,7 +1678,7 @@ defmodule RexWebWeb.WorkspacePanels do
               >
                 Download
               </button>
-            </form>
+            </.form>
 
             <div
               :if={@transfers != []}
@@ -1692,4 +1887,9 @@ defmodule RexWebWeb.WorkspacePanels do
   end
 
   defp activity_state_key(_), do: "other"
+
+  defp format_ssh_status_error({:host_key_changed, _}), do: "host_key_changed"
+  defp format_ssh_status_error(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp format_ssh_status_error(reason) when is_binary(reason), do: reason
+  defp format_ssh_status_error(_), do: "tunnel_error"
 end

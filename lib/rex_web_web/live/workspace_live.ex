@@ -19,12 +19,10 @@ defmodule RexWebWeb.WorkspaceLive do
   alias RexWeb.Activity.Reducer, as: ActivityReducer
   alias RexWeb.Activity.Service, as: ActivityService
   alias RexWeb.Forwards.Manager, as: ForwardManager
-  alias RexWeb.SSH.Manager, as: SSHManager
   alias RexWeb.Transfers.Manager, as: TransferManager
 
   alias RexWeb.{
     Auth,
-    CustomScripts,
     HostRegistry,
     Layout,
     Preferences,
@@ -32,15 +30,31 @@ defmodule RexWebWeb.WorkspaceLive do
     WorkspaceController
   }
 
+  alias RexWebWeb.WorkspaceLive.{HostHandlers, ScriptHandlers}
+
+  @script_events ScriptHandlers.events()
+  @host_events HostHandlers.events()
+
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
     default_host = HostRegistry.default_host_id()
+    requested_host = Map.get(params, "host_id")
+
+    initial_host =
+      if is_binary(requested_host) do
+        case HostRegistry.fetch_enabled(requested_host) do
+          {:ok, _} -> requested_host
+          {:error, _} -> default_host
+        end
+      else
+        default_host
+      end
 
     socket =
       socket
       |> assign(:page_title, "RexWeb")
       |> assign(:controller, nil)
-      |> assign(:connection_status, if(default_host, do: :connecting, else: :disconnected))
+      |> assign(:connection_status, if(initial_host, do: :connecting, else: :disconnected))
       |> assign(:connection_error, nil)
       |> assign(:server_version, nil)
       |> assign(:sessions, [])
@@ -77,7 +91,7 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:script_harnesses, [])
       |> stream(:custom_scripts, [], dom_id: &"custom-script-#{&1["id"]}")
       |> stream(:script_harnesses_list, [], dom_id: &"script-harness-#{&1["id"]}")
-      |> assign(:selected_host_id, default_host)
+      |> assign(:selected_host_id, initial_host)
       |> assign(:host_generation, 0)
       |> assign(:host_revision, nil)
       |> assign(:pending_focus_block, nil)
@@ -94,28 +108,38 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:ghostty_import_notice, nil)
       |> assign(:host_form_open, false)
       |> assign(:host_form_editing_id, nil)
+      |> assign(:host_form_editing_revision, nil)
       |> assign(:host_form_kind, "ssh")
-      |> assign(:host_form, blank_host_form())
+      |> assign(:host_form, HostHandlers.blank_host_form())
       |> assign(:host_test_results, %{})
       |> assign(:ssh_statuses, %{})
 
     if connected?(socket) do
-      params = get_connect_params(socket) || %{}
+      connect_params = get_connect_params(socket) || %{}
+      url_session = Map.get(params, "session_id")
 
       selected =
-        case params["workspace_session"] do
-          id when is_binary(id) and byte_size(id) <= 128 -> id
-          _ -> nil
+        cond do
+          is_binary(url_session) and byte_size(url_session) <= 128 ->
+            url_session
+
+          is_binary(connect_params["workspace_session"]) and
+              byte_size(connect_params["workspace_session"]) <= 128 ->
+            connect_params["workspace_session"]
+
+          true ->
+            nil
         end
 
       {:ok, ctrl} =
         WorkspaceController.start_link(
           owner_pid: self(),
-          host_id: default_host,
+          host_id: initial_host,
           selected_session_id: selected
         )
 
       Phoenix.PubSub.subscribe(RexWeb.PubSub, ActivityService.topic())
+      :ok = HostRegistry.subscribe()
 
       {:ok, assign(socket, :controller, ctrl)}
     else
@@ -180,9 +204,7 @@ defmodule RexWebWeb.WorkspaceLive do
           end
 
         {:error, reason} ->
-          socket
-          |> switch_controller_host(host_id, nil, nil)
-          |> assign(:error_banner, "Requested host '#{host_id}' is unavailable (#{reason})")
+          assign(socket, :error_banner, "Requested host '#{host_id}' is unavailable (#{reason})")
       end
 
     {:noreply, socket}
@@ -219,69 +241,20 @@ defmodule RexWebWeb.WorkspaceLive do
 
   defp maybe_apply_deep_link(socket, _params, _pending_dest), do: socket
 
-  # --- Async SSH Operations ---
+  # --- Async SSH & Port Operations ---
 
   @impl true
-  def handle_async({:test_host_connection, host_id}, {:ok, outcome}, socket) do
-    result =
-      case outcome do
-        {:ok, info} ->
-          Map.put(info, :status, :ok)
-
-        {:pending_host_key, key_info} ->
-          %{status: :pending_host_key, key_info: key_info}
-
-        {:error, reason} ->
-          %{status: :error, message: format_host_error(reason)}
-      end
-
-    {:noreply,
-     socket
-     |> assign(:hosts, HostRegistry.list_public())
-     |> assign(:ssh_statuses, safe_ssh_statuses())
-     |> assign(:host_test_results, Map.put(socket.assigns.host_test_results, host_id, result))
-     |> assign(:panel_notice, nil)
-     |> assign(:panel_error, nil)}
+  def handle_async({tag, _host_id} = name, outcome, socket)
+      when tag in [:test_host_connection, :connect_ssh_host] do
+    HostHandlers.handle_async(name, outcome, socket)
   end
 
-  def handle_async({:test_host_connection, host_id}, {:exit, reason}, socket) do
-    result = %{status: :error, message: format_host_error(reason)}
-
-    {:noreply,
-     socket
-     |> assign(:hosts, HostRegistry.list_public())
-     |> assign(:ssh_statuses, safe_ssh_statuses())
-     |> assign(:host_test_results, Map.put(socket.assigns.host_test_results, host_id, result))
-     |> assign(:panel_notice, nil)
-     |> assign(:panel_error, nil)}
+  def handle_async(:load_detected_ports, {:ok, ports}, socket) when is_list(ports) do
+    {:noreply, assign(socket, :detected_ports, ports)}
   end
 
-  def handle_async({:connect_ssh_host, host_id}, {:ok, {:ok, _local_sock}}, socket) do
-    if socket.assigns.selected_host_id == host_id && socket.assigns.controller do
-      _ = WorkspaceController.refresh(socket.assigns.controller)
-    end
-
-    {:noreply,
-     socket
-     |> assign(:ssh_statuses, safe_ssh_statuses())
-     |> assign(:panel_error, nil)
-     |> assign(:panel_notice, "Connected SSH tunnel for '#{host_id}'.")}
-  end
-
-  def handle_async({:connect_ssh_host, _host_id}, {:ok, {:error, reason}}, socket) do
-    {:noreply,
-     socket
-     |> assign(:ssh_statuses, safe_ssh_statuses())
-     |> assign(:panel_error, format_host_error(reason))
-     |> assign(:panel_notice, nil)}
-  end
-
-  def handle_async({:connect_ssh_host, _host_id}, {:exit, reason}, socket) do
-    {:noreply,
-     socket
-     |> assign(:ssh_statuses, safe_ssh_statuses())
-     |> assign(:panel_error, format_host_error(reason))
-     |> assign(:panel_notice, nil)}
+  def handle_async(:load_detected_ports, _other, socket) do
+    {:noreply, assign(socket, :detected_ports, [])}
   end
 
   # --- Controller State Push ---
@@ -332,6 +305,13 @@ defmodule RexWebWeb.WorkspaceLive do
 
       {:noreply, socket}
     end
+  end
+
+  def handle_info({:host_profile_changed, _host_id, _revision}, socket) do
+    {:noreply,
+     socket
+     |> assign(:hosts, HostRegistry.list_public())
+     |> assign(:ssh_statuses, HostHandlers.safe_ssh_statuses())}
   end
 
   def handle_info({:global_activity_update, reducer}, socket) do
@@ -734,6 +714,14 @@ defmodule RexWebWeb.WorkspaceLive do
         :ok ->
           {:noreply, socket}
 
+        {:error, :outcome_unknown} ->
+          {:noreply,
+           assign(
+             socket,
+             :error_banner,
+             "Resize split outcome is unknown. Verify layout before retrying."
+           )}
+
         {:error, reason} ->
           {:noreply, assign(socket, :error_banner, "Resize split failed: #{reason}")}
       end
@@ -792,14 +780,23 @@ defmodule RexWebWeb.WorkspaceLive do
       is_nil(socket.assigns.controller) ->
         {:noreply, assign(socket, :error_banner, "Workspace not connected")}
 
-      trimmed == "" or byte_size(trimmed) > 120 ->
+      trimmed == "" or byte_size(trimmed) > 120 or not String.valid?(trimmed) or
+          Regex.match?(~r/[\x00-\x1F\x7F]/, trimmed) ->
         {:noreply,
-         assign(socket, :error_banner, "Rename session failed: label must be 1–120 bytes")}
+         assign(socket, :error_banner, "Rename session failed: label must be 1–120 valid bytes")}
 
       true ->
         case WorkspaceController.rename_session(socket.assigns.controller, sid, trimmed) do
           :ok ->
             {:noreply, socket |> assign(:renaming_session_id, nil) |> assign(:error_banner, nil)}
+
+          {:error, :outcome_unknown} ->
+            {:noreply,
+             assign(
+               socket,
+               :error_banner,
+               "Rename session outcome is unknown. Verify before retrying."
+             )}
 
           {:error, reason} ->
             {:noreply, assign(socket, :error_banner, "Rename session failed: #{reason}")}
@@ -825,13 +822,23 @@ defmodule RexWebWeb.WorkspaceLive do
       is_nil(socket.assigns.controller) ->
         {:noreply, assign(socket, :error_banner, "Workspace not connected")}
 
-      trimmed == "" or byte_size(trimmed) > 120 ->
-        {:noreply, assign(socket, :error_banner, "Rename tab failed: label must be 1–120 bytes")}
+      trimmed == "" or byte_size(trimmed) > 120 or not String.valid?(trimmed) or
+          Regex.match?(~r/[\x00-\x1F\x7F]/, trimmed) ->
+        {:noreply,
+         assign(socket, :error_banner, "Rename tab failed: label must be 1–120 valid bytes")}
 
       true ->
         case WorkspaceController.rename_window(socket.assigns.controller, wid, trimmed) do
           :ok ->
             {:noreply, socket |> assign(:renaming_window_id, nil) |> assign(:error_banner, nil)}
+
+          {:error, :outcome_unknown} ->
+            {:noreply,
+             assign(
+               socket,
+               :error_banner,
+               "Rename tab outcome is unknown. Verify before retrying."
+             )}
 
           {:error, reason} ->
             {:noreply, assign(socket, :error_banner, "Rename tab failed: #{reason}")}
@@ -1126,495 +1133,12 @@ defmodule RexWebWeb.WorkspaceLive do
     {:noreply, open_panel(socket, String.to_existing_atom(panel))}
   end
 
-  def handle_event("new_custom_script", _, %{assigns: %{active_panel: :custom_scripts}} = socket) do
-    {:noreply, open_script_form(socket, :edit, nil, %{"harness_id" => ""})}
+  def handle_event(event, params, socket) when event in @script_events do
+    ScriptHandlers.handle_event(event, params, socket)
   end
 
-  def handle_event(
-        "edit_script_harness",
-        params,
-        %{assigns: %{active_panel: :custom_scripts, script_mode: nil}} = socket
-      ) do
-    case Map.fetch(params, "id") do
-      :error ->
-        {:noreply, open_script_form(socket, :harness, nil, %{})}
-
-      {:ok, id} ->
-        case Enum.find(CustomScripts.harnesses(), &(&1["id"] == id)) do
-          nil ->
-            {:noreply, script_list(socket, script_error(:harness_changed))}
-
-          harness ->
-            {:noreply, open_script_form(socket, :harness, harness, Map.drop(harness, ["id"]))}
-        end
-    end
-  end
-
-  def handle_event(
-        "save_script_harness",
-        %{"script" => params},
-        %{assigns: %{active_panel: :custom_scripts, script_mode: :harness}} = socket
-      )
-      when is_map(params) do
-    case CustomScripts.save_harness(socket.assigns.script_selection, params) do
-      :ok -> {:noreply, script_list(socket)}
-      {:error, reason} -> {:noreply, script_form_error(socket, params, reason)}
-    end
-  end
-
-  def handle_event(
-        "delete_script_harness",
-        _,
-        %{
-          assigns: %{
-            active_panel: :custom_scripts,
-            script_mode: :harness,
-            script_selection: %{} = harness
-          }
-        } = socket
-      ) do
-    case CustomScripts.delete_harness(harness) do
-      :ok ->
-        {:noreply, script_list(socket)}
-
-      {:error, :harness_changed} ->
-        {:noreply, script_list(socket, script_error(:harness_changed))}
-
-      {:error, _} ->
-        {:noreply, assign(socket, :panel_error, "Could not delete the coding harness.")}
-    end
-  end
-
-  def handle_event(
-        "select_custom_script",
-        %{"id" => id, "mode" => mode},
-        %{assigns: %{active_panel: :custom_scripts}} = socket
-      )
-      when mode in ["edit", "run"] do
-    socket = assign(socket, :script_harnesses, CustomScripts.harnesses())
-
-    socket =
-      case Enum.find(CustomScripts.list(), &(&1["id"] == id)) do
-        nil ->
-          script_list(socket, "This script was deleted in another tab.")
-
-        script when mode == "edit" ->
-          fields =
-            script
-            |> Map.take(["title", "script_prompt"])
-            |> Map.put(
-              "harness_id",
-              script_default_harness(script, socket.assigns.script_harnesses)
-            )
-
-          open_script_form(socket, :edit, script, fields)
-
-        script ->
-          destination = socket.assigns.selected_session_id || ""
-
-          open_script_form(socket, :run, script, %{
-            "destination" => destination,
-            "harness_id" => script_default_harness(script, socket.assigns.script_harnesses),
-            "script_messages" => CustomScripts.draft_messages(nil)
-          })
-      end
-
-    {:noreply, socket}
-  end
-
-  def handle_event(
-        "cancel_custom_script",
-        _,
-        %{assigns: %{active_panel: :custom_scripts}} = socket
-      ) do
-    {:noreply, script_list(socket)}
-  end
-
-  def handle_event(
-        "save_custom_script",
-        %{"script" => params},
-        %{assigns: %{active_panel: :custom_scripts, script_mode: :edit}} = socket
-      )
-      when is_map(params) do
-    case CustomScripts.save(socket.assigns.script_selection, params) do
-      :ok ->
-        {:noreply, script_list(socket)}
-
-      {:error, reason} ->
-        {:noreply, script_form_error(socket, params, reason)}
-    end
-  end
-
-  def handle_event(
-        "change_custom_script_run",
-        %{"script" => params},
-        %{assigns: %{active_panel: :custom_scripts, script_mode: :run}} = socket
-      )
-      when is_map(params) do
-    fields = Map.merge(socket.assigns.script_form.params, script_form_fields(params))
-    {:noreply, assign(socket, script_form: to_form(fields, as: :script), panel_error: nil)}
-  end
-
-  def handle_event(
-        "append_custom_script_message",
-        _,
-        %{assigns: %{active_panel: :custom_scripts, script_mode: :run}} = socket
-      ) do
-    fields = socket.assigns.script_form.params
-    messages = fields["script_messages"]
-    key = Enum.find(CustomScripts.message_keys(), &(not Map.has_key?(messages, &1)))
-
-    fields =
-      if key, do: Map.put(fields, "script_messages", Map.put(messages, key, "")), else: fields
-
-    {:noreply, assign(socket, :script_form, to_form(fields, as: :script))}
-  end
-
-  def handle_event(
-        "delete_custom_script",
-        _,
-        %{
-          assigns: %{
-            active_panel: :custom_scripts,
-            script_mode: :edit,
-            script_selection: %{} = script
-          }
-        } = socket
-      ) do
-    case CustomScripts.delete(script) do
-      :ok -> {:noreply, script_list(socket)}
-      {:error, :script_changed} -> {:noreply, script_list(socket, script_error(:script_changed))}
-      {:error, _} -> {:noreply, assign(socket, :panel_error, "Could not delete the script.")}
-    end
-  end
-
-  def handle_event(
-        "launch_custom_script",
-        %{"script" => params},
-        %{assigns: %{active_panel: :custom_scripts, script_mode: :run, script_selection: script}} =
-          socket
-      )
-      when is_map(params) do
-    harnesses = CustomScripts.harnesses()
-    harness = Enum.find(harnesses, &(&1["id"] == params["harness_id"]))
-
-    with true <- script in CustomScripts.list(),
-         {:ok, harness} <- current_script_harness(harness, socket.assigns.script_harnesses),
-         {:ok, command} <-
-           CustomScripts.command(
-             harness,
-             script,
-             CustomScripts.draft_messages(params["script_messages"])
-           ),
-         {:ok, destination} <- script_destination(params["destination"], socket.assigns.sessions),
-         {:ok, cwd_opts} <- script_cwd(params["cwd"]),
-         ctrl when is_pid(ctrl) <- socket.assigns.controller,
-         :ok <-
-           WorkspaceController.launch_script(
-             ctrl,
-             destination,
-             [label: script["title"], command: command] ++ cwd_opts
-           ) do
-      {:noreply, socket |> script_list() |> assign(:active_panel, nil)}
-    else
-      false ->
-        {:noreply, script_list(socket, script_error(:script_changed))}
-
-      {:error, :outcome_unknown} ->
-        {:noreply, script_list(socket, script_error(:outcome_unknown))}
-
-      {:error, :harness_changed} ->
-        {:noreply,
-         socket
-         |> assign(:script_harnesses, harnesses)
-         |> script_form_error(params, :harness_changed)}
-
-      {:error, reason} ->
-        {:noreply, script_form_error(socket, params, reason)}
-
-      _ ->
-        {:noreply, script_form_error(socket, params, :not_connected)}
-    end
-  end
-
-  def handle_event(event, _, socket)
-      when event in [
-             "new_custom_script",
-             "select_custom_script",
-             "cancel_custom_script",
-             "save_custom_script",
-             "delete_custom_script",
-             "edit_script_harness",
-             "save_script_harness",
-             "delete_script_harness",
-             "change_custom_script_run",
-             "append_custom_script_message",
-             "launch_custom_script"
-           ],
-      do: {:noreply, socket}
-
-  # --- M28 / M30 Settings -> Hosts Management ---
-
-  def handle_event("open_add_host_form", _params, socket) do
-    {:noreply,
-     socket
-     |> assign(:host_form_open, true)
-     |> assign(:host_form_editing_id, nil)
-     |> assign(:host_form_kind, "ssh")
-     |> assign(:host_form, blank_host_form("ssh"))
-     |> assign(:panel_error, nil)
-     |> assign(:panel_notice, nil)}
-  end
-
-  def handle_event("open_edit_host_form", %{"host_id" => host_id}, socket) do
-    case HostRegistry.fetch(host_id) do
-      {:ok, profile} ->
-        kind_str = Atom.to_string(profile.kind)
-
-        # Browser-safe fields only: never pre-fill server-side socket_path,
-        # identity_file, known_hosts_path, or remote_socket_path.
-        form =
-          to_form(
-            %{
-              "id" => profile.id,
-              "name" => profile.name,
-              "kind" => kind_str,
-              "socket_path" => "",
-              "expected_host_id" => "",
-              "ssh_host" => profile.ssh_host || "",
-              "ssh_user" => profile.ssh_user || "",
-              "ssh_port" => Integer.to_string(profile.ssh_port || 22),
-              "remote_socket_path" => "",
-              "identity_file" => "",
-              "known_hosts_path" => "",
-              "use_ssh_agent" => if(profile.use_ssh_agent, do: "true", else: "false")
-            },
-            as: :host
-          )
-
-        {:noreply,
-         socket
-         |> assign(:host_form_open, true)
-         |> assign(:host_form_editing_id, profile.id)
-         |> assign(:host_form_kind, kind_str)
-         |> assign(:host_form, form)
-         |> assign(:panel_error, nil)
-         |> assign(:panel_notice, nil)}
-
-      {:error, _} ->
-        {:noreply, assign(socket, :panel_error, "Host '#{host_id}' not found.")}
-    end
-  end
-
-  def handle_event("close_host_form", _params, socket) do
-    {:noreply,
-     socket
-     |> assign(:host_form_open, false)
-     |> assign(:host_form_editing_id, nil)
-     |> assign(:panel_error, nil)}
-  end
-
-  def handle_event("change_host_form_kind", %{"host" => params}, socket) when is_map(params) do
-    kind = Map.get(params, "kind", socket.assigns.host_form_kind)
-
-    {:noreply,
-     socket
-     |> assign(:host_form_kind, kind)
-     |> assign(:host_form, to_form(params, as: :host))}
-  end
-
-  def handle_event("save_host_profile", %{"host" => params}, socket) when is_map(params) do
-    editing_id = socket.assigns.host_form_editing_id
-
-    merged =
-      case editing_id && HostRegistry.fetch(editing_id) do
-        {:ok, existing} ->
-          %{
-            "id" => existing.id,
-            "name" => Map.get(params, "name", existing.name),
-            "kind" => Map.get(params, "kind", Atom.to_string(existing.kind)),
-            "enabled" => existing.enabled?,
-            "socket_path" => keep_existing_if_blank(params["socket_path"], existing.socket_path),
-            "expected_host_id" =>
-              keep_existing_if_blank(params["expected_host_id"], existing.expected_host_id),
-            "ssh_host" => Map.get(params, "ssh_host", existing.ssh_host),
-            "ssh_user" => Map.get(params, "ssh_user", existing.ssh_user),
-            "ssh_port" => Map.get(params, "ssh_port", existing.ssh_port),
-            "remote_socket_path" =>
-              keep_existing_if_blank(params["remote_socket_path"], existing.remote_socket_path),
-            "identity_file" =>
-              keep_existing_if_blank(params["identity_file"], existing.identity_file),
-            "known_hosts_path" =>
-              keep_existing_if_blank(params["known_hosts_path"], existing.known_hosts_path),
-            "use_ssh_agent" => Map.get(params, "use_ssh_agent") in ["true", true]
-          }
-
-        _ ->
-          Map.put(params, "use_ssh_agent", Map.get(params, "use_ssh_agent") in ["true", true])
-      end
-
-    case HostRegistry.put_profile(merged) do
-      {:ok, profile} ->
-        {:noreply,
-         socket
-         |> assign(:hosts, HostRegistry.list_public())
-         |> assign(:ssh_statuses, safe_ssh_statuses())
-         |> assign(:host_form_open, false)
-         |> assign(:host_form_editing_id, nil)
-         |> assign(:panel_error, nil)
-         |> assign(:host_test_results, Map.delete(socket.assigns.host_test_results, profile.id))
-         |> assign(:panel_notice, "Saved host '#{profile.name}'.")}
-
-      {:error, reason} ->
-        {:noreply,
-         socket
-         |> assign(:host_form, to_form(params, as: :host))
-         |> assign(:panel_error, format_host_error(reason))
-         |> assign(:panel_notice, nil)}
-    end
-  end
-
-  def handle_event("remove_host_profile", %{"host_id" => host_id}, socket) do
-    case HostRegistry.remove_profile(host_id) do
-      :ok ->
-        {:noreply,
-         socket
-         |> assign(:hosts, HostRegistry.list_public())
-         |> assign(:ssh_statuses, safe_ssh_statuses())
-         |> assign(:host_test_results, Map.delete(socket.assigns.host_test_results, host_id))
-         |> assign(:panel_error, nil)
-         |> assign(:panel_notice, "Removed host '#{host_id}'.")}
-
-      {:error, reason} ->
-        {:noreply,
-         socket
-         |> assign(:panel_error, format_host_error(reason))
-         |> assign(:panel_notice, nil)}
-    end
-  end
-
-  def handle_event("set_default_host", %{"host_id" => host_id}, socket) do
-    case HostRegistry.set_default_host(host_id) do
-      :ok ->
-        {:noreply,
-         socket
-         |> assign(:hosts, HostRegistry.list_public())
-         |> assign(:panel_error, nil)
-         |> assign(:panel_notice, "Default host set to '#{host_id}'.")}
-
-      {:error, reason} ->
-        {:noreply,
-         socket
-         |> assign(:panel_error, format_host_error(reason))
-         |> assign(:panel_notice, nil)}
-    end
-  end
-
-  def handle_event("test_host_connection", %{"host_id" => host_id}, socket) do
-    {:noreply,
-     socket
-     |> assign(:panel_error, nil)
-     |> assign(:panel_notice, "Testing connection to '#{host_id}'…")
-     |> start_async({:test_host_connection, host_id}, fn -> SSHManager.test_host(host_id) end)}
-  end
-
-  def handle_event("approve_ssh_host_key", %{"host_id" => host_id}, socket) do
-    # Strictly use the server-stored pending key_info; never trust client-supplied key material
-    case Map.get(socket.assigns.host_test_results, host_id) do
-      %{status: :pending_host_key, key_info: key_info} ->
-        case SSHManager.approve_host_key(host_id, key_info) do
-          :ok ->
-            {:noreply,
-             socket
-             |> assign(
-               :host_test_results,
-               Map.delete(socket.assigns.host_test_results, host_id)
-             )
-             |> assign(:panel_error, nil)
-             |> assign(
-               :panel_notice,
-               "Approved SSH host key for '#{host_id}'. Click Test or Connect to continue."
-             )}
-
-          {:error, reason} ->
-            {:noreply, assign(socket, :panel_error, format_host_error(reason))}
-        end
-
-      _ ->
-        {:noreply,
-         assign(socket, :panel_error, "No pending SSH host key to approve for '#{host_id}'.")}
-    end
-  end
-
-  def handle_event(
-        "pin_rex_host_id",
-        %{"host_id" => host_id, "observed_host_id" => observed_id},
-        socket
-      ) do
-    with %{status: :ok, observed_host_id: ^observed_id, revision: revision} <-
-           Map.get(socket.assigns.host_test_results, host_id),
-         {:ok, %{revision: ^revision} = existing} <- HostRegistry.fetch(host_id),
-         updated <-
-           existing
-           |> RexWeb.HostProfile.to_storage_map()
-           |> then(fn m ->
-             Map.merge(m.config, %{
-               "id" => existing.id,
-               "name" => existing.name,
-               "kind" => Atom.to_string(existing.kind),
-               "enabled" => existing.enabled?,
-               "expected_host_id" => observed_id
-             })
-           end),
-         {:ok, _} <- HostRegistry.put_profile_if_current(updated, revision) do
-      {:noreply,
-       socket
-       |> assign(:hosts, HostRegistry.list_public())
-       |> assign(:panel_error, nil)
-       |> assign(:host_test_results, Map.delete(socket.assigns.host_test_results, host_id))
-       |> assign(:panel_notice, "Pinned Rex host identity for '#{host_id}'.")}
-    else
-      _ ->
-        {:noreply,
-         assign(
-           socket,
-           :panel_error,
-           "Unable to pin Rex host identity; re-run Test Connection first."
-         )}
-    end
-  end
-
-  def handle_event("reset_ssh_trust", %{"host_id" => host_id}, socket) do
-    case SSHManager.reset_host_trust(host_id) do
-      :ok ->
-        {:noreply,
-         socket
-         |> assign(:ssh_statuses, safe_ssh_statuses())
-         |> assign(:host_test_results, Map.delete(socket.assigns.host_test_results, host_id))
-         |> assign(:panel_error, nil)
-         |> assign(:panel_notice, "Reset SSH host-key trust for '#{host_id}'.")}
-
-      {:error, reason} ->
-        {:noreply, assign(socket, :panel_error, format_host_error(reason))}
-    end
-  end
-
-  def handle_event("connect_ssh_host", %{"host_id" => host_id}, socket) do
-    {:noreply,
-     socket
-     |> assign(:panel_error, nil)
-     |> assign(:panel_notice, "Connecting SSH tunnel for '#{host_id}'…")
-     |> start_async({:connect_ssh_host, host_id}, fn -> SSHManager.ensure_tunnel(host_id) end)}
-  end
-
-  def handle_event("disconnect_ssh_host", %{"host_id" => host_id}, socket) do
-    :ok = SSHManager.disconnect(host_id)
-
-    {:noreply,
-     socket
-     |> assign(:ssh_statuses, safe_ssh_statuses())
-     |> assign(:panel_error, nil)
-     |> assign(:panel_notice, "Disconnected SSH tunnel for '#{host_id}'.")}
+  def handle_event(event, params, socket) when event in @host_events do
+    HostHandlers.handle_event(event, params, socket)
   end
 
   @impl true
@@ -1751,16 +1275,7 @@ defmodule RexWebWeb.WorkspaceLive do
 
   @impl true
   def handle_event("refresh_detected_ports", _params, socket) do
-    detected =
-      with ctrl when is_pid(ctrl) <- socket.assigns.controller,
-           %{focused_block_id: bid} when is_binary(bid) <- socket.assigns.active_window,
-           {:ok, ports} <- WorkspaceController.terminal_ports(ctrl, bid) do
-        ports
-      else
-        _ -> []
-      end
-
-    {:noreply, assign(socket, :detected_ports, detected)}
+    {:noreply, start_detected_ports_async(socket)}
   end
 
   @impl true
@@ -1768,7 +1283,8 @@ defmodule RexWebWeb.WorkspaceLive do
         "create_loopback_forward",
         %{"target_port" => tp_str, "listen_port" => lp_str},
         socket
-      ) do
+      )
+      when is_binary(tp_str) and is_binary(lp_str) do
     with {tp, ""} <- Integer.parse(String.trim(tp_str)),
          {lp, ""} <- Integer.parse(String.trim(lp_str)),
          {:ok, fwd} <-
@@ -1830,13 +1346,9 @@ defmodule RexWebWeb.WorkspaceLive do
   end
 
   @impl true
-  def handle_event("start_file_download", %{"remote_path" => path}, socket) do
-    focused_block =
-      case socket.assigns.active_window do
-        %{focused_block_id: id} when is_binary(id) -> id
-        %{terminal_ids: [first | _]} -> first
-        _ -> nil
-      end
+  def handle_event("start_file_download", %{"remote_path" => path}, socket)
+      when is_binary(path) do
+    focused_block = Layout.focused_terminal_id(socket.assigns.active_window)
 
     case TransferManager.start_download(
            socket.assigns.session_token || "",
@@ -1920,6 +1432,9 @@ defmodule RexWebWeb.WorkspaceLive do
   end
 
   @impl true
+  def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  @impl true
   def render(assigns) do
     activity_counts = ActivityReducer.counts(assigns.activity_index)
     enabled_hosts = Enum.filter(assigns.hosts, & &1.enabled?)
@@ -1935,6 +1450,63 @@ defmodule RexWebWeb.WorkspaceLive do
         pane_statuses
       )
 
+    active_window = assigns.active_window
+    tiled_tree = active_window && (Map.get(active_window, :full_tree) || active_window.tree)
+
+    effective_tiled_focus_id =
+      cond do
+        is_nil(active_window) ->
+          nil
+
+        is_binary(active_window.focused_block_id) and
+            Layout.contains_block?(tiled_tree, active_window.focused_block_id) ->
+          active_window.focused_block_id
+
+        true ->
+          Layout.first_leaf_id(tiled_tree) || active_window.focused_block_id
+      end
+
+    mobile_pane_ids =
+      case active_window do
+        nil ->
+          []
+
+        %{tiled_zoomed_block_id: zoomed_id} when is_binary(zoomed_id) ->
+          floating_tids =
+            active_window.floating_layers
+            |> Enum.reject(&(&1.state == "minimized"))
+            |> Enum.flat_map(& &1.terminal_ids)
+
+          Enum.uniq([zoomed_id | floating_tids])
+
+        win ->
+          tiled_tids =
+            win.tree
+            |> Layout.leaf_ids()
+            |> Enum.filter(&(&1 in win.terminal_ids))
+
+          floating_tids =
+            win.floating_layers
+            |> Enum.reject(&(&1.state == "minimized"))
+            |> Enum.flat_map(& &1.terminal_ids)
+
+          Enum.uniq(tiled_tids ++ floating_tids)
+      end
+
+    activity_entries =
+      if assigns.active_panel == :activity do
+        filtered_activity(assigns.activity_index, assigns.activity_filter)
+      else
+        []
+      end
+
+    keymap_action_ids =
+      if assigns.keymap_open do
+        (["palette.toggle"] ++ Enum.map(Registry.all(), & &1.id)) |> Enum.uniq()
+      else
+        []
+      end
+
     assigns =
       assign(assigns,
         overlay_id: workspace_overlay(assigns),
@@ -1943,7 +1515,13 @@ defmodule RexWebWeb.WorkspaceLive do
         visible_sessions: filter_sessions(assigns.sessions, assigns.session_filter),
         selected_host: Enum.find(assigns.hosts, &(&1.id == assigns.selected_host_id)),
         enabled_hosts: enabled_hosts,
-        activity_counts: activity_counts
+        activity_counts: activity_counts,
+        activity_entries: activity_entries,
+        tiled_tree: tiled_tree,
+        effective_tiled_focus_id: effective_tiled_focus_id,
+        mobile_pane_ids: mobile_pane_ids,
+        focused_terminal_id: Layout.focused_terminal_id(active_window),
+        keymap_action_ids: keymap_action_ids
       )
 
     entries = if assigns.palette_open, do: palette_entries(assigns), else: []
@@ -2244,7 +1822,12 @@ defmodule RexWebWeb.WorkspaceLive do
                   end
                 ]}
               />
-              <form id="sidebar-host-form" phx-change="select_host" class="min-w-0 flex-1">
+              <.form
+                for={%{}}
+                id="sidebar-host-form"
+                phx-change="select_host"
+                class="min-w-0 flex-1"
+              >
                 <select
                   name="host_id"
                   aria-label="Active Rex host"
@@ -2259,7 +1842,7 @@ defmodule RexWebWeb.WorkspaceLive do
                     {h.name}
                   </option>
                 </select>
-              </form>
+              </.form>
             </div>
 
             <button
@@ -2306,7 +1889,7 @@ defmodule RexWebWeb.WorkspaceLive do
           </div>
 
           <div class="px-2.5 pb-2.5">
-            <form id="session-filter-form" phx-change="filter_sessions" role="search">
+            <.form for={%{}} id="session-filter-form" phx-change="filter_sessions" role="search">
               <input
                 type="search"
                 name="query"
@@ -2316,7 +1899,7 @@ defmodule RexWebWeb.WorkspaceLive do
                 data-testid="session-filter-input"
                 class="rex-filter w-full rounded-md px-2.5 py-1 text-base lg:text-xs"
               />
-            </form>
+            </.form>
           </div>
 
           <div
@@ -2358,8 +1941,10 @@ defmodule RexWebWeb.WorkspaceLive do
               >
                 <.ui_icon name={:grip} class="size-3.5" />
               </button>
-              <form
+              <.form
                 :if={@renaming_session_id == session.id}
+                for={%{}}
+                id={"rename-session-form-#{session.id}"}
                 phx-submit="submit_rename_session"
                 data-escape-scope
                 class="flex-1 min-w-0 flex items-center gap-1 px-2 py-1"
@@ -2382,7 +1967,7 @@ defmodule RexWebWeb.WorkspaceLive do
                 >
                   <.ui_icon name={:close} class="size-3.5" />
                 </button>
-              </form>
+              </.form>
               <button
                 :if={@renaming_session_id != session.id}
                 type="button"
@@ -2484,11 +2069,14 @@ defmodule RexWebWeb.WorkspaceLive do
           >
             <div
               id="workspace-tabs"
+              role="tablist"
+              aria-label="Workspace tabs"
               data-preserve-scroll={@selected_session_id}
               class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rex-no-scrollbar"
             >
               <div
                 :for={win <- @view.windows}
+                :key={win.id}
                 id={"workspace-tab-#{win.id}"}
                 draggable="true"
                 data-window-id={win.id}
@@ -2497,8 +2085,10 @@ defmodule RexWebWeb.WorkspaceLive do
                   if(@active_window && @active_window.id == win.id, do: "rex-tab-selected")
                 ]}
               >
-                <form
+                <.form
                   :if={@renaming_window_id == win.id}
+                  for={%{}}
+                  id={"rename-window-form-#{win.id}"}
                   phx-submit="submit_rename_window"
                   data-escape-scope
                   class="flex items-center gap-1 pl-2"
@@ -2508,6 +2098,7 @@ defmodule RexWebWeb.WorkspaceLive do
                     type="text"
                     name="label"
                     value={win.label}
+                    aria-label="Tab name"
                     autofocus
                     class="rex-input w-28 rounded px-1.5 py-0.5 text-xs"
                   />
@@ -2520,10 +2111,14 @@ defmodule RexWebWeb.WorkspaceLive do
                   >
                     <.ui_icon name={:close} class="size-3" />
                   </button>
-                </form>
+                </.form>
                 <button
                   :if={@renaming_window_id != win.id}
                   type="button"
+                  role="tab"
+                  aria-selected={
+                    to_string(not is_nil(@active_window) and @active_window.id == win.id)
+                  }
                   phx-click="select_window"
                   phx-value-window_id={win.id}
                   id={"window-tab-#{win.id}"}
@@ -2601,7 +2196,7 @@ defmodule RexWebWeb.WorkspaceLive do
           </button>
 
           <div
-            :if={@active_window && length(@active_window.terminal_ids) > 1}
+            :if={@active_window && length(@mobile_pane_ids) > 1}
             data-testid="mobile-pane-switcher"
             class="rex-pane-switcher lg:hidden shrink-0 border-b px-2 py-1 flex items-center gap-2 text-xs"
           >
@@ -2611,7 +2206,8 @@ defmodule RexWebWeb.WorkspaceLive do
               class="rex-no-scrollbar flex flex-1 items-center gap-1 overflow-x-auto min-w-0"
             >
               <button
-                :for={{bid, idx} <- Enum.with_index(@active_window.terminal_ids, 1)}
+                :for={{bid, idx} <- Enum.with_index(@mobile_pane_ids, 1)}
+                :key={bid}
                 id={"mobile-pane-#{bid}"}
                 type="button"
                 phx-click="focus_block"
@@ -2707,10 +2303,11 @@ defmodule RexWebWeb.WorkspaceLive do
 
             <.layout_node
               :if={@view && @active_window}
-              node={@active_window.tree}
+              node={@tiled_tree}
               host_id={@selected_host_id}
               session_id={@selected_session_id}
-              focused_block_id={@active_window.focused_block_id}
+              focused_block_id={@effective_tiled_focus_id}
+              zoomed_block_id={@active_window.tiled_zoomed_block_id}
               program_statuses={@pane_statuses}
               search_block_id={@search_block_id}
               search_query={@search_query}
@@ -2724,6 +2321,7 @@ defmodule RexWebWeb.WorkspaceLive do
                   |> Enum.with_index()
                   |> Enum.filter(fn {l, _} -> l.state != "minimized" end)
               }
+              :key={layer.id}
               id={"floating-layer-#{layer.id}"}
               data-testid={"floating-layer-#{layer.id}"}
               phx-hook="FloatingLayerHook"
@@ -2869,113 +2467,13 @@ defmodule RexWebWeb.WorkspaceLive do
           </footer>
         </section>
       </div>
-      <div
-        :if={@keymap_open}
-        id="workspace-keymap-dialog"
-        tabindex="-1"
-        data-dismiss-event="close_keymap"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Keyboard Shortcuts"
-        data-testid="keymap-dialog"
-        class="rex-backdrop fixed inset-0 z-50 backdrop-blur-sm flex items-center justify-center p-4"
-      >
-        <div class="rex-panel w-full max-w-2xl max-h-[80vh] rounded-2xl border flex flex-col overflow-hidden text-xs">
-          <div class="rex-panel-header px-5 py-3.5 border-b flex items-center justify-between">
-            <div>
-              <h2 class="text-sm font-semibold">Keyboard Shortcuts &amp; Modes</h2>
-              <p class="text-[11px] rex-text-muted">
-                Browser-safe defaults. Prefix sequence:
-                <kbd class="rex-kbd rounded px-1 py-0.5 font-mono text-[10px]">Ctrl+Shift+X</kbd>
-                (2s timeout, Esc cancels).
-              </p>
-            </div>
-            <button
-              type="button"
-              phx-click="close_keymap"
-              data-overlay-focus
-              class="rex-control min-h-7 rounded-lg px-2.5 cursor-pointer"
-            >
-              Close
-            </button>
-          </div>
-          <div class="rex-panel-footer px-5 py-3 border-b space-y-2">
-            <div
-              :if={@keymap_error}
-              role="alert"
-              class="rex-alert-error rounded-lg px-2.5 py-1.5"
-            >
-              {@keymap_error}
-            </div>
-            <div
-              :if={@keymap_notice}
-              role="status"
-              class="rex-alert-notice rounded-lg px-2.5 py-1.5"
-            >
-              {@keymap_notice}
-            </div>
-            <form phx-submit="save_keymap_override" class="flex flex-wrap items-center gap-2">
-              <select
-                name="action_id"
-                id="keymap-action-select"
-                data-preserve-choice
-                data-testid="keymap-action-select"
-                class="rex-input flex-1 min-w-[160px] rounded-md px-2 py-1 font-mono"
-              >
-                <option
-                  :for={b <- Keymap.defaults() |> Enum.uniq_by(& &1.action_id)}
-                  value={b.action_id}
-                >
-                  {b.action_id}
-                </option>
-              </select>
-              <input
-                type="text"
-                name="combo"
-                placeholder="e.g. Alt+Shift+U"
-                required
-                data-testid="keymap-combo-input"
-                class="rex-input w-40 rounded-md px-2 py-1 font-mono"
-              />
-              <button
-                type="submit"
-                data-testid="keymap-save-btn"
-                class="rex-primary rounded-md px-2.5 py-1"
-              >
-                Bind
-              </button>
-              <button
-                type="button"
-                phx-click="reset_keymap_overrides"
-                data-testid="keymap-reset-btn"
-                class="rex-control rounded-md px-2.5 py-1"
-              >
-                Reset
-              </button>
-            </form>
-          </div>
-          <div id="keymap-bindings" data-preserve-scroll class="flex-1 overflow-y-auto p-4 space-y-2">
-            <div
-              :for={b <- Keymap.defaults()}
-              class="flex items-center justify-between border-b rex-border pb-1.5"
-            >
-              <span class="font-mono">{b.action_id}</span>
-              <span class="flex items-center gap-2">
-                <span
-                  :if={is_nil(b.prefix) && Map.has_key?(@keymap_overrides, b.action_id)}
-                  class="rex-badge-accent rounded px-1.5 py-0.5 text-[10px] font-mono"
-                >
-                  {@keymap_overrides[b.action_id]}
-                </span>
-                <span class="text-[10px] uppercase rex-text-muted">{b.context}</span>
-                <kbd class="rex-kbd rounded px-1.5 py-0.5 font-mono text-[11px]">
-                  {if b.prefix, do: "#{b.prefix} → #{b.combo}", else: b.combo}
-                </kbd>
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
+      <.keymap_modal
+        open={@keymap_open}
+        keymap_error={@keymap_error}
+        keymap_notice={@keymap_notice}
+        keymap_overrides={@keymap_overrides}
+        action_ids={@keymap_action_ids}
+      />
 
       <.appearance_modal
         open={@active_panel == :appearance}
@@ -3001,7 +2499,7 @@ defmodule RexWebWeb.WorkspaceLive do
         open={@active_panel == :activity}
         hosts={@hosts}
         selected_host_id={@selected_host_id}
-        activity_entries={filtered_activity(@activity_index, @activity_filter)}
+        activity_entries={@activity_entries}
         activity_counts={@activity_counts}
         activity_filter={@activity_filter}
         host_form_open={@host_form_open}
@@ -3021,13 +2519,7 @@ defmodule RexWebWeb.WorkspaceLive do
         detected_ports={@detected_ports}
         transfers={@transfers}
         selected_session_id={@selected_session_id}
-        focused_block_id={
-          case @active_window do
-            %{focused_block_id: id} when is_binary(id) -> id
-            %{terminal_ids: [first | _]} -> first
-            _ -> nil
-          end
-        }
+        focused_block_id={@focused_terminal_id}
         panel_error={@panel_error}
         panel_notice={@panel_notice}
       />
@@ -3111,7 +2603,19 @@ defmodule RexWebWeb.WorkspaceLive do
           |> apply_ui_effect(Map.get(result, :ui_effect))
 
         if restore_focus? and is_nil(Map.get(result, :ui_effect)) do
-          restore_terminal_focus(socket, Map.get(result, :focus_block_id))
+          focus_bid = Map.get(result, :focus_block_id)
+
+          if is_binary(focus_bid) and
+               not (socket.assigns.active_window &&
+                      Map.has_key?(socket.assigns.active_window.blocks, focus_bid)) do
+            assign(socket, :pending_focus_block, %{
+              host_id: socket.assigns.selected_host_id,
+              session_id: socket.assigns.selected_session_id,
+              block_id: focus_bid
+            })
+          else
+            restore_terminal_focus(socket, focus_bid)
+          end
         else
           socket
         end
@@ -3216,159 +2720,32 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:ghostty_import_notice, nil)
       |> assign(:host_form_open, false)
       |> assign(:host_form_editing_id, nil)
+      |> assign(:host_form_editing_revision, nil)
       |> assign(:host_form_kind, "ssh")
-      |> assign(:host_form, blank_host_form())
+      |> assign(:host_form, HostHandlers.blank_host_form())
       |> assign(:host_test_results, %{})
       |> assign(:ssh_statuses, %{})
 
     case panel do
       :custom_scripts ->
-        script_list(socket)
+        ScriptHandlers.script_list(socket)
 
       :activity ->
         socket
         |> assign(:hosts, HostRegistry.list_public())
-        |> assign(:ssh_statuses, safe_ssh_statuses())
+        |> assign(:ssh_statuses, HostHandlers.safe_ssh_statuses())
 
       :forwards ->
-        detected =
-          with ctrl when is_pid(ctrl) <- socket.assigns.controller,
-               %{focused_block_id: bid} when is_binary(bid) <- socket.assigns.active_window,
-               {:ok, ports} <- WorkspaceController.terminal_ports(ctrl, bid) do
-            ports
-          else
-            _ -> []
-          end
-
         socket
         |> assign(:forwards, ForwardManager.list_forwards(socket.assigns.session_token || ""))
-        |> assign(:detected_ports, detected)
+        |> assign(:detected_ports, [])
         |> assign(:transfers, TransferManager.list_transfers(socket.assigns.session_token || ""))
+        |> start_detected_ports_async()
 
       _ ->
         socket
     end
   end
-
-  defp script_list(socket, error \\ nil) do
-    harnesses = CustomScripts.harnesses()
-
-    socket
-    |> assign(
-      script_selection: nil,
-      script_form: nil,
-      script_mode: nil,
-      panel_error: error,
-      script_harnesses: harnesses
-    )
-    |> stream(:custom_scripts, CustomScripts.list(), reset: true)
-    |> stream(:script_harnesses_list, harnesses, reset: true)
-  end
-
-  defp open_script_form(socket, mode, selection, params) do
-    assign(socket,
-      script_selection: selection,
-      script_form: to_form(params, as: :script),
-      script_mode: mode,
-      panel_error: nil
-    )
-  end
-
-  defp script_form_error(socket, params, reason) do
-    fields = Map.merge(socket.assigns.script_form.params, script_form_fields(params))
-    assign(socket, script_form: to_form(fields, as: :script), panel_error: script_error(reason))
-  end
-
-  defp script_form_fields(params) do
-    fields =
-      params
-      |> Map.take([
-        "title",
-        "script_prompt",
-        "destination",
-        "cwd",
-        "harness_id",
-        "cli_flags",
-        "name",
-        "command"
-      ])
-      |> Map.filter(fn {_key, value} -> is_binary(value) end)
-
-    case Map.fetch(params, "script_messages") do
-      {:ok, messages} ->
-        Map.put(fields, "script_messages", CustomScripts.draft_messages(messages))
-
-      :error ->
-        fields
-    end
-  end
-
-  defp script_default_harness(script, harnesses) do
-    id = script["harness_id"]
-    if Enum.any?(harnesses, &(&1["id"] == id)), do: id, else: ""
-  end
-
-  defp current_script_harness(nil, _), do: {:error, :harness_changed}
-
-  defp current_script_harness(harness, viewed_harnesses) do
-    if harness in viewed_harnesses, do: {:ok, harness}, else: {:error, :harness_changed}
-  end
-
-  defp script_destination("", _sessions), do: {:ok, :new}
-
-  defp script_destination(id, sessions) when is_binary(id) do
-    if Enum.any?(sessions, &(&1.id == id)), do: {:ok, id}, else: {:error, :session_unavailable}
-  end
-
-  defp script_destination(_, _), do: {:error, :session_unavailable}
-
-  defp script_cwd(cwd) when cwd in [nil, ""], do: {:ok, []}
-
-  defp script_cwd("/" <> _ = cwd) when byte_size(cwd) <= 4096 do
-    if String.valid?(cwd) and not String.contains?(cwd, "\0"),
-      do: {:ok, [cwd: cwd]},
-      else: {:error, :invalid_cwd}
-  end
-
-  defp script_cwd(_), do: {:error, :invalid_cwd}
-
-  defp script_error(:invalid_script_title),
-    do: "Enter a one-line name up to #{CustomScripts.max_title()} bytes."
-
-  defp script_error(:invalid_script_prompt),
-    do: "Enter a prompt up to #{CustomScripts.max_prompt()} bytes."
-
-  defp script_error(:invalid_run_prompt),
-    do:
-      "The saved prompt and additional messages must fit within #{CustomScripts.max_prompt()} bytes."
-
-  defp script_error(:invalid_startup_options),
-    do: "Enter valid CLI flags with balanced quotes and at most one {prompt} placeholder."
-
-  defp script_error(:invalid_harness_name), do: "Enter a one-line name for the coding harness."
-
-  defp script_error(:invalid_harness_command),
-    do: "Enter one executable name or path. Put its arguments in CLI flags."
-
-  defp script_error(:harness_changed),
-    do: "The coding harness changed or is unavailable. Check your selection."
-
-  defp script_error(:script_changed),
-    do: "This script changed in another tab. Reopen it before trying again."
-
-  defp script_error(:unknown_harness), do: "Choose a saved coding harness."
-  defp script_error(:invalid_cwd), do: "Enter an absolute directory on the selected Rex host."
-  defp script_error(:session_unavailable), do: "Choose an available session or create a new one."
-  defp script_error(:not_connected), do: "Connect to a Rex host to run a script."
-
-  defp script_error(:outcome_unknown),
-    do: "Rex did not confirm the launch. Check the destination before trying again."
-
-  defp script_error(:launch_failed),
-    do:
-      "Rex could not launch the harness. Check the working directory and the harness installation on this host."
-
-  defp script_error(_), do: "Could not save the script."
 
   defp reconcile_pane_statuses(
          %{
@@ -3419,18 +2796,28 @@ defmodule RexWebWeb.WorkspaceLive do
   defp filtered_activity(index, _), do: ActivityReducer.list(index)
 
   defp restore_terminal_focus(socket, explicit_block_id) do
-    target =
-      explicit_block_id ||
-        case socket.assigns.active_window do
-          %{focused_block_id: id} when is_binary(id) -> id
-          %{terminal_ids: [first | _]} -> first
-          _ -> nil
-        end
+    target = explicit_block_id || Layout.focused_terminal_id(socket.assigns.active_window)
 
     if is_binary(target) do
       push_event(socket, "terminal:focus", %{block_id: target})
     else
       socket
+    end
+  end
+
+  defp start_detected_ports_async(socket) do
+    ctrl = socket.assigns.controller
+    bid = Layout.focused_terminal_id(socket.assigns.active_window)
+
+    if is_pid(ctrl) and is_binary(bid) do
+      start_async(socket, :load_detected_ports, fn ->
+        case WorkspaceController.terminal_ports(ctrl, bid) do
+          {:ok, ports} -> ports
+          _ -> []
+        end
+      end)
+    else
+      assign(socket, :detected_ports, [])
     end
   end
 
@@ -3587,95 +2974,4 @@ defmodule RexWebWeb.WorkspaceLive do
         end)
     end
   end
-
-  defp blank_host_form(kind \\ "ssh") do
-    to_form(
-      %{
-        "id" => "",
-        "name" => "",
-        "kind" => kind,
-        "socket_path" => "",
-        "expected_host_id" => "",
-        "ssh_host" => "",
-        "ssh_user" => "",
-        "ssh_port" => "22",
-        "remote_socket_path" => "",
-        "identity_file" => "",
-        "known_hosts_path" => "",
-        "use_ssh_agent" => "false"
-      },
-      as: :host
-    )
-  end
-
-  defp keep_existing_if_blank(val, existing) when is_binary(val) do
-    if String.trim(val) == "", do: existing, else: String.trim(val)
-  end
-
-  defp keep_existing_if_blank(_, existing), do: existing
-
-  defp safe_ssh_statuses do
-    if Process.whereis(SSHManager) do
-      SSHManager.all_statuses()
-    else
-      %{}
-    end
-  end
-
-  defp format_host_error(:private_key_not_allowed_in_profile),
-    do:
-      "Private keys, passphrases, and passwords cannot be stored in host profiles; mount a read-only key file instead."
-
-  defp format_host_error(:cannot_remove_default_host),
-    do: "Cannot remove the current default host. Set another host as default first."
-
-  defp format_host_error(:host_reconfigured),
-    do: "This profile changed. Test the connection again before approving trust."
-
-  defp format_host_error(:ssh_command_timeout),
-    do: "SSH discovery or host-key scanning exceeded its time limit."
-
-  defp format_host_error(:host_key_untrusted),
-    do: "SSH host key is not trusted yet. Click Test to inspect and approve the host fingerprint."
-
-  defp format_host_error({:host_key_changed, %{actual: %{fingerprint: fp}}}),
-    do:
-      "SECURITY WARNING: SSH host key CHANGED (observed #{fp}). Connection refused. Verify the server before using Reset Trust."
-
-  defp format_host_error(:rex_host_identity_unpinned),
-    do:
-      "Rex server identity is not pinned yet. Click Test Connection and pin the observed Rex Host ID."
-
-  defp format_host_error(:local_socket_bind_failed),
-    do:
-      "SSH connected, but could not create the local tunnel socket. Check permissions and UID/GID ownership of /run/rexweb (e.g. uid=10001,gid=10001 in Docker Compose)."
-
-  defp format_host_error(:port_forwarding_failed),
-    do:
-      "SSH connected, but Unix socket forwarding failed. Verify the remote Rex socket path and that OpenSSH AllowStreamLocalForwarding is enabled."
-
-  defp format_host_error(:identity_file_not_accessible),
-    do:
-      "Mounted SSH key file was not found or is not readable by RexWeb. Verify the exact path (in-container path for Docker) and file ownership/permissions (0400/0600)."
-
-  defp format_host_error(:identity_file_permissions),
-    do:
-      "Mounted SSH key file permissions are too open. Restrict the key file to mode 0400 or 0600."
-
-  defp format_host_error(:remote_socket_discovery_failed),
-    do:
-      "SSH connected, but Rex socket discovery failed. Ensure 'rex' is running and on the remote PATH, or set Remote Socket explicitly."
-
-  defp format_host_error(:permission_denied),
-    do:
-      "SSH authentication failed (permission denied). Check SSH username, authorized_keys on the remote host, passphrase-less key (BatchMode), or SSH Agent."
-
-  defp format_host_error(:ssh_tunnel_not_started),
-    do: "SSH tunnel is not connected. Click Connect or Test first."
-
-  defp format_host_error(reason) when is_atom(reason),
-    do: "Host operation failed: #{reason}"
-
-  defp format_host_error(reason),
-    do: "Host operation failed: #{inspect(reason)}"
 end

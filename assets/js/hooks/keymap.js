@@ -407,10 +407,17 @@ export const KeymapHook = {
         e.stopImmediatePropagation();
       }
     };
+    this.onBackdropClick = (e) => {
+      const overlay = this.currentOverlay();
+      if (overlay && e.target === overlay && overlay.dataset.dismissEvent) {
+        this.pushEvent(overlay.dataset.dismissEvent, {});
+      }
+    };
     this.onResize = () => this.syncOverlay();
     window.addEventListener("keydown", this.onKeyDown, true);
     window.addEventListener("keyup", this.onKeyUp, true);
     this.el.addEventListener("focusin", this.onFocusIn);
+    this.el.addEventListener("click", this.onBackdropClick);
     window.addEventListener("resize", this.onResize);
     this.syncOverlay();
   },
@@ -420,6 +427,7 @@ export const KeymapHook = {
     if (this.onKeyDown) window.removeEventListener("keydown", this.onKeyDown, true);
     window.removeEventListener("keyup", this.onKeyUp, true);
     this.el.removeEventListener("focusin", this.onFocusIn);
+    this.el.removeEventListener("click", this.onBackdropClick);
     window.removeEventListener("resize", this.onResize);
   },
 
