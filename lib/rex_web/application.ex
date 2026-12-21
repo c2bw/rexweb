@@ -18,7 +18,7 @@ defmodule RexWeb.Application do
       RexWebWeb.Endpoint
     ]
 
-    opts = [strategy: :one_for_one, name: RexWeb.Supervisor]
+    opts = [strategy: :rest_for_one, name: RexWeb.Supervisor]
     Supervisor.start_link(children, opts)
   end
 

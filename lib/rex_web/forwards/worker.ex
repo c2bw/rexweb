@@ -18,7 +18,7 @@ defmodule RexWeb.Forwards.Worker do
   alias RexWeb.{Config, HostRegistry}
 
   def start_link(opts) do
-    GenServer.start_link(__MODULE__, opts, timeout: 10_000)
+    GenServer.start_link(__MODULE__, opts, timeout: 12_000)
   end
 
   def info(worker), do: GenServer.call(worker, :info, 5_000)
@@ -106,6 +106,25 @@ defmodule RexWeb.Forwards.Worker do
     {:stop, :normal, state}
   end
 
+  def handle_info({:EXIT, pid, reason}, %{manager_pid: pid} = state) do
+    _ = do_close(state)
+    {:stop, {:manager_exited, reason}, %{state | closed?: true}}
+  end
+
+  def handle_info({:EXIT, pid, reason}, %{client: pid} = state) do
+    cleanup_status = :cleanup_unknown
+
+    send(
+      state.manager_pid,
+      {:forward_closed, state.forward_id, {:client_exited, reason}, cleanup_status}
+    )
+
+    state = %{state | status: :closed, cleanup_status: cleanup_status, closed?: true}
+    {:stop, :normal, state}
+  end
+
+  def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
+
   def handle_info(_other, state), do: {:noreply, state}
 
   @impl true
@@ -123,6 +142,7 @@ defmodule RexWeb.Forwards.Worker do
     result =
       case state.backend.close_forward(state.client, state.handle) do
         :ok -> :ok
+        {:error, %{kind: :cleanup_unknown}} -> {:error, :cleanup_unknown}
         {:error, %{outcome: :outcome_unknown}} -> {:error, :cleanup_unknown}
         {:error, reason} -> {:error, reason}
       end

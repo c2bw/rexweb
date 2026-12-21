@@ -136,8 +136,23 @@ defmodule RexWeb.HostsTransfersForwardsTest do
                target_port: 3000
              })
 
+    assert {:error, :invalid_host_id} ==
+             ForwardManager.validate_loopback_spec(%{
+               host_id: 123,
+               session_id: "s1",
+               target_port: 3000
+             })
+
+    prev_test_pid = Application.get_env(:rex_web, :fake_test_pid)
+    Application.put_env(:rex_web, :fake_test_pid, self())
+
+    on_exit(fn ->
+      if is_nil(prev_test_pid),
+        do: Application.delete_env(:rex_web, :fake_test_pid),
+        else: Application.put_env(:rex_web, :fake_test_pid, prev_test_pid)
+    end)
+
     {:ok, mgr} = ForwardManager.start_link(name: nil)
-    test_pid = self()
 
     {:ok, fwd} =
       ForwardManager.register_forward(
@@ -145,8 +160,7 @@ defmodule RexWeb.HostsTransfersForwardsTest do
         %{
           session_id: "s1",
           listen_port: 14000,
-          target_port: 3000,
-          close_fn: fn -> send(test_pid, :forward_closed) end
+          target_port: 3000
         },
         mgr
       )
@@ -158,8 +172,50 @@ defmodule RexWeb.HostsTransfersForwardsTest do
     assert {:error, :unauthorized} == ForwardManager.close_forward("other-sess", fwd.id, mgr)
 
     assert :ok == ForwardManager.revoke_session("sess-tok-1", mgr)
-    assert_received :forward_closed
+    assert_receive {:fake_forward_closed, _}, 1_000
     assert ForwardManager.list_forwards("sess-tok-1", mgr) == []
+
+    # Stopping the manager terminates linked workers cleanly without leaving orphans
+    {:ok, _fwd2} =
+      ForwardManager.register_forward(
+        "sess-tok-2",
+        %{session_id: "s1", listen_port: 14001, target_port: 3001},
+        mgr
+      )
+
+    %{forwards: forwards_map} = :sys.get_state(mgr)
+    [%{worker_pid: worker_pid}] = Map.values(forwards_map)
+    worker_mon = Process.monitor(worker_pid)
+    GenServer.stop(mgr)
+    assert_receive {:DOWN, ^worker_mon, :process, ^worker_pid, _}, 1_000
+  end
+
+  test "Transfers.Manager rejects invalid sha256, non-binary host_id, trailing slashes, and non-ASCII filenames" do
+    {:ok, mgr} = TransferManager.start_link(name: nil)
+
+    assert {:error, :invalid_path} == TransferManager.validate_remote_path("/tmp/dir/")
+    assert {:error, :invalid_path} == TransferManager.validate_remote_path("/tmp/./file")
+    assert TransferManager.sanitize_filename("/tmp/café-report.txt") == "caf_-report.txt"
+
+    assert {:error, :invalid_sha256} ==
+             TransferManager.start_download(
+               "sess-sha",
+               %{
+                 host_id: "local",
+                 session_id: "s1",
+                 block_id: "b1",
+                 remote_path: "/tmp/a.bin",
+                 sha256: "not-a-valid-sha"
+               },
+               server: mgr
+             )
+
+    assert {:error, :invalid_host_id} ==
+             TransferManager.start_download(
+               "sess-host",
+               %{host_id: 42, session_id: "s1", block_id: "b1", remote_path: "/tmp/a.bin"},
+               server: mgr
+             )
   end
 
   defmodule BlockingDownloadBackend do

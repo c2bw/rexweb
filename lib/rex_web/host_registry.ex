@@ -16,6 +16,8 @@ defmodule RexWeb.HostRegistry do
 
   use GenServer
 
+  require Logger
+
   alias RexWeb.{Config, HostProfile, Store}
 
   def start_link(opts \\ []) do
@@ -67,8 +69,8 @@ defmodule RexWeb.HostRegistry do
   end
 
   @doc false
-  def current?(host_id, revision) do
-    match?({:ok, %{revision: ^revision}}, fetch_enabled(host_id))
+  def current?(host_id, revision, server \\ __MODULE__) do
+    match?({:ok, %{revision: ^revision}}, fetch_enabled(host_id, server))
   end
 
   defp profile_client_opts(%HostProfile{kind: :bridge, socket_path: path, expected_host_id: id}) do
@@ -174,6 +176,7 @@ defmodule RexWeb.HostRegistry do
 
   @impl true
   def init(opts) do
+    Process.flag(:trap_exit, true)
     db_path = Keyword.get(opts, :db_path, Config.db_path())
     no_local_host? = Keyword.get(opts, :no_local_host?, Config.no_local_host?())
 
@@ -199,7 +202,15 @@ defmodule RexWeb.HostRegistry do
         resolve_default_host(decl_default, persisted_default, profiles)
 
       if store && default_host_id && default_host_id != persisted_default do
-        _ = Store.set_default_host_id(store, default_host_id)
+        case Store.set_default_host_id(store, default_host_id) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            Logger.warning(
+              "Failed to persist default host #{default_host_id}: #{inspect(reason)}"
+            )
+        end
       end
 
       {:ok,
@@ -393,8 +404,15 @@ defmodule RexWeb.HostRegistry do
       profiles =
         Enum.reduce(raw_profiles, %{}, fn attrs, acc ->
           case HostProfile.new(attrs) do
-            {:ok, profile} -> Map.put(acc, profile.id, profile)
-            {:error, _} -> acc
+            {:ok, profile} ->
+              Map.put(acc, profile.id, profile)
+
+            {:error, reason} ->
+              Logger.warning(
+                "Skipping invalid persisted host profile #{inspect(Map.get(attrs, "id"))}: #{inspect(reason)}"
+              )
+
+              acc
           end
         end)
 
@@ -493,7 +511,13 @@ defmodule RexWeb.HostRegistry do
 
   defp persist_declarative(store, profiles) do
     Enum.each(profiles, fn p ->
-      _ = Store.upsert_host_profile(store, HostProfile.to_storage_map(p))
+      case Store.upsert_host_profile(store, HostProfile.to_storage_map(p)) do
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning("Failed to persist declarative host #{p.id}: #{inspect(reason)}")
+      end
     end)
   end
 

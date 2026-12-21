@@ -33,18 +33,26 @@ defmodule RexWeb.Transfers.Manager do
 
   @spec validate_remote_path(String.t()) :: {:ok, String.t()} | {:error, atom()}
   def validate_remote_path(path) when is_binary(path) do
+    segments = String.split(path, "/")
+
     cond do
       byte_size(path) == 0 or byte_size(path) > @max_path_bytes ->
         {:error, :invalid_path}
 
-      String.contains?(path, <<0>>) ->
+      not String.valid?(path) or String.contains?(path, <<0>>) ->
         {:error, :invalid_path}
 
       not String.starts_with?(path, "/") ->
         {:error, :relative_path_rejected}
 
-      Enum.any?(String.split(path, "/"), &(&1 == "..")) ->
+      String.ends_with?(path, "/") ->
+        {:error, :invalid_path}
+
+      Enum.any?(segments, &(&1 == "..")) ->
         {:error, :path_traversal_rejected}
+
+      Enum.any?(segments, &(&1 == ".")) ->
+        {:error, :invalid_path}
 
       true ->
         {:ok, path}
@@ -59,7 +67,7 @@ defmodule RexWeb.Transfers.Manager do
 
     cleaned =
       base
-      |> String.replace(~r/[^\w.\-+@ ]/u, "_")
+      |> String.replace(~r/[^A-Za-z0-9._\-+@ ]/u, "_")
       |> String.trim()
       |> String.slice(0, 128)
 
@@ -122,11 +130,15 @@ defmodule RexWeb.Transfers.Manager do
     Process.flag(:trap_exit, true)
     :ok = HostRegistry.subscribe()
 
+    staging_root =
+      RexWeb.SSH.Trust.make_exclusive_private_dir(System.tmp_dir!(), "rexweb-dl-root")
+
     {:ok,
      %{
        tokens: %{},
        transfers: %{},
        worker_monitors: %{},
+       staging_root: staging_root,
        default_backend: Keyword.get(opts, :backend)
      }}
   end
@@ -146,6 +158,7 @@ defmodule RexWeb.Transfers.Manager do
       cleanup_files(entry.staged_path, entry.staging_dir)
     end)
 
+    if is_binary(state.staging_root), do: _ = File.rm_rf(state.staging_root)
     :ok
   end
 
@@ -160,13 +173,16 @@ defmodule RexWeb.Transfers.Manager do
     notify_pid = Keyword.get(opts, :notify_pid)
     backend = Keyword.get(opts, :backend) || state.default_backend || Config.rex_backend()
 
-    with {:ok, valid_path} <- validate_remote_path(remote_path),
+    with :ok <- validate_host_id(host_id),
+         :ok <- validate_ttl_ms(ttl_ms),
+         {:ok, normalized_sha} <- validate_optional_sha256(expected_sha256),
+         {:ok, valid_path} <- validate_remote_path(remote_path),
          {:ok, client_opts, revision} <- HostRegistry.connection_opts(host_id),
          :ok <- validate_transfer_target(session_id, block_id),
          :ok <- check_transfer_limit(state),
          id = "dl-" <> Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false),
          filename = sanitize_filename(valid_path),
-         staging_dir = Path.join(System.tmp_dir!(), "rexweb-dl-#{id}"),
+         staging_dir = Path.join(state.staging_root, id),
          :ok <- create_staging_dir(staging_dir) do
       dest_path = Path.join(staging_dir, filename)
       manager_pid = self()
@@ -182,7 +198,7 @@ defmodule RexWeb.Transfers.Manager do
             block_id,
             valid_path,
             dest_path,
-            expected_sha256
+            normalized_sha
           )
         end)
 
@@ -253,22 +269,27 @@ defmodule RexWeb.Transfers.Manager do
     ttl_ms = Keyword.get(opts, :ttl_ms, @token_ttl_ms)
     staging_dir = Keyword.get(opts, :staging_dir)
 
-    cond do
-      map_size(state.tokens) >= @max_active ->
-        {:reply, {:error, :transfer_limit_reached}, state}
-
-      not File.regular?(staged_path) ->
-        {:reply, {:error, :staged_file_missing}, state}
-
-      File.stat!(staged_path).size > @max_bytes ->
+    with :ok <- validate_ttl_ms(ttl_ms),
+         :ok <- check_transfer_limit(state),
+         {:ok, %{type: :regular, size: size}} <- File.lstat(staged_path) do
+      if size > @max_bytes do
         cleanup_files(staged_path, staging_dir)
         {:reply, {:error, :file_too_large}, state}
-
-      true ->
+      else
         {token, state} =
           put_token(state, session_token, staged_path, staging_dir, filename, ttl_ms, nil)
 
         {:reply, {:ok, token}, state}
+      end
+    else
+      {:ok, _other_type} ->
+        {:reply, {:error, :staged_file_missing}, state}
+
+      {:error, reason} when reason in [:enoent, :eacces, :enotdir] ->
+        {:reply, {:error, :staged_file_missing}, state}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
 
@@ -278,40 +299,49 @@ defmodule RexWeb.Transfers.Manager do
         {:reply, {:error, :invalid_or_expired_token}, state}
 
       {%{session_token: expected} = entry, rest} ->
-        if byte_size(expected) == byte_size(session_token) and
-             Plug.Crypto.secure_compare(expected, session_token) and
-             current_transfer?(state, entry) do
-          if entry.timer_ref, do: Process.cancel_timer(entry.timer_ref)
+        session_matches? =
+          byte_size(expected) == byte_size(session_token) and
+            Plug.Crypto.secure_compare(expected, session_token)
 
-          transfers =
-            if entry.transfer_id && Map.has_key?(state.transfers, entry.transfer_id) do
-              state.transfers
-              |> Map.update!(entry.transfer_id, fn tr ->
-                updated = %{
-                  tr
-                  | status: :downloaded,
-                    download_token: nil,
-                    staged_path: nil,
-                    staging_dir: nil
-                }
+        cond do
+          not session_matches? ->
+            {:reply, {:error, :unauthorized}, %{state | tokens: Map.put(rest, token, entry)}}
 
-                notify_subscriber(updated)
-                updated
-              end)
-              |> prune_history()
-            else
-              state.transfers
-            end
+          not current_transfer?(state, entry) ->
+            if entry.timer_ref, do: Process.cancel_timer(entry.timer_ref)
+            cleanup_files(entry.staged_path, entry.staging_dir)
+            {:reply, {:error, :unauthorized}, %{state | tokens: rest}}
 
-          {:reply,
-           {:ok,
-            %{
-              staged_path: entry.staged_path,
-              filename: entry.filename,
-              dir: entry.staging_dir
-            }}, %{state | tokens: rest, transfers: transfers}}
-        else
-          {:reply, {:error, :unauthorized}, %{state | tokens: Map.put(rest, token, entry)}}
+          true ->
+            if entry.timer_ref, do: Process.cancel_timer(entry.timer_ref)
+
+            transfers =
+              if entry.transfer_id && Map.has_key?(state.transfers, entry.transfer_id) do
+                state.transfers
+                |> Map.update!(entry.transfer_id, fn tr ->
+                  updated = %{
+                    tr
+                    | status: :downloaded,
+                      download_token: nil,
+                      staged_path: nil,
+                      staging_dir: nil
+                  }
+
+                  notify_subscriber(updated)
+                  updated
+                end)
+                |> prune_history()
+              else
+                state.transfers
+              end
+
+            {:reply,
+             {:ok,
+              %{
+                staged_path: entry.staged_path,
+                filename: entry.filename,
+                dir: entry.staging_dir
+              }}, %{state | tokens: rest, transfers: transfers}}
         end
     end
   end
@@ -426,6 +456,11 @@ defmodule RexWeb.Transfers.Manager do
     {:noreply, remove_token(state, token)}
   end
 
+  def handle_info({:delayed_cleanup_dir, staging_dir}, state) when is_binary(staging_dir) do
+    _ = File.rm_rf(staging_dir)
+    {:noreply, state}
+  end
+
   def handle_info({:EXIT, _pid, _reason}, state) do
     # Handled deterministically via the process monitor :DOWN message.
     {:noreply, state}
@@ -531,13 +566,19 @@ defmodule RexWeb.Transfers.Manager do
   end
 
   defp cancel_transfer_record(state, tr) do
-    if is_pid(tr.worker_pid), do: Process.exit(tr.worker_pid, :kill)
+    was_downloading? = is_pid(tr.worker_pid)
+    if was_downloading?, do: Process.exit(tr.worker_pid, :kill)
 
     state =
       if tr.download_token do
         remove_token(state, tr.download_token)
       else
         cleanup_files(tr.staged_path, tr.staging_dir)
+
+        if was_downloading? and is_binary(tr.staging_dir) do
+          Process.send_after(self(), {:delayed_cleanup_dir, tr.staging_dir}, 2_500)
+        end
+
         state
       end
 
@@ -622,6 +663,27 @@ defmodule RexWeb.Transfers.Manager do
     :ok
   end
 
+  defp validate_host_id(host_id) when is_binary(host_id) and byte_size(host_id) > 0, do: :ok
+  defp validate_host_id(_), do: {:error, :invalid_host_id}
+
+  defp validate_ttl_ms(ttl) when is_integer(ttl) and ttl > 0 and ttl <= 3_600_000, do: :ok
+  defp validate_ttl_ms(_), do: {:error, :invalid_ttl}
+
+  defp validate_optional_sha256(nil), do: {:ok, nil}
+  defp validate_optional_sha256(""), do: {:ok, nil}
+
+  defp validate_optional_sha256(sha) when is_binary(sha) do
+    trimmed = String.trim(sha)
+
+    if Regex.match?(~r/\A[0-9a-fA-F]{64}\z/, trimmed) do
+      {:ok, String.downcase(trimmed)}
+    else
+      {:error, :invalid_sha256}
+    end
+  end
+
+  defp validate_optional_sha256(_), do: {:error, :invalid_sha256}
+
   defp maybe_put_sha256(opts, sha) when is_binary(sha) and byte_size(sha) == 64 do
     Keyword.put(opts, :sha256, sha)
   end
@@ -641,7 +703,7 @@ defmodule RexWeb.Transfers.Manager do
   end
 
   defp create_staging_dir(staging_dir) do
-    with :ok <- File.mkdir_p(staging_dir),
+    with :ok <- File.mkdir(staging_dir),
          :ok <- File.chmod(staging_dir, 0o700) do
       :ok
     else

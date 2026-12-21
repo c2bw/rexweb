@@ -61,6 +61,8 @@ defmodule RexWeb.SSH.Tunnel do
       end
 
     [
+      "-F",
+      "/dev/null",
       "-N",
       "-T",
       "-p",
@@ -69,6 +71,18 @@ defmodule RexWeb.SSH.Tunnel do
       "StrictHostKeyChecking=yes",
       "-o",
       "BatchMode=yes",
+      "-o",
+      "ClearAllForwardings=yes",
+      "-o",
+      "ForwardAgent=no",
+      "-o",
+      "ForwardX11=no",
+      "-o",
+      "PermitLocalCommand=no",
+      "-o",
+      "ControlMaster=no",
+      "-o",
+      "ControlPath=none",
       "-o",
       "ExitOnForwardFailure=yes",
       "-o",
@@ -83,7 +97,7 @@ defmodule RexWeb.SSH.Tunnel do
       "GlobalKnownHostsFile=/dev/null",
       "-L",
       "#{local_sock}:#{remote_sock}"
-    ] ++ identity_args ++ [target]
+    ] ++ identity_args ++ ["--", target]
   end
 
   @doc """
@@ -107,6 +121,8 @@ defmodule RexWeb.SSH.Tunnel do
       end
 
     [
+      "-F",
+      "/dev/null",
       "-T",
       "-p",
       Integer.to_string(profile.ssh_port),
@@ -115,12 +131,24 @@ defmodule RexWeb.SSH.Tunnel do
       "-o",
       "BatchMode=yes",
       "-o",
+      "ClearAllForwardings=yes",
+      "-o",
+      "ForwardAgent=no",
+      "-o",
+      "ForwardX11=no",
+      "-o",
+      "PermitLocalCommand=no",
+      "-o",
+      "ControlMaster=no",
+      "-o",
+      "ControlPath=none",
+      "-o",
       "ConnectTimeout=8",
       "-o",
       "UserKnownHostsFile=#{known_hosts}",
       "-o",
       "GlobalKnownHostsFile=/dev/null"
-    ] ++ identity_args ++ [target, "rex", "server", "status", "--json"]
+    ] ++ identity_args ++ ["--", target, "rex", "server", "status", "--json"]
   end
 
   # --- GenServer Callbacks ---
@@ -144,6 +172,7 @@ defmodule RexWeb.SSH.Tunnel do
       known_hosts: known_hosts,
       ssh_bin: ssh_bin,
       keyscan_bin: opts[:keyscan_bin],
+      skip_key_probe?: Keyword.get(opts, :skip_key_probe?, false),
       setup_worker: nil,
       connect_timeout_ms: connect_timeout_ms,
       port: nil,
@@ -208,6 +237,7 @@ defmodule RexWeb.SSH.Tunnel do
      %{
        state
        | setup_worker: nil,
+         skip_key_probe?: false,
          port: nil,
          os_pid: nil,
          status: :connecting,
@@ -238,7 +268,7 @@ defmodule RexWeb.SSH.Tunnel do
 
   def handle_info({:setup_result, pid, result}, %{setup_worker: {pid, monitor}} = state) do
     Process.demonitor(monitor, [:flush])
-    state = %{state | setup_worker: nil}
+    state = %{state | setup_worker: nil, skip_key_probe?: false}
 
     case result do
       {:ok, remote_sock} ->
@@ -364,6 +394,15 @@ defmodule RexWeb.SSH.Tunnel do
     end
   end
 
+  defp prepare_tunnel(%{skip_key_probe?: true} = state, owner_monitor) do
+    if Trust.lookup_known_keys(state.profile.ssh_host, state.profile.ssh_port, state.known_hosts) !=
+         [] do
+      resolve_remote_socket(state, owner_monitor)
+    else
+      prepare_tunnel(%{state | skip_key_probe?: false}, owner_monitor)
+    end
+  end
+
   defp prepare_tunnel(state, owner_monitor) do
     with {:trusted, _} <-
            Trust.verify_or_probe(
@@ -380,7 +419,11 @@ defmodule RexWeb.SSH.Tunnel do
 
   defp resolve_remote_socket(%{profile: %{remote_socket_path: path}}, _owner_monitor)
        when is_binary(path) and byte_size(path) > 0 do
-    {:ok, path}
+    if HostProfile.valid_ssh_remote_socket_path?(path) do
+      {:ok, path}
+    else
+      {:error, :invalid_remote_socket_path}
+    end
   end
 
   defp resolve_remote_socket(state, owner_monitor) do
@@ -392,11 +435,15 @@ defmodule RexWeb.SSH.Tunnel do
          ) do
       {:ok, output, 0} ->
         case Jason.decode(String.trim(output)) do
-          {:ok, %{"socket_path" => path}} when is_binary(path) and byte_size(path) > 0 ->
-            {:ok, path}
+          {:ok, %{"socket_path" => path}} when is_binary(path) ->
+            if HostProfile.valid_ssh_remote_socket_path?(path),
+              do: {:ok, path},
+              else: {:error, :invalid_remote_socket_path}
 
-          {:ok, %{"endpoint" => "unix://" <> path}} when byte_size(path) > 0 ->
-            {:ok, path}
+          {:ok, %{"endpoint" => "unix://" <> path}} ->
+            if HostProfile.valid_ssh_remote_socket_path?(path),
+              do: {:ok, path},
+              else: {:error, :invalid_remote_socket_path}
 
           _ ->
             {:error, :remote_socket_discovery_failed}
@@ -420,6 +467,17 @@ defmodule RexWeb.SSH.Tunnel do
 
     receive do
       {:DOWN, ^monitor, :process, ^pid, _} -> :ok
+    after
+      2_000 ->
+        Process.exit(pid, :kill)
+
+        receive do
+          {:DOWN, ^monitor, :process, ^pid, _} -> :ok
+        after
+          500 ->
+            Process.demonitor(monitor, [:flush])
+            :ok
+        end
     end
   end
 
@@ -503,7 +561,13 @@ defmodule RexWeb.SSH.Tunnel do
   defp cleanup_port(%{port: port, os_pid: os_pid}) do
     if is_port(port) and Port.info(port) != nil do
       if is_integer(os_pid) do
-        _ = System.cmd("kill", ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
+        if kill = System.find_executable("kill") do
+          try do
+            _ = System.cmd(kill, ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
+          rescue
+            _ -> :ok
+          end
+        end
       end
 
       try do

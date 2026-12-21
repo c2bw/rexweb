@@ -286,13 +286,26 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
     assigns = :sys.get_state(view.pid).socket.assigns
     token = assigns.session_token
 
+    prev_close = Application.get_env(:rex_web, :fake_close_forward_result)
+
+    Application.put_env(
+      :rex_web,
+      :fake_close_forward_result,
+      {:error, %{kind: :cleanup_unknown, outcome: :server_replied}}
+    )
+
+    on_exit(fn ->
+      if is_nil(prev_close),
+        do: Application.delete_env(:rex_web, :fake_close_forward_result),
+        else: Application.put_env(:rex_web, :fake_close_forward_result, prev_close)
+    end)
+
     {:ok, fwd} =
       ForwardManager.register_forward(token, %{
         host_id: "local",
         session_id: assigns.selected_session_id,
         listen_port: 14555,
-        target_port: 3000,
-        close_fn: fn -> {:error, :cleanup_unknown} end
+        target_port: 3000
       })
 
     render_hook(view, "open_panel", %{"panel" => "forwards"})

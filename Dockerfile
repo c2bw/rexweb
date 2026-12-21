@@ -64,17 +64,15 @@ RUN apt-get update -y && \
       libncurses6 \
       ca-certificates \
       curl \
-      openssh-client && \
+      openssh-client \
+      procps \
+      libsctp1 && \
     rm -rf /var/lib/apt/lists/* && \
     groupadd --gid 10001 rexweb && \
     useradd --uid 10001 --gid 10001 --home-dir /var/lib/rexweb --shell /usr/sbin/nologin rexweb && \
     mkdir -p /app /var/lib/rexweb /run/rexweb && \
     chown -R 10001:10001 /app /var/lib/rexweb /run/rexweb && \
     chmod 0700 /var/lib/rexweb /run/rexweb
-
-RUN apt-get update -y && \
-    apt-get install -y --no-install-recommends procps libsctp1 && \
-    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 

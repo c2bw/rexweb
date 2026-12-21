@@ -13,6 +13,8 @@ defmodule RexWeb.Auth do
   @pbkdf2_length 32
   @rate_limit_max_attempts 10
   @rate_limit_window_ms 60_000
+  @max_rate_limit_keys 1_024
+  @max_active_sessions 128
 
   # --- Public Password Hashing API ---
 
@@ -177,7 +179,10 @@ defmodule RexWeb.Auth do
       timer = Process.send_after(self(), {:expire_session, token}, ttl)
 
       sessions =
-        Map.put(state.sessions, token, %{
+        state.sessions
+        |> prune_expired_sessions(now)
+        |> enforce_session_cap()
+        |> Map.put(token, %{
           expires_at: now + ttl,
           timer: timer
         })
@@ -421,8 +426,46 @@ defmodule RexWeb.Auth do
   end
 
   defp record_failed_attempt(state, key, now) do
-    attempts = [now | Map.get(state.rate_limits, key, [])]
-    %{state | rate_limits: Map.put(state.rate_limits, key, attempts)}
+    pruned =
+      if map_size(state.rate_limits) >= @max_rate_limit_keys do
+        state.rate_limits
+        |> Enum.reduce(%{}, fn {k, timestamps}, acc ->
+          fresh = Enum.filter(timestamps, fn ts -> now - ts < @rate_limit_window_ms end)
+          if fresh == [], do: acc, else: Map.put(acc, k, fresh)
+        end)
+      else
+        state.rate_limits
+      end
+
+    attempts = [now | Map.get(pruned, key, [])]
+
+    rate_limits =
+      if map_size(pruned) >= @max_rate_limit_keys and not Map.has_key?(pruned, key) do
+        pruned
+      else
+        Map.put(pruned, key, attempts)
+      end
+
+    %{state | rate_limits: rate_limits}
+  end
+
+  defp prune_expired_sessions(sessions, now) do
+    Enum.reduce(sessions, %{}, fn {tok, %{expires_at: exp, timer: timer} = info}, acc ->
+      if exp > now do
+        Map.put(acc, tok, info)
+      else
+        Process.cancel_timer(timer)
+        acc
+      end
+    end)
+  end
+
+  defp enforce_session_cap(sessions) when map_size(sessions) < @max_active_sessions, do: sessions
+
+  defp enforce_session_cap(sessions) do
+    {oldest_tok, %{timer: timer}} = Enum.min_by(sessions, fn {_tok, info} -> info.expires_at end)
+    Process.cancel_timer(timer)
+    Map.delete(sessions, oldest_tok)
   end
 
   defp prune_expired_grants(state, now) do

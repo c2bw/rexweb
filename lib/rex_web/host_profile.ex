@@ -89,7 +89,7 @@ defmodule RexWeb.HostProfile do
 
     ssh_host = normalize_blank(fetch_field(attrs, :ssh_host))
     ssh_user = normalize_blank(fetch_field(attrs, :ssh_user))
-    ssh_port = parse_port(fetch_field(attrs, :ssh_port))
+    ssh_port = parse_port(normalize_blank(fetch_field(attrs, :ssh_port)))
     remote_socket_path = normalize_blank(fetch_field(attrs, :remote_socket_path))
     identity_file = normalize_blank(fetch_field(attrs, :identity_file))
     known_hosts_path = normalize_blank(fetch_field(attrs, :known_hosts_path))
@@ -135,7 +135,7 @@ defmodule RexWeb.HostProfile do
            name: String.trim(name),
            kind: kind,
            socket_path: if(kind in [:local_unix, :bridge], do: socket, else: nil),
-           expected_host_id: expected_host_id,
+           expected_host_id: if(kind in [:bridge, :ssh], do: expected_host_id, else: nil),
            ssh_host: if(kind == :ssh, do: ssh_host, else: nil),
            ssh_user: if(kind == :ssh, do: ssh_user, else: nil),
            ssh_port: if(kind == :ssh, do: ssh_port, else: 22),
@@ -227,23 +227,41 @@ defmodule RexWeb.HostProfile do
     is_binary(ssh_host) and Regex.match?(@ssh_host_pattern, ssh_host) and
       (is_nil(ssh_user) or (is_binary(ssh_user) and Regex.match?(@ssh_user_pattern, ssh_user))) and
       is_integer(ssh_port) and ssh_port in 1..65_535 and
-      (is_nil(remote_socket_path) or valid_abs_path?(remote_socket_path)) and
+      (is_nil(remote_socket_path) or valid_ssh_remote_socket_path?(remote_socket_path)) and
       (is_nil(identity_file) or valid_abs_path?(identity_file)) and
-      (is_nil(known_hosts_path) or valid_abs_path?(known_hosts_path)) and
+      (is_nil(known_hosts_path) or valid_known_hosts_path?(known_hosts_path)) and
       (is_nil(expected_host_id) or
          (is_binary(expected_host_id) and byte_size(expected_host_id) in 1..128))
   end
 
-  defp valid_abs_path?(path) when is_binary(path) do
-    byte_size(path) in 1..1024 and
-      String.starts_with?(path, "/") and
-      not String.contains?(path, <<0>>) and
-      not String.contains?(path, "\n") and
-      not String.contains?(path, "\r") and
-      not String.contains?(path, "..")
+  @doc false
+  def valid_ssh_remote_socket_path?(path) when is_binary(path) do
+    valid_abs_path?(path) and
+      not String.contains?(path, [":", "%", "\"", "'"]) and
+      not Regex.match?(~r/\s/, path)
   end
 
-  defp valid_abs_path?(_), do: false
+  def valid_ssh_remote_socket_path?(_), do: false
+
+  @doc false
+  def valid_known_hosts_path?(path) when is_binary(path) do
+    valid_abs_path?(path) and
+      not String.contains?(path, ["%", "\"", "'"]) and
+      not Regex.match?(~r/\s/, path)
+  end
+
+  def valid_known_hosts_path?(_), do: false
+
+  @doc false
+  def valid_abs_path?(path) when is_binary(path) do
+    byte_size(path) in 1..1024 and
+      String.valid?(path) and
+      String.starts_with?(path, "/") and
+      not Regex.match?(~r/[\x00-\x1F\x7F]/, path) and
+      not Enum.any?(String.split(path, "/"), &(&1 == ".."))
+  end
+
+  def valid_abs_path?(_), do: false
 
   defp contains_secret_material?(attrs) do
     Enum.any?(@forbidden_secret_keys, fn key ->
@@ -265,15 +283,18 @@ defmodule RexWeb.HostProfile do
   end
 
   defp parse_bool(attrs, atom_key, str_key, default) do
-    cond do
-      Map.has_key?(attrs, atom_key) ->
-        Map.get(attrs, atom_key) == true
+    raw =
+      cond do
+        Map.has_key?(attrs, atom_key) -> Map.get(attrs, atom_key)
+        Map.has_key?(attrs, Atom.to_string(str_key)) -> Map.get(attrs, Atom.to_string(str_key))
+        true -> :missing
+      end
 
-      Map.has_key?(attrs, Atom.to_string(str_key)) ->
-        Map.get(attrs, Atom.to_string(str_key)) == true
-
-      true ->
-        default
+    case raw do
+      :missing -> default
+      nil -> default
+      val when val in [true, "true", "1", "yes", "on"] -> true
+      _ -> false
     end
   end
 

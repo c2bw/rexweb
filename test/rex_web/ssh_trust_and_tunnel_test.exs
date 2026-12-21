@@ -27,20 +27,37 @@ defmodule RexWeb.SSHTrustAndTunnelTest do
         "/var/lib/rexweb/known_hosts"
       )
 
+    assert "-F" in args
+    assert "/dev/null" in args
     assert "-N" in args
     assert "-T" in args
     assert "StrictHostKeyChecking=yes" in args
     assert "BatchMode=yes" in args
+    assert "ClearAllForwardings=yes" in args
+    assert "ForwardAgent=no" in args
+    assert "ForwardX11=no" in args
+    assert "PermitLocalCommand=no" in args
+    assert "ControlMaster=no" in args
+    assert "ControlPath=none" in args
     assert "ExitOnForwardFailure=yes" in args
     assert "IdentitiesOnly=yes" in args
     assert "UserKnownHostsFile=/var/lib/rexweb/known_hosts" in args
     assert "GlobalKnownHostsFile=/dev/null" in args
     assert "/run/rexweb/bridge-prod-1.sock:/run/user/1000/rex/rex.sock" in args
-    assert List.last(args) == "rexop@10.20.30.40"
+    assert Enum.take(args, -2) == ["--", "rexop@10.20.30.40"]
 
     disc_args = Tunnel.build_discovery_args(profile, "/var/lib/rexweb/known_hosts")
+    assert "-F" in disc_args
     assert "StrictHostKeyChecking=yes" in disc_args
-    assert Enum.take(disc_args, -5) == ["rexop@10.20.30.40", "rex", "server", "status", "--json"]
+
+    assert Enum.take(disc_args, -6) == [
+             "--",
+             "rexop@10.20.30.40",
+             "rex",
+             "server",
+             "status",
+             "--json"
+           ]
   end
 
   test "M30 Trust enforces explicit approval, 0600 permissions, conflict refusal, and reset" do
@@ -54,7 +71,7 @@ defmodule RexWeb.SSHTrustAndTunnelTest do
       port: 2222,
       key_type: "ssh-ed25519",
       fingerprint: "SHA256:aaa",
-      entry_line: "[build.internal]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKeyA"
+      entry_line: "[build.internal]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKeyAAAA"
     }
 
     key_b = %{
@@ -62,7 +79,7 @@ defmodule RexWeb.SSHTrustAndTunnelTest do
       port: 2222,
       key_type: "ssh-ed25519",
       fingerprint: "SHA256:bbb",
-      entry_line: "[build.internal]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKeyB"
+      entry_line: "[build.internal]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKeyBBBB"
     }
 
     assert Trust.lookup_known_keys("build.internal", 2222, kh_path) == []
@@ -182,5 +199,81 @@ defmodule RexWeb.SSHTrustAndTunnelTest do
 
     assert :host_key_verification_failed ==
              Tunnel.classify_ssh_exit(255, "Host key verification failed.\n")
+  end
+
+  test "Trust rejects newline injection and invalid keys, preserves multi-host lines, and handles comments" do
+    dir = Path.join(System.tmp_dir!(), "rexweb-trust-sec-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+    kh_path = Path.join(dir, "known_hosts")
+
+    assert {:error, :invalid_host_key} ==
+             Trust.approve_host_key(
+               %{
+                 host: "build.internal",
+                 port: 22,
+                 entry_line: "build.internal ssh-ed25519 YWJj\n* ssh-ed25519 YWJj"
+               },
+               kh_path
+             )
+
+    assert {:error, :invalid_host_key} ==
+             Trust.approve_host_key(
+               %{host: "build.internal", port: 22, entry_line: "build.internal ssh-dss YWJj"},
+               kh_path
+             )
+
+    assert {:error, :invalid_host_key} ==
+             Trust.approve_host_key(
+               %{host: "build.internal", port: 22, entry_line: "build.internal ssh-ed25519 !!!"},
+               kh_path
+             )
+
+    # Multi-host line with trailing comment
+    File.write!(kh_path, "host-a,host-b ssh-ed25519 YWJj trailing-comment\n")
+    assert length(Trust.lookup_known_keys("host-a", 22, kh_path)) == 1
+    assert :ok == Trust.reset_host_key("host-a", 22, kh_path)
+    assert Trust.lookup_known_keys("host-a", 22, kh_path) == []
+    assert [remaining] = Trust.lookup_known_keys("host-b", 22, kh_path)
+    assert remaining == "host-b ssh-ed25519 YWJj trailing-comment"
+  end
+
+  test "HostProfile rejects colons/whitespace in SSH remote_socket_path and allows blank ssh_port" do
+    assert {:error, :invalid_ssh_profile} ==
+             HostProfile.new(%{
+               id: "bad-fwd",
+               name: "Bad Fwd",
+               kind: :ssh,
+               ssh_host: "host.internal",
+               remote_socket_path: "/run/x:127.0.0.1:8080"
+             })
+
+    assert {:error, :invalid_ssh_profile} ==
+             HostProfile.new(%{
+               id: "bad-kh",
+               name: "Bad KH",
+               kind: :ssh,
+               ssh_host: "host.internal",
+               known_hosts_path: "/tmp/my known_hosts"
+             })
+
+    assert {:ok, %HostProfile{ssh_port: 22, expected_host_id: nil}} =
+             HostProfile.new(%{
+               id: "ok-ssh",
+               name: "OK SSH",
+               kind: :ssh,
+               ssh_host: "host.internal",
+               ssh_port: "",
+               use_ssh_agent: "true"
+             })
+
+    assert {:ok, %HostProfile{expected_host_id: nil}} =
+             HostProfile.new(%{
+               id: "ok-local",
+               name: "OK Local",
+               kind: :local_unix,
+               socket_path: "/tmp/a..b.sock",
+               expected_host_id: "ignored"
+             })
   end
 end

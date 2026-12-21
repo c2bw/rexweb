@@ -37,7 +37,7 @@ services:
       - operator_password_hash
     read_only: true
     tmpfs:
-      - /tmp:noexec,nosuid,size=64m
+      - /tmp:noexec,nosuid,size=256m
       - /run/rexweb:mode=0700,uid=${REXWEB_UID},gid=${REXWEB_GID},size=16m
     security_opt:
       - no-new-privileges:true

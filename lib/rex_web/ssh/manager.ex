@@ -101,10 +101,29 @@ defmodule RexWeb.SSH.Manager do
   def approve_host_key(host_id, key_info, opts \\ [])
       when is_binary(host_id) and is_map(key_info) do
     registry = Keyword.get(opts, :registry, HostRegistry)
+    manager = Keyword.get(opts, :manager, __MODULE__)
 
     case key_info do
-      %{revision: revision} -> HostRegistry.approve_ssh_key(host_id, revision, key_info, registry)
-      _ -> {:error, :host_reconfigured}
+      %{revision: revision} ->
+        case HostRegistry.approve_ssh_key(host_id, revision, key_info, registry) do
+          :ok ->
+            if manager != nil and (is_pid(manager) or Process.whereis(manager)) do
+              _ =
+                try do
+                  retry(host_id, manager)
+                catch
+                  :exit, _ -> :ok
+                end
+            end
+
+            :ok
+
+          other ->
+            other
+        end
+
+      _ ->
+        {:error, :host_reconfigured}
     end
   end
 
@@ -118,27 +137,50 @@ defmodule RexWeb.SSH.Manager do
 
   @impl true
   def init(opts) do
+    Process.flag(:trap_exit, true)
     {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one)
     :ok = HostRegistry.subscribe()
 
-    runtime_dir =
-      Keyword.get_lazy(opts, :runtime_dir, fn ->
-        case File.stat("/run/rexweb") do
-          {:ok, %{type: :directory}} -> "/run/rexweb"
-          _ -> Path.join(System.tmp_dir!(), "rexweb-tunnels-#{:erlang.phash2(node())}")
-        end
-      end)
+    {runtime_dir, owned_dir?} =
+      case Keyword.fetch(opts, :runtime_dir) do
+        {:ok, dir} ->
+          :ok = File.mkdir_p(dir)
+          _ = File.chmod(dir, 0o700)
+          {dir, false}
 
-    _ = File.mkdir_p(runtime_dir)
-    _ = File.chmod(runtime_dir, 0o700)
+        :error ->
+          resolve_runtime_dir()
+      end
+
+    sweep_stale_sockets(runtime_dir)
 
     {:ok,
      %{
        sup: sup,
        runtime_dir: runtime_dir,
+       owned_dir?: owned_dir?,
        registry: Keyword.get(opts, :registry, HostRegistry),
        tunnels: %{}
      }}
+  end
+
+  @impl true
+  def terminate(_reason, state) do
+    if is_pid(state.sup) and Process.alive?(state.sup) do
+      try do
+        Supervisor.stop(state.sup, :shutdown, 5_000)
+      catch
+        :exit, _ -> :ok
+      end
+    end
+
+    sweep_stale_sockets(state.runtime_dir)
+
+    if state.owned_dir? do
+      _ = File.rmdir(state.runtime_dir)
+    end
+
+    :ok
   end
 
   @impl true
@@ -150,10 +192,16 @@ defmodule RexWeb.SSH.Manager do
          true <- Keyword.get(opts, :revision, profile.revision) == profile.revision do
       case state.tunnels[host_id] do
         %{pid: pid, revision: revision} when revision == profile.revision ->
-          if Process.alive?(pid) do
-            {:reply, {:ok, pid, revision}, state}
-          else
-            start_new_tunnel(profile, opts, stop_tunnel(host_id, state))
+          case safe_tunnel_status(pid) do
+            %{status: status} when status in [:connected, :connecting] ->
+              {:reply, {:ok, pid, revision}, state}
+
+            %{status: status} when status in [:error, :reconnecting] ->
+              Tunnel.retry(pid)
+              {:reply, {:ok, pid, revision}, state}
+
+            nil ->
+              start_new_tunnel(profile, opts, stop_tunnel(host_id, state))
           end
 
         _ ->
@@ -209,7 +257,7 @@ defmodule RexWeb.SSH.Manager do
   def handle_call({:tunnel_status, host_id}, _from, state) do
     status =
       case Map.get(state.tunnels, host_id) do
-        %{pid: pid} -> if Process.alive?(pid), do: Tunnel.status(pid), else: nil
+        %{pid: pid} -> safe_tunnel_status(pid)
         nil -> nil
       end
 
@@ -219,10 +267,9 @@ defmodule RexWeb.SSH.Manager do
   def handle_call(:all_statuses, _from, state) do
     statuses =
       Enum.reduce(state.tunnels, %{}, fn {host_id, %{pid: pid}}, acc ->
-        if Process.alive?(pid) do
-          Map.put(acc, host_id, Tunnel.status(pid))
-        else
-          acc
+        case safe_tunnel_status(pid) do
+          nil -> acc
+          status -> Map.put(acc, host_id, status)
         end
       end)
 
@@ -244,12 +291,18 @@ defmodule RexWeb.SSH.Manager do
     {:noreply, %{state | tunnels: next_tunnels}}
   end
 
+  def handle_info({:EXIT, sup, reason}, %{sup: sup} = state) do
+    {:stop, {:tunnel_supervisor_exited, reason}, state}
+  end
+
+  def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
+
   # --- Helpers ---
 
   defp start_new_tunnel(profile, opts, state) do
     child_opts =
       [profile: profile, runtime_dir: state.runtime_dir] ++
-        Keyword.take(opts, [:connect_timeout_ms, :ssh_bin, :keyscan_bin])
+        Keyword.take(opts, [:connect_timeout_ms, :ssh_bin, :keyscan_bin, :skip_key_probe?])
 
     case DynamicSupervisor.start_child(state.sup, {Tunnel, child_opts}) do
       {:ok, pid} ->
@@ -258,6 +311,50 @@ defmodule RexWeb.SSH.Manager do
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp safe_tunnel_status(pid) when is_pid(pid) do
+    if Process.alive?(pid) do
+      try do
+        GenServer.call(pid, :status, 1_000)
+      catch
+        :exit, _ -> nil
+      end
+    end
+  end
+
+  defp resolve_runtime_dir do
+    case File.lstat("/run/rexweb") do
+      {:ok, %{type: :directory, access: access}} when access in [:read_write, :write] ->
+        _ = File.chmod("/run/rexweb", 0o700)
+        {"/run/rexweb", false}
+
+      _ ->
+        base =
+          case System.get_env("XDG_RUNTIME_DIR") do
+            dir when is_binary(dir) and byte_size(dir) > 0 ->
+              if File.dir?(dir), do: dir, else: System.tmp_dir!()
+
+            _ ->
+              System.tmp_dir!()
+          end
+
+        {Trust.make_exclusive_private_dir(base, "rexweb-tunnels"), true}
+    end
+  end
+
+  defp sweep_stale_sockets(dir) when is_binary(dir) do
+    case File.ls(dir) do
+      {:ok, entries} ->
+        Enum.each(entries, fn entry ->
+          if String.starts_with?(entry, "bridge-") and String.ends_with?(entry, ".sock") do
+            _ = File.rm(Path.join(dir, entry))
+          end
+        end)
+
+      _ ->
+        :ok
     end
   end
 
@@ -286,7 +383,11 @@ defmodule RexWeb.SSH.Manager do
       {:trusted, _key_info} ->
         case ensure_tunnel(
                profile.id,
-               Keyword.merge(opts, server: manager, revision: profile.revision)
+               Keyword.merge(opts,
+                 server: manager,
+                 revision: profile.revision,
+                 skip_key_probe?: true
+               )
              ) do
           {:ok, local_sock} ->
             probe_bridge_socket(local_sock, profile, backend)

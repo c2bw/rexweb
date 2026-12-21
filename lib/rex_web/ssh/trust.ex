@@ -21,9 +21,26 @@ defmodule RexWeb.SSH.Trust do
           entry_line: String.t()
         }
 
+  @allowed_key_types [
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "ssh-rsa"
+  ]
+
+  @key_type_priority %{
+    "ssh-ed25519" => 0,
+    "ecdsa-sha2-nistp256" => 1,
+    "ecdsa-sha2-nistp384" => 2,
+    "ecdsa-sha2-nistp521" => 3,
+    "ssh-rsa" => 4
+  }
+
   @doc """
   Resolves the `known_hosts` file path for a profile (profile override or default
-  under `REXWEB_DATA_DIR`, falling back to a private temp file when unconfigured).
+  under `REXWEB_DATA_DIR`, falling back to a private per-node `0700` directory
+  when unconfigured).
   """
   @spec known_hosts_path(String.t() | nil) :: String.t()
   def known_hosts_path(override) when is_binary(override) and byte_size(override) > 0,
@@ -35,7 +52,58 @@ defmodule RexWeb.SSH.Trust do
         Path.join(dir, "known_hosts")
 
       _ ->
-        Path.join(System.tmp_dir!(), "rexweb-known-hosts-#{:erlang.phash2(node())}")
+        Path.join(private_fallback_dir(), "known_hosts")
+    end
+  end
+
+  defp private_fallback_dir do
+    key = {__MODULE__, :fallback_dir}
+
+    case :persistent_term.get(key, nil) do
+      dir when is_binary(dir) ->
+        if File.dir?(dir), do: dir, else: create_private_fallback_dir(key)
+
+      nil ->
+        create_private_fallback_dir(key)
+    end
+  end
+
+  defp create_private_fallback_dir(key) do
+    base =
+      case System.get_env("XDG_RUNTIME_DIR") do
+        dir when is_binary(dir) and byte_size(dir) > 0 ->
+          if File.dir?(dir), do: dir, else: System.tmp_dir!()
+
+        _ ->
+          System.tmp_dir!()
+      end
+
+    dir = make_exclusive_private_dir(base, "rexweb-known-hosts")
+    :persistent_term.put(key, dir)
+    dir
+  end
+
+  @doc false
+  def make_exclusive_private_dir(base, prefix, attempts \\ 8)
+
+  def make_exclusive_private_dir(_base, _prefix, 0) do
+    raise "Failed to create exclusive private directory"
+  end
+
+  def make_exclusive_private_dir(base, prefix, attempts) do
+    suffix = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+    dir = Path.join(base, "#{prefix}-#{suffix}")
+
+    case File.mkdir(dir) do
+      :ok ->
+        :ok = File.chmod(dir, 0o700)
+        dir
+
+      {:error, :eexist} ->
+        make_exclusive_private_dir(base, prefix, attempts - 1)
+
+      {:error, reason} ->
+        raise "Failed to create private directory #{dir}: #{inspect(reason)}"
     end
   end
 
@@ -59,8 +127,8 @@ defmodule RexWeb.SSH.Trust do
         |> String.split("\n", trim: true)
         |> Enum.reject(&String.starts_with?(String.trim(&1), "#"))
         |> Enum.filter(fn line ->
-          case String.split(line, ~r/\s+/, parts: 3) do
-            [hosts_col, _type, _key] ->
+          case String.split(String.trim(line), ~r/\s+/) do
+            [hosts_col, _type, _key | _] ->
               hosts_col |> String.split(",") |> Enum.member?(token)
 
             _ ->
@@ -118,7 +186,16 @@ defmodule RexWeb.SSH.Trust do
     if is_nil(keyscan_bin) do
       {:error, :ssh_keyscan_not_found}
     else
-      args = ["-T", to_string(timeout_s), "-p", to_string(port), "-t", "ed25519,ecdsa,rsa", host]
+      args = [
+        "-T",
+        to_string(timeout_s),
+        "-p",
+        to_string(port),
+        "-t",
+        "ed25519,ecdsa,rsa",
+        "--",
+        host
+      ]
 
       case RexWeb.SSH.Command.run(keyscan_bin, args, timeout_ms, opts) do
         {:ok, output, 0} ->
@@ -127,6 +204,7 @@ defmodule RexWeb.SSH.Trust do
             |> String.split("\n", trim: true)
             |> Enum.reject(&String.starts_with?(String.trim(&1), "#"))
             |> Enum.flat_map(&parse_scanned_line(&1, host, port))
+            |> Enum.sort_by(&Map.get(@key_type_priority, &1.key_type, 99))
 
           case entries do
             [_ | _] -> {:ok, entries}
@@ -150,44 +228,43 @@ defmodule RexWeb.SSH.Trust do
   @spec approve_host_key(fingerprint_info(), String.t()) :: :ok | {:error, term()}
   def approve_host_key(%{host: host, port: port, entry_line: entry_line}, path)
       when is_binary(host) and is_integer(port) and is_binary(entry_line) and is_binary(path) do
-    existing = lookup_known_keys(host, port, path)
-    normalized_entry = normalize_entry_line(entry_line, host, port)
+    with {:ok, normalized_entry} <- validate_entry_line(entry_line, host, port) do
+      existing = lookup_known_keys(host, port, path)
+      existing_normalized = Enum.map(existing, &canonical_key_pair/1)
+      target_pair = canonical_key_pair(normalized_entry)
 
-    cond do
-      normalized_entry in existing ->
-        :ok
-
-      existing != [] ->
-        {:error, :host_key_already_pinned}
-
-      true ->
-        dir = Path.dirname(path)
-
-        current =
-          case File.read(path) do
-            {:ok, c} -> c
-            {:error, _} -> ""
-          end
-
-        updated =
-          if current == "" or String.ends_with?(current, "\n") do
-            current <> normalized_entry <> "\n"
-          else
-            current <> "\n" <> normalized_entry <> "\n"
-          end
-
-        with :ok <- File.mkdir_p(dir),
-             :ok <- chmod_quiet(dir, 0o700),
-             :ok <- File.write(path, updated),
-             :ok <- chmod_quiet(path, 0o600) do
+      cond do
+        target_pair in existing_normalized ->
           :ok
-        end
+
+        existing != [] ->
+          {:error, :host_key_already_pinned}
+
+        true ->
+          current =
+            case File.read(path) do
+              {:ok, c} -> c
+              {:error, _} -> ""
+            end
+
+          updated =
+            if current == "" or String.ends_with?(current, "\n") do
+              current <> normalized_entry <> "\n"
+            else
+              current <> "\n" <> normalized_entry <> "\n"
+            end
+
+          atomic_write_private(path, updated)
+      end
     end
   end
 
+  def approve_host_key(_, _), do: {:error, :invalid_host_key}
+
   @doc """
   Removes all stored `known_hosts` entries for `{host, port}` so an operator can
-  explicitly re-verify and re-approve a rotated SSH host key.
+  explicitly re-verify and re-approve a rotated SSH host key. Preserves unrelated
+  hosts on comma-separated multi-host lines.
   """
   @spec reset_host_key(String.t(), pos_integer(), String.t()) :: :ok | {:error, term()}
   def reset_host_key(host, port, path)
@@ -199,21 +276,10 @@ defmodule RexWeb.SSH.Trust do
         kept =
           content
           |> String.split("\n")
-          |> Enum.reject(fn line ->
-            trimmed = String.trim(line)
-
-            trimmed != "" and not String.starts_with?(trimmed, "#") and
-              case String.split(trimmed, ~r/\s+/, parts: 3) do
-                [hosts_col, _type, _key] -> hosts_col |> String.split(",") |> Enum.member?(token)
-                _ -> false
-              end
-          end)
+          |> Enum.flat_map(&strip_host_from_line(&1, token))
           |> Enum.join("\n")
 
-        with :ok <- File.write(path, kept),
-             :ok <- chmod_quiet(path, 0o600) do
-          :ok
-        end
+        atomic_write_private(path, kept)
 
       {:error, :enoent} ->
         :ok
@@ -225,28 +291,52 @@ defmodule RexWeb.SSH.Trust do
 
   # --- Helpers ---
 
-  defp parse_scanned_line(line, host, port) do
-    case String.split(String.trim(line), ~r/\s+/, parts: 3) do
-      [_host_col, key_type, key_b64]
-      when key_type in [
-             "ssh-ed25519",
-             "ecdsa-sha2-nistp256",
-             "ecdsa-sha2-nistp384",
-             "ecdsa-sha2-nistp521",
-             "ssh-rsa"
-           ] ->
-        entry_line = "#{host_token(host, port)} #{key_type} #{key_b64}"
-        fp = compute_sha256_fingerprint(key_b64)
+  defp strip_host_from_line(line, token) do
+    trimmed = String.trim(line)
 
-        [
-          %{
-            host: host,
-            port: port,
-            key_type: key_type,
-            fingerprint: fp,
-            entry_line: entry_line
-          }
-        ]
+    if trimmed == "" or String.starts_with?(trimmed, "#") do
+      [line]
+    else
+      case String.split(trimmed, ~r/\s+/, parts: 2) do
+        [hosts_col, rest] ->
+          hosts = String.split(hosts_col, ",")
+
+          if Enum.member?(hosts, token) do
+            case Enum.reject(hosts, &(&1 == token)) do
+              [] -> []
+              remaining -> ["#{Enum.join(remaining, ",")} #{rest}"]
+            end
+          else
+            [line]
+          end
+
+        _ ->
+          [line]
+      end
+    end
+  end
+
+  defp parse_scanned_line(line, host, port) do
+    case String.split(String.trim(line), ~r/\s+/) do
+      [_host_col, key_type, key_b64 | _] when key_type in @allowed_key_types ->
+        case Base.decode64(key_b64) do
+          {:ok, raw} when byte_size(raw) > 0 ->
+            entry_line = "#{host_token(host, port)} #{key_type} #{key_b64}"
+            digest = :crypto.hash(:sha256, raw) |> Base.encode64(padding: false)
+
+            [
+              %{
+                host: host,
+                port: port,
+                key_type: key_type,
+                fingerprint: "SHA256:#{digest}",
+                entry_line: entry_line
+              }
+            ]
+
+          _ ->
+            []
+        end
 
       _ ->
         []
@@ -265,8 +355,8 @@ defmodule RexWeb.SSH.Trust do
   end
 
   defp fingerprint_for_line(line) do
-    case String.split(String.trim(line), ~r/\s+/, parts: 3) do
-      [_hosts, _type, key_b64] -> compute_sha256_fingerprint(key_b64)
+    case String.split(String.trim(line), ~r/\s+/) do
+      [_hosts, _type, key_b64 | _] -> compute_sha256_fingerprint(key_b64)
       _ -> "SHA256:unknown"
     end
   end
@@ -274,33 +364,88 @@ defmodule RexWeb.SSH.Trust do
   defp find_matching_key(scanned, stored_lines) do
     stored_keys =
       stored_lines
-      |> Enum.map(fn line ->
-        case String.split(String.trim(line), ~r/\s+/, parts: 3) do
-          [_h, type, key_b64] -> {type, key_b64}
-          _ -> nil
-        end
-      end)
+      |> Enum.map(&canonical_key_pair/1)
+      |> Enum.reject(&is_nil/1)
       |> MapSet.new()
 
     Enum.find(scanned, fn %{entry_line: line} ->
-      case String.split(line, ~r/\s+/, parts: 3) do
-        [_h, type, key_b64] -> MapSet.member?(stored_keys, {type, key_b64})
-        _ -> false
-      end
+      MapSet.member?(stored_keys, canonical_key_pair(line))
     end)
   end
 
-  defp normalize_entry_line(line, host, port) do
-    case String.split(String.trim(line), ~r/\s+/, parts: 3) do
-      [_h, type, key_b64] -> "#{host_token(host, port)} #{type} #{key_b64}"
-      _ -> String.trim(line)
+  defp canonical_key_pair(line) do
+    case String.split(String.trim(line), ~r/\s+/) do
+      [_h, type, key_b64 | _] -> {type, key_b64}
+      _ -> nil
     end
   end
 
-  defp chmod_quiet(path, mode) do
-    case File.chmod(path, mode) do
-      :ok -> :ok
-      {:error, _} -> :ok
+  defp validate_entry_line(line, host, port) when is_binary(line) do
+    if String.valid?(line) and not Regex.match?(~r/[\x00-\x1F\x7F]/, line) do
+      case String.split(String.trim(line), ~r/\s+/) do
+        [_h, key_type, key_b64] when key_type in @allowed_key_types ->
+          case Base.decode64(key_b64) do
+            {:ok, raw} when byte_size(raw) > 0 ->
+              {:ok, "#{host_token(host, port)} #{key_type} #{key_b64}"}
+
+            _ ->
+              {:error, :invalid_host_key}
+          end
+
+        _ ->
+          {:error, :invalid_host_key}
+      end
+    else
+      {:error, :invalid_host_key}
+    end
+  end
+
+  defp atomic_write_private(path, content) do
+    dir = Path.dirname(path)
+    existed_dir? = File.dir?(dir)
+
+    with :ok <- File.mkdir_p(dir),
+         :ok <- maybe_chmod_new_dir(dir, existed_dir?),
+         {:ok, tmp_path} <- write_exclusive_temp(dir, content),
+         :ok <- File.rename(tmp_path, path) do
+      :ok
+    end
+  end
+
+  defp maybe_chmod_new_dir(_dir, true), do: :ok
+  defp maybe_chmod_new_dir(dir, false), do: File.chmod(dir, 0o700)
+
+  defp write_exclusive_temp(dir, content) do
+    tmp =
+      Path.join(
+        dir,
+        ".known_hosts.tmp.#{Base.url_encode64(:crypto.strong_rand_bytes(8), padding: false)}"
+      )
+
+    case File.open(tmp, [:write, :binary, :exclusive]) do
+      {:ok, io} ->
+        result =
+          try do
+            with :ok <- File.chmod(tmp, 0o600),
+                 :ok <- IO.binwrite(io, content),
+                 :ok <- :file.sync(io) do
+              :ok
+            end
+          after
+            _ = File.close(io)
+          end
+
+        case result do
+          :ok ->
+            {:ok, tmp}
+
+          {:error, reason} ->
+            _ = File.rm(tmp)
+            {:error, reason}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 end

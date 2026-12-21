@@ -188,7 +188,16 @@ defmodule RexWeb.RexBackend.Fake do
   end
 
   @impl true
-  def close_forward(_client, _forward), do: :ok
+  def close_forward(_client, forward) do
+    if pid = Application.get_env(:rex_web, :fake_test_pid) do
+      send(pid, {:fake_forward_closed, forward})
+    end
+
+    case Application.get_env(:rex_web, :fake_close_forward_result, :ok) do
+      fun when is_function(fun, 1) -> fun.(forward)
+      result -> result
+    end
+  end
 
   @impl true
   def download_file(_client, _target, _source, destination, _opts) do
