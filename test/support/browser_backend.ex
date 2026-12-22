@@ -17,11 +17,8 @@ defmodule RexWeb.BrowserBackend do
   defdelegate unsubscribe_events(client, ref), to: Fake
   defdelegate ack_stream(subscription, count), to: Fake
   defdelegate program_status(client, target), to: Fake
-  defdelegate move_window(client, sid, wid, before), to: Fake
   defdelegate transfer_window(client, sid, wid, dest, opts), to: Fake
   defdelegate rename_block(client, target, label), to: Fake
-  defdelegate swap_blocks(client, first, other), to: Fake
-  defdelegate move_block(client, target, anchor, opts), to: Fake
   defdelegate float_block(client, target, bounds), to: Fake
   defdelegate resize_layer(client, sid, lid, bounds), to: Fake
   defdelegate set_layer_state(client, sid, lid, mode, opts), to: Fake
@@ -133,12 +130,13 @@ defmodule RexWeb.BrowserBackend do
   def create_window(_client, id, _opts) do
     window = new_window("Fixture tab")
     window_id = window["window_id"]
+    [first_block] = hd(window["layers"])["blocks"]
 
     update(id, fn view ->
       view |> Map.update!("windows", &(&1 ++ [window])) |> Map.put("active_window_id", window_id)
     end)
 
-    {:ok, %{"window_id" => window_id}}
+    {:ok, %{"window_id" => window_id, "block_ids" => [first_block["block_id"]]}}
   end
 
   def focus_window(_client, id, window_id) do
@@ -146,7 +144,32 @@ defmodule RexWeb.BrowserBackend do
     {:ok, %{}}
   end
 
-  def close_window(_client, id, window_id) do
+  def move_window(_client, id, window_id, before_window_id) do
+    update(id, fn view ->
+      Map.update!(view, "windows", fn windows ->
+        case Enum.find(windows, &(&1["window_id"] == window_id)) do
+          nil ->
+            windows
+
+          win ->
+            rest = Enum.reject(windows, &(&1["window_id"] == window_id))
+
+            if is_nil(before_window_id) do
+              rest ++ [win]
+            else
+              {before, after_list} =
+                Enum.split_while(rest, &(&1["window_id"] != before_window_id))
+
+              before ++ [win | after_list]
+            end
+        end
+      end)
+    end)
+
+    {:ok, %{}}
+  end
+
+  def close_window(_client, id, window_id, _opts \\ []) do
     update(
       id,
       &Map.update!(&1, "windows", fn windows ->
@@ -205,19 +228,120 @@ defmodule RexWeb.BrowserBackend do
     {:ok, %{}}
   end
 
-  def close_block(_client, %{session_id: id, block_id: bid}) do
-    update_window(id, fn window, layer ->
-      tree = map_leaf(layer["layout"], bid, fn _ -> nil end)
+  def close_block(_client, %{session_id: id, block_id: bid}, _opts \\ []) do
+    update(id, fn view ->
+      windows =
+        view["windows"]
+        |> Enum.map(fn window ->
+          [layer | rest_layers] = window["layers"]
+          tree = map_leaf(layer["layout"], bid, fn _ -> nil end)
 
-      layer =
-        layer
-        |> Map.put("layout", tree)
-        |> Map.update!("blocks", &Enum.reject(&1, fn block -> block["block_id"] == bid end))
+          layer =
+            layer
+            |> Map.put("layout", tree)
+            |> Map.update!("blocks", &Enum.reject(&1, fn b -> b["block_id"] == bid end))
 
-      {Map.put(window, "focused_block_id", first_leaf(tree)), layer}
+          focused =
+            if window["focused_block_id"] == bid,
+              do: first_leaf(tree),
+              else: window["focused_block_id"]
+
+          %{window | "focused_block_id" => focused, "layers" => [layer | rest_layers]}
+        end)
+        |> Enum.reject(fn w -> is_nil(hd(w["layers"])["layout"]) end)
+
+      active =
+        if Enum.any?(windows, &(&1["window_id"] == view["active_window_id"])),
+          do: view["active_window_id"],
+          else: windows |> List.first() |> then(&(&1 && &1["window_id"]))
+
+      %{view | "windows" => windows, "active_window_id" => active}
     end)
 
     {:ok, %{}}
+  end
+
+  def swap_blocks(_client, %{session_id: id, block_id: first}, %{block_id: other}) do
+    update(id, fn view ->
+      Map.update!(view, "windows", fn windows ->
+        Enum.map(windows, fn window ->
+          [layer | rest_layers] = window["layers"]
+
+          tree =
+            layer["layout"]
+            |> swap_leaves(first, other)
+
+          %{window | "layers" => [Map.put(layer, "layout", tree) | rest_layers]}
+        end)
+      end)
+    end)
+
+    {:ok, 2}
+  end
+
+  def move_block(_client, %{session_id: id, block_id: bid}, %{block_id: anchor_id}, opts) do
+    direction = Keyword.get(opts, :direction, :horizontal) |> to_string()
+    side = Keyword.get(opts, :side, :after)
+    ratio = Keyword.get(opts, :ratio, 0.5)
+
+    update(id, fn view ->
+      moved_block =
+        Enum.find_value(view["windows"], fn w ->
+          Enum.find(hd(w["layers"])["blocks"], &(&1["block_id"] == bid))
+        end)
+
+      if is_nil(moved_block) do
+        view
+      else
+        windows =
+          view["windows"]
+          |> Enum.map(fn window ->
+            [layer | rest_layers] = window["layers"]
+            tree = map_leaf(layer["layout"], bid, fn _ -> nil end)
+
+            blocks = Enum.reject(layer["blocks"], &(&1["block_id"] == bid))
+
+            {tree, blocks} =
+              if has_leaf?(tree, anchor_id) do
+                new_tree =
+                  map_leaf(tree, anchor_id, fn anchor_node ->
+                    {before_node, after_node} =
+                      if side == :before,
+                        do: {leaf(bid), anchor_node},
+                        else: {anchor_node, leaf(bid)}
+
+                    %{
+                      "split" => %{
+                        "split_id" => unique_id(),
+                        "before" => before_node,
+                        "after" => after_node,
+                        "direction" => direction,
+                        "ratio" => ratio
+                      }
+                    }
+                  end)
+
+                {new_tree, blocks ++ [moved_block]}
+              else
+                {tree, blocks}
+              end
+
+            layer = layer |> Map.put("layout", tree) |> Map.put("blocks", blocks)
+
+            focused =
+              if has_leaf?(tree, bid),
+                do: bid,
+                else: first_leaf(tree)
+
+            %{window | "focused_block_id" => focused, "layers" => [layer | rest_layers]}
+          end)
+          |> Enum.reject(fn w -> is_nil(hd(w["layers"])["layout"]) end)
+
+        %{view | "windows" => windows}
+      end
+    end)
+
+    {:ok, %{"created_split_id" => unique_id(), "revision" => 2}}
   end
 
   def focus_block(_client, %{session_id: id, block_id: bid}) do
@@ -381,6 +505,28 @@ defmodule RexWeb.BrowserBackend do
   defp first_leaf(%{"split" => %{"before" => before}}), do: first_leaf(before)
   defp first_leaf(%{"block_id" => id}), do: id
   defp first_leaf(nil), do: nil
+
+  defp has_leaf?(%{"block_id" => id}, id), do: true
+
+  defp has_leaf?(%{"split" => %{"before" => b, "after" => a}}, id),
+    do: has_leaf?(b, id) or has_leaf?(a, id)
+
+  defp has_leaf?(_, _), do: false
+
+  defp swap_leaves(%{"block_id" => a}, a, b), do: %{"block_id" => b}
+  defp swap_leaves(%{"block_id" => b}, a, b), do: %{"block_id" => a}
+
+  defp swap_leaves(%{"split" => split}, a, b) do
+    %{
+      "split" => %{
+        split
+        | "before" => swap_leaves(split["before"], a, b),
+          "after" => swap_leaves(split["after"], a, b)
+      }
+    }
+  end
+
+  defp swap_leaves(node, _a, _b), do: node
 
   defp change_ratio(%{"split" => split}, first, second, direction, ratio) do
     if {first_leaf(split["before"]), first_leaf(split["after"]), split["direction"]} ==

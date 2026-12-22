@@ -118,6 +118,12 @@ defmodule RexWeb.WorkspaceController do
   def move_block(ctrl, block_id, anchor_block_id, opts \\ []),
     do: safe_call(ctrl, {:move_block, block_id, anchor_block_id, opts}, 10_000, :outcome_unknown)
 
+  def move_block_to_new_window(ctrl, block_id),
+    do: safe_call(ctrl, {:move_block_to_new_window, block_id}, 10_000, :outcome_unknown)
+
+  def move_block_to_window(ctrl, block_id, window_id),
+    do: safe_call(ctrl, {:move_block_to_window, block_id, window_id}, 10_000, :outcome_unknown)
+
   def float_block(ctrl, block_id, bounds \\ {0.15, 0.12, 0.65, 0.65}),
     do: safe_call(ctrl, {:float_block, block_id, bounds}, 10_000, :outcome_unknown)
 
@@ -582,6 +588,90 @@ defmodule RexWeb.WorkspaceController do
       notify_owner(state)
       {:reply, :ok, state}
     else
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call(
+        {:move_block_to_new_window, block_id},
+        _from,
+        %{selected_session_id: sid} = state
+      )
+      when is_binary(sid) and is_binary(block_id) do
+    with {:ok, client} <- ensure_client(state),
+         %{id: source_wid} = source_win <- find_block_window(state.view, block_id) do
+      sole_tiled? =
+        Layout.leaf_ids(source_win.tree) == [block_id] and source_win.floating_layers == []
+
+      if sole_tiled? do
+        # Moving a tab's sole pane to a new tab is equivalent to moving that tab to the end.
+        result =
+          if List.last(state.view.windows).id == source_wid do
+            :ok
+          else
+            with {:ok, _} <- state.backend.move_window(client, sid, source_wid, nil),
+                 {:ok, _} <- state.backend.focus_window(client, sid, source_wid),
+                 do: :ok
+          end
+
+        case result do
+          :ok ->
+            state = maybe_refresh_selected_view(state)
+            notify_owner(state)
+            {:reply, :ok, state}
+
+          {:error, reason} ->
+            {:reply, {:error, format_reason(reason)}, state}
+        end
+      else
+        case promote_block_to_new_window(state.backend, client, sid, block_id) do
+          :ok ->
+            state = maybe_refresh_selected_view(state)
+            notify_owner(state)
+            {:reply, :ok, state}
+
+          {:error, reason} ->
+            state = maybe_refresh_selected_view(state)
+            notify_owner(state)
+            {:reply, {:error, format_reason(reason)}, state}
+        end
+      end
+    else
+      nil -> {:reply, {:error, "Pane is no longer in this session"}, state}
+      {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
+    end
+  end
+
+  def handle_call(
+        {:move_block_to_window, block_id, dest_window_id},
+        _from,
+        %{selected_session_id: sid} = state
+      )
+      when is_binary(sid) and is_binary(block_id) and is_binary(dest_window_id) do
+    with {:ok, client} <- ensure_client(state),
+         %{id: source_wid} <- find_block_window(state.view, block_id),
+         true <- source_wid != dest_window_id,
+         %{tree: dest_tree} = dest_win <-
+           Enum.find(state.view.windows, &(&1.id == dest_window_id)),
+         anchor_id when is_binary(anchor_id) <-
+           dest_win.focused_block_id || Layout.first_leaf_id(dest_tree),
+         true <- anchor_id != block_id,
+         {:ok, target} <- state.backend.bind_target(client, sid, block_id),
+         {:ok, anchor} <- state.backend.bind_target(client, sid, anchor_id),
+         {:ok, _} <-
+           state.backend.move_block(client, target, anchor,
+             direction: :horizontal,
+             side: :after,
+             ratio: 0.5
+           ) do
+      _ = state.backend.focus_window(client, sid, dest_window_id)
+      _ = state.backend.focus_block(client, target)
+      state = maybe_refresh_selected_view(state)
+      notify_owner(state)
+      {:reply, :ok, state}
+    else
+      false -> {:reply, :ok, state}
+      nil -> {:reply, {:error, "Destination tab is unavailable"}, state}
       {:error, reason} -> {:reply, {:error, format_reason(reason)}, state}
     end
   end
@@ -1398,6 +1488,88 @@ defmodule RexWeb.WorkspaceController do
   defp dock_anchor(backend, client, sid, tree) do
     with {:ok, anchor} <- backend.bind_target(client, sid, Layout.first_leaf_id(tree)) do
       {:ok, anchor, nil}
+    end
+  end
+
+  defp find_block_window(%{windows: windows}, block_id) do
+    Enum.find(windows, fn win ->
+      Layout.contains_block?(win.tree, block_id) or Layout.floating_block?(win, block_id)
+    end)
+  end
+
+  defp find_block_window(_, _), do: nil
+
+  defp promote_block_to_new_window(backend, client, sid, block_id) do
+    with {:ok, target} <- backend.bind_target(client, sid, block_id),
+         {:ok, created} <- backend.create_window(client, sid, focus: true),
+         {:ok, new_wid, anchor} <- resolve_created_window_anchor(backend, client, sid, created) do
+      case backend.move_block(client, target, anchor,
+             direction: :horizontal,
+             side: :after,
+             ratio: 0.5
+           ) do
+        {:ok, _} ->
+          _ = close_ephemeral_block(backend, client, anchor)
+          _ = backend.focus_block(client, target)
+          :ok
+
+        {:error, reason} ->
+          _ = close_ephemeral_window(backend, client, sid, new_wid)
+          {:error, reason}
+      end
+    end
+  end
+
+  defp resolve_created_window_anchor(_backend, _client, _sid, %{id: wid, blocks: [anchor | _]})
+       when is_binary(wid) do
+    {:ok, wid, anchor}
+  end
+
+  defp resolve_created_window_anchor(backend, client, sid, %{"window_id" => wid} = created)
+       when is_binary(wid) do
+    anchor_id =
+      case Map.get(created, "block_ids") do
+        [bid | _] when is_binary(bid) ->
+          bid
+
+        _ ->
+          with {:ok, raw_view} <- backend.session_view(client, sid),
+               %{windows: windows} <- Layout.project_view(raw_view),
+               %{tree: tree} <- Enum.find(windows, &(&1.id == wid)) do
+            Layout.first_leaf_id(tree)
+          else
+            _ -> nil
+          end
+      end
+
+    case anchor_id do
+      bid when is_binary(bid) ->
+        with {:ok, anchor} <- backend.bind_target(client, sid, bid) do
+          {:ok, wid, anchor}
+        end
+
+      _ ->
+        _ = close_ephemeral_window(backend, client, sid, wid)
+        {:error, "The new tab did not provide an anchor pane"}
+    end
+  end
+
+  defp resolve_created_window_anchor(_backend, _client, _sid, _other),
+    do: {:error, "The new tab did not provide an anchor pane"}
+
+  defp close_ephemeral_block(backend, client, target) do
+    if function_exported?(backend, :close_block, 3) do
+      backend.close_block(client, target, undoable: false)
+    else
+      backend.close_block(client, target)
+    end
+  end
+
+  defp close_ephemeral_window(backend, client, sid, wid) do
+    if function_exported?(backend, :close_window, 4) do
+      backend.close_window(client, sid, wid, undoable: false)
+    else
+      backend.close_window(client, sid, wid)
     end
   end
 

@@ -619,6 +619,54 @@ button, a, select, input, [role="button"] {
     background: var(--rex-pane-focus-bg);
   }
 
+  .rex-pane-dragging {
+    opacity: 0.5;
+  }
+
+  .rex-pane[data-drop-zone]::after {
+    content: "";
+    position: absolute;
+    z-index: 30;
+    pointer-events: none;
+    border-radius: 0.5rem;
+    border: 2px solid var(--rex-mint);
+    background: var(--rex-mint-bg);
+    transition: inset 90ms var(--rex-ease);
+  }
+
+  .rex-pane[data-drop-zone="left"]::after {
+    inset: 0.35rem 50% 0.35rem 0.35rem;
+  }
+
+  .rex-pane[data-drop-zone="right"]::after {
+    inset: 0.35rem 0.35rem 0.35rem 50%;
+  }
+
+  .rex-pane[data-drop-zone="top"]::after {
+    inset: 0.35rem 0.35rem 50% 0.35rem;
+  }
+
+  .rex-pane[data-drop-zone="bottom"]::after {
+    inset: 50% 0.35rem 0.35rem 0.35rem;
+  }
+
+  .rex-pane[data-drop-zone="center"]::after {
+    inset: 0.35rem;
+    border-style: dashed;
+  }
+
+  [data-pane-dragging="true"] [data-pane-new-tab-drop] {
+    border: 1px dashed var(--rex-mint-border);
+    color: var(--rex-mint-text);
+  }
+
+  [data-pane-drop-active="true"] {
+    border-color: var(--rex-mint) !important;
+    background: var(--rex-mint-bg) !important;
+    color: var(--rex-mint-text) !important;
+    box-shadow: 0 0 0 1px var(--rex-mint);
+  }
+
   .rex-pane-header {
     min-height: 1.85rem;
     transition: background-color 180ms var(--rex-ease);

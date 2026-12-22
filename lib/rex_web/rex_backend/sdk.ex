@@ -174,8 +174,8 @@ defmodule RexWeb.RexBackend.SDK do
   end
 
   @impl true
-  def close_window(client, session_id, window_id) do
-    RexEx.Windows.close(client, session_id, window_id, undoable: true)
+  def close_window(client, session_id, window_id, opts \\ []) do
+    RexEx.Windows.close(client, session_id, window_id, Keyword.put_new(opts, :undoable, true))
   end
 
   @impl true
@@ -214,8 +214,8 @@ defmodule RexWeb.RexBackend.SDK do
   end
 
   @impl true
-  def close_block(client, target) do
-    RexEx.Blocks.close(client, target, undoable: true)
+  def close_block(client, target, opts \\ []) do
+    RexEx.Blocks.close(client, target, Keyword.put_new(opts, :undoable, true))
   end
 
   @impl true

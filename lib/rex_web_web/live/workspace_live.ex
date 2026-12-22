@@ -968,6 +968,143 @@ defmodule RexWebWeb.WorkspaceLive do
 
   @impl true
   def handle_event(
+        "drop_pane",
+        %{"block_id" => bid, "target_block_id" => tid, "zone" => zone},
+        socket
+      )
+      when is_binary(bid) and is_binary(tid) and is_binary(zone) do
+    valid_zone? = zone in ["center", "left", "right", "top", "bottom"]
+
+    cond do
+      not valid_zone? or bid == tid or not pane_in_view?(socket.assigns.view, bid) or
+          not pane_in_view?(socket.assigns.view, tid) ->
+        {:noreply, assign(socket, :error_banner, "Invalid pane drop target")}
+
+      is_nil(socket.assigns.controller) ->
+        {:noreply, assign(socket, :error_banner, "Workspace not connected")}
+
+      true ->
+        ctrl = socket.assigns.controller
+
+        result =
+          case zone do
+            "center" ->
+              WorkspaceController.swap_blocks(ctrl, bid, tid)
+
+            "left" ->
+              WorkspaceController.move_block(ctrl, bid, tid,
+                direction: :horizontal,
+                side: :before,
+                ratio: 0.5
+              )
+
+            "right" ->
+              WorkspaceController.move_block(ctrl, bid, tid,
+                direction: :horizontal,
+                side: :after,
+                ratio: 0.5
+              )
+
+            "top" ->
+              WorkspaceController.move_block(ctrl, bid, tid,
+                direction: :vertical,
+                side: :before,
+                ratio: 0.5
+              )
+
+            "bottom" ->
+              WorkspaceController.move_block(ctrl, bid, tid,
+                direction: :vertical,
+                side: :after,
+                ratio: 0.5
+              )
+          end
+
+        case result do
+          :ok ->
+            {:noreply, assign(socket, :error_banner, nil)}
+
+          {:error, :outcome_unknown} ->
+            {:noreply,
+             assign(
+               socket,
+               :error_banner,
+               "Move pane outcome is unknown. Verify layout before retrying."
+             )}
+
+          {:error, reason} ->
+            {:noreply, assign(socket, :error_banner, "Move pane failed: #{reason}")}
+        end
+    end
+  end
+
+  @impl true
+  def handle_event("move_pane_to_new_window", %{"block_id" => bid}, socket)
+      when is_binary(bid) do
+    cond do
+      not pane_in_view?(socket.assigns.view, bid) ->
+        {:noreply, assign(socket, :error_banner, "Invalid pane target")}
+
+      is_nil(socket.assigns.controller) ->
+        {:noreply, assign(socket, :error_banner, "Workspace not connected")}
+
+      true ->
+        case WorkspaceController.move_block_to_new_window(socket.assigns.controller, bid) do
+          :ok ->
+            {:noreply, assign(socket, :error_banner, nil)}
+
+          {:error, :outcome_unknown} ->
+            {:noreply,
+             assign(
+               socket,
+               :error_banner,
+               "Move pane to new tab outcome is unknown. Verify layout before retrying."
+             )}
+
+          {:error, reason} ->
+            {:noreply, assign(socket, :error_banner, "Move pane to new tab failed: #{reason}")}
+        end
+    end
+  end
+
+  @impl true
+  def handle_event(
+        "move_pane_to_window",
+        %{"block_id" => bid, "window_id" => wid},
+        socket
+      )
+      when is_binary(bid) and is_binary(wid) do
+    windows = (socket.assigns.view && socket.assigns.view.windows) || []
+    valid_wid? = Enum.any?(windows, &(&1.id == wid))
+
+    cond do
+      not valid_wid? or not pane_in_view?(socket.assigns.view, bid) ->
+        {:noreply, assign(socket, :error_banner, "Invalid pane drop target")}
+
+      is_nil(socket.assigns.controller) ->
+        {:noreply, assign(socket, :error_banner, "Workspace not connected")}
+
+      true ->
+        case WorkspaceController.move_block_to_window(socket.assigns.controller, bid, wid) do
+          :ok ->
+            {:noreply, assign(socket, :error_banner, nil)}
+
+          {:error, :outcome_unknown} ->
+            {:noreply,
+             assign(
+               socket,
+               :error_banner,
+               "Move pane outcome is unknown. Verify layout before retrying."
+             )}
+
+          {:error, reason} ->
+            {:noreply, assign(socket, :error_banner, "Move pane failed: #{reason}")}
+        end
+    end
+  end
+
+  @impl true
+  def handle_event(
         "reorder_window",
         %{"window_id" => wid, "before_window_id" => before_wid},
         socket
@@ -2059,7 +2196,12 @@ defmodule RexWebWeb.WorkspaceLive do
           </div>
         </aside>
 
-        <section class="rex-workspace-stage flex-1 flex flex-col min-w-0 min-h-0">
+        <section
+          id="workspace-stage"
+          phx-hook="PaneDragHook"
+          data-active-window-id={@active_window && @active_window.id}
+          class="rex-workspace-stage flex-1 flex flex-col min-w-0 min-h-0"
+        >
           <div
             :if={@view}
             id="workspace-tab-bar"
@@ -2162,7 +2304,8 @@ defmodule RexWebWeb.WorkspaceLive do
                 type="button"
                 phx-click="create_window"
                 data-testid="new-window-btn"
-                title="New tab"
+                data-pane-new-tab-drop="true"
+                title="New tab (or drop a pane here to move it to a new tab)"
                 class="rex-quiet-control inline-flex items-center gap-1 min-h-7 shrink-0 rounded-md px-2"
               >
                 <.ui_icon name={:plus} class="size-3" />
@@ -2845,6 +2988,14 @@ defmodule RexWebWeb.WorkspaceLive do
   end
 
   defp filter_sessions(sessions, _), do: sessions
+
+  defp pane_in_view?(%{windows: windows}, block_id) when is_binary(block_id) do
+    Enum.any?(windows, fn win ->
+      Layout.contains_block?(win.tree, block_id) or Layout.floating_block?(win, block_id)
+    end)
+  end
+
+  defp pane_in_view?(_, _), do: false
 
   defp merge_selected_session_status(session_statuses, sid, view, false, pane_statuses)
        when is_binary(sid) and not is_nil(view) do

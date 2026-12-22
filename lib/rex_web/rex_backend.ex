@@ -35,6 +35,8 @@ defmodule RexWeb.RexBackend do
   # Windows (tabs)
   @callback create_window(client(), String.t(), keyword()) :: {:ok, term()} | {:error, term()}
   @callback close_window(client(), String.t(), String.t()) :: {:ok, term()} | {:error, term()}
+  @callback close_window(client(), String.t(), String.t(), keyword()) ::
+              {:ok, term()} | {:error, term()}
   @callback focus_window(client(), String.t(), String.t()) :: {:ok, term()} | {:error, term()}
   @callback rename_window(client(), String.t(), String.t(), String.t()) ::
               {:ok, term()} | {:error, term()}
@@ -48,6 +50,7 @@ defmodule RexWeb.RexBackend do
   @callback split_block(client(), target(), :horizontal | :vertical, keyword()) ::
               {:ok, term()} | {:error, term()}
   @callback close_block(client(), target()) :: {:ok, term()} | {:error, term()}
+  @callback close_block(client(), target(), keyword()) :: {:ok, term()} | {:error, term()}
   @callback focus_block(client(), target()) :: {:ok, term()} | {:error, term()}
   @callback rename_block(client(), target(), String.t()) :: {:ok, term()} | {:error, term()}
   @callback swap_blocks(client(), target(), target()) :: {:ok, term()} | {:error, term()}
@@ -99,4 +102,6 @@ defmodule RexWeb.RexBackend do
   @callback ack_stream(subscription(), pos_integer()) :: :ok | {:error, term()}
   @callback unsubscribe_stream(subscription()) :: :ok
   @callback program_status(client(), target()) :: {:ok, term()} | {:error, term()}
+
+  @optional_callbacks close_window: 4, close_block: 3
 end

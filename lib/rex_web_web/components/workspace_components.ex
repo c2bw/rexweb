@@ -40,13 +40,18 @@ defmodule RexWebWeb.WorkspaceComponents do
     <div
       id={"pane-frame-#{@block.id}"}
       data-testid={"pane-#{@block.id}"}
+      data-pane-drop-target={unless @dockable, do: @block.id}
       class={[
         "rex-pane group/pane relative flex-1 flex-col min-w-0 min-h-0 border-0 lg:border lg:rounded-xl lg:overflow-hidden",
         if(@mobile_focus_only && not @focused?, do: "hidden lg:flex", else: "flex"),
         if(@focused?, do: "rex-pane-focused")
       ]}
     >
-      <div class="rex-pane-header flex shrink-0 items-center justify-between gap-x-2 border-b px-2.5 text-xs">
+      <div
+        draggable="true"
+        data-pane-drag-handle={@block.id}
+        class="rex-pane-header flex shrink-0 items-center justify-between gap-x-2 border-b px-2.5 text-xs select-none lg:cursor-grab lg:active:cursor-grabbing"
+      >
         <div class="rex-pane-meta flex min-w-0 items-center gap-2">
           <span
             :if={@block.terminal?}

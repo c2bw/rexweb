@@ -812,6 +812,33 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
     })
 
     assert :sys.get_state(view.pid).socket.assigns.error_banner == "Invalid tab reorder target"
+
+    # Forged pane drag-and-drop events rejected cleanly
+    render_hook(view, "drop_pane", %{
+      "block_id" => "block:forged",
+      "target_block_id" => "block:fake-term-1",
+      "zone" => "left"
+    })
+
+    assert :sys.get_state(view.pid).socket.assigns.error_banner == "Invalid pane drop target"
+
+    render_hook(view, "drop_pane", %{
+      "block_id" => "block:fake-term-1",
+      "target_block_id" => "block:fake-term-1",
+      "zone" => "center"
+    })
+
+    assert :sys.get_state(view.pid).socket.assigns.error_banner == "Invalid pane drop target"
+
+    render_hook(view, "move_pane_to_new_window", %{"block_id" => "block:forged"})
+    assert :sys.get_state(view.pid).socket.assigns.error_banner == "Invalid pane target"
+
+    render_hook(view, "move_pane_to_window", %{
+      "block_id" => "block:fake-term-1",
+      "window_id" => "window:forged"
+    })
+
+    assert :sys.get_state(view.pid).socket.assigns.error_banner == "Invalid pane drop target"
   end
 
   test "M28/M30 Settings -> Hosts UI adds/edits/tests/removes hosts without leaking sensitive paths or allowing private keys",

@@ -959,3 +959,48 @@ test("forwards mouse wheel as SGR wheel events instead of arrow keys in alternat
   await page.waitForTimeout(150);
   expect(sentInputs.join("")).toBe("");
 });
+
+test("drags panes to reorder them and drops a pane onto New Tab to move it to a new tab", async ({ page }) => {
+  await login(page);
+  await connected(page);
+
+  // Split once so we have two side-by-side panes in Tab 1
+  await pane(page).first().getByTestId(/^split-right-/).click();
+  await expect(pane(page)).toHaveCount(2, { timeout: 10_000 });
+  await expect(tabs(page)).toHaveCount(1);
+
+  const paneIds = async () =>
+    page.locator("[data-pane-drop-target]").evaluateAll((els) => els.map((e) => e.dataset.paneDropTarget));
+
+  const [firstId, secondId] = await paneIds();
+  expect(firstId).toBeTruthy();
+  expect(secondId).toBeTruthy();
+  expect(firstId).not.toBe(secondId);
+
+  // Drag the first pane's header onto the center of the second pane to swap their order
+  await page
+    .locator(`[data-pane-drag-handle="${firstId}"]`)
+    .dragTo(page.locator(`[data-pane-drop-target="${secondId}"]`));
+
+  await expect.poll(paneIds, { timeout: 10_000 }).toEqual([secondId, firstId]);
+
+  // Drag the second pane's header onto the "+ Tab" button to move it into a new tab
+  await page
+    .locator(`[data-pane-drag-handle="${secondId}"]`)
+    .dragTo(page.getByTestId("new-window-btn"));
+
+  await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
+  await expect.poll(paneIds, { timeout: 10_000 }).toEqual([secondId]);
+
+  // Switch back to Tab 1 and verify only firstId remains there
+  await tabs(page).first().click();
+  await expect.poll(paneIds, { timeout: 10_000 }).toEqual([firstId]);
+
+  // Drag firstId onto Tab 2 in the tab bar to move it into Tab 2 alongside secondId
+  await page
+    .locator(`[data-pane-drag-handle="${firstId}"]`)
+    .dragTo(tabs(page).nth(1));
+
+  await expect(tabs(page)).toHaveCount(1, { timeout: 10_000 });
+  await expect.poll(paneIds, { timeout: 10_000 }).toEqual([secondId, firstId]);
+});
