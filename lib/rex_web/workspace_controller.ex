@@ -15,10 +15,12 @@ defmodule RexWeb.WorkspaceController do
 
   use GenServer
 
+  alias RexWeb.Activity.Service, as: ActivityService
   alias RexWeb.{Config, HostRegistry, Layout, ProgramStatus}
 
   defstruct [
     :backend,
+    :activity_service,
     :owner_pid,
     :owner_mon,
     :host_id,
@@ -174,8 +176,14 @@ defmodule RexWeb.WorkspaceController do
     owner_mon = Process.monitor(owner_pid)
     :ok = HostRegistry.subscribe()
 
+    default_activity_service =
+      if Application.get_env(:rex_web, :activity_poll_enabled, false),
+        do: ActivityService,
+        else: nil
+
     state = %__MODULE__{
       backend: Keyword.get(opts, :backend, Config.rex_backend()),
+      activity_service: Keyword.get(opts, :activity_service, default_activity_service),
       owner_pid: owner_pid,
       owner_mon: owner_mon,
       host_id: Keyword.get(opts, :host_id, "local"),
@@ -336,6 +344,14 @@ defmodule RexWeb.WorkspaceController do
   def handle_call({:destroy_session, session_id}, _from, state) do
     with {:ok, client} <- ensure_client(state),
          :ok <- state.backend.destroy_session(client, session_id) do
+      sync_activity_session(
+        state.activity_service,
+        state.host_id,
+        state.host_revision,
+        session_id,
+        %{}
+      )
+
       state =
         if state.selected_session_id == session_id do
           state
@@ -803,7 +819,12 @@ defmodule RexWeb.WorkspaceController do
           end)
 
         updated = %{state | program_statuses: statuses}
-        if statuses != state.program_statuses, do: notify_owner(updated)
+
+        if statuses != state.program_statuses do
+          sync_activity_session(updated)
+          notify_owner(updated)
+        end
+
         {:noreply, updated}
 
       {:error, _} ->
@@ -829,7 +850,11 @@ defmodule RexWeb.WorkspaceController do
 
       case apply_program_status_event(base_state, event) do
         {:program_status, next_state} ->
-          if next_state.program_statuses != state.program_statuses, do: notify_owner(next_state)
+          if next_state.program_statuses != state.program_statuses do
+            sync_activity_session(next_state)
+            notify_owner(next_state)
+          end
+
           {:noreply, next_state}
 
         {:other, next_state} ->
@@ -1082,7 +1107,7 @@ defmodule RexWeb.WorkspaceController do
       {:ok, ref, %{view: raw_view} = meta} ->
         view = Layout.project_view(raw_view)
 
-        %{
+        next_state = %{
           state
           | selected_session_id: session_id,
             event_ref: ref,
@@ -1092,6 +1117,9 @@ defmodule RexWeb.WorkspaceController do
             stale?: false,
             connection_error: nil
         }
+
+        sync_activity_session(next_state)
+        next_state
 
       {:error, reason} ->
         %{
@@ -1115,12 +1143,18 @@ defmodule RexWeb.WorkspaceController do
             if state.view && state.view.revision > rev do
               state
             else
-              %{
+              next_state = %{
                 state
                 | view: view,
                   program_statuses: refresh_program_statuses(state, view),
                   stale?: false
               }
+
+              if next_state.program_statuses != state.program_statuses do
+                sync_activity_session(next_state)
+              end
+
+              next_state
             end
 
           nil ->
@@ -1297,6 +1331,27 @@ defmodule RexWeb.WorkspaceController do
         into: %{},
         do: {block_id, status}
   end
+
+  defp sync_activity_session(%__MODULE__{
+         activity_service: svc,
+         host_id: host_id,
+         host_revision: rev,
+         selected_session_id: sid,
+         program_statuses: statuses,
+         stale?: false
+       }) do
+    sync_activity_session(svc, host_id, rev, sid, statuses)
+  end
+
+  defp sync_activity_session(_), do: :ok
+
+  defp sync_activity_session(svc, host_id, rev, sid, statuses)
+       when not is_nil(svc) and is_binary(host_id) and is_integer(rev) and is_binary(sid) and
+              is_map(statuses) do
+    ActivityService.sync_session_statuses(host_id, rev, sid, statuses, server: svc)
+  end
+
+  defp sync_activity_session(_, _, _, _, _), do: :ok
 
   defp resolve_zoom(%{windows: windows}, block_id, :toggle) do
     not Enum.any?(windows, &(&1.tiled_zoomed_block_id == block_id))

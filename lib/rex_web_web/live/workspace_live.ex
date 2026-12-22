@@ -1437,7 +1437,7 @@ defmodule RexWebWeb.WorkspaceLive do
 
   @impl true
   def render(assigns) do
-    activity_counts = ActivityReducer.counts(assigns.activity_index)
+    activity_counts = effective_activity_counts(assigns)
     enabled_hosts = Enum.filter(assigns.hosts, & &1.enabled?)
     pane_statuses = if(assigns.stale?, do: %{}, else: assigns.program_statuses)
 
@@ -2862,7 +2862,7 @@ defmodule RexWebWeb.WorkspaceLive do
   end
 
   defp workspace_page_title(assigns) do
-    %{attention: attention, working: working} = title_activity_counts(assigns)
+    %{attention: attention, working: working} = effective_activity_counts(assigns)
 
     parts =
       []
@@ -2880,7 +2880,7 @@ defmodule RexWebWeb.WorkspaceLive do
 
   defp maybe_append_title_part(parts, _count, _label), do: parts
 
-  defp title_activity_counts(%{
+  defp effective_activity_counts(%{
          activity_index: index,
          selected_host_id: host_id,
          selected_session_id: session_id,
@@ -2889,27 +2889,19 @@ defmodule RexWebWeb.WorkspaceLive do
          program_statuses: pane_statuses
        })
        when is_binary(host_id) and is_binary(session_id) and not is_nil(view) do
-    base =
-      Enum.reduce(index.entries, %{working: 0, attention: 0}, fn {_k, e}, acc ->
-        cond do
-          e.stale? -> acc
-          e.host_id == host_id and e.session_id == session_id -> acc
-          e.group == :working -> %{acc | working: acc.working + 1}
-          e.group == :attention -> %{acc | attention: acc.attention + 1}
-          true -> acc
-        end
-      end)
+    base = ActivityReducer.counts(index, exclude_session: {host_id, session_id})
 
     Enum.reduce(pane_statuses, base, fn {_block_id, state}, acc ->
       case state do
         :working -> %{acc | working: acc.working + 1}
         s when s in [:blocked, :error] -> %{acc | attention: acc.attention + 1}
+        :done -> %{acc | finished: acc.finished + 1}
         _ -> acc
       end
     end)
   end
 
-  defp title_activity_counts(%{activity_index: index}) do
+  defp effective_activity_counts(%{activity_index: index}) do
     ActivityReducer.counts(index)
   end
 

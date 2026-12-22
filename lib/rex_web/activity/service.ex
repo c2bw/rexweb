@@ -57,6 +57,22 @@ defmodule RexWeb.Activity.Service do
     GenServer.call(server, {:sync_all, opts}, 10_000)
   end
 
+  @doc """
+  Asynchronously reconciles live authoritative statuses for a single session into
+  the cached reducer, fenced by `host_revision`.
+  """
+  @spec sync_session_statuses(String.t(), integer(), String.t(), map(), keyword()) :: :ok
+  def sync_session_statuses(host_id, host_revision, session_id, statuses_by_block, opts \\ [])
+      when is_binary(host_id) and is_integer(host_revision) and is_binary(session_id) and
+             is_map(statuses_by_block) do
+    server = Keyword.get(opts, :server, __MODULE__)
+
+    GenServer.cast(
+      server,
+      {:sync_session_statuses, host_id, host_revision, session_id, statuses_by_block}
+    )
+  end
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -129,6 +145,29 @@ defmodule RexWeb.Activity.Service do
     backend = Keyword.get(opts, :backend) || state.default_backend || Config.rex_backend()
     next_state = dispatch_sync_all(state, backend)
     {:reply, :ok, next_state}
+  end
+
+  @impl true
+  def handle_cast(
+        {:sync_session_statuses, host_id, host_revision, session_id, statuses_by_block},
+        state
+      ) do
+    case HostRegistry.fetch_enabled(host_id) do
+      {:ok, %{revision: ^host_revision}} ->
+        records =
+          for {block_id, status_map} <- statuses_by_block,
+              is_binary(block_id) and is_map(status_map),
+              {prog_key, rec} <- status_map,
+              is_map(rec),
+              do: {block_id, to_string(prog_key), rec}
+
+        next_reducer = Reducer.reconcile_session(state.reducer, host_id, session_id, records)
+        maybe_broadcast(state.reducer, next_reducer)
+        {:noreply, %{state | reducer: next_reducer}}
+
+      _ ->
+        {:noreply, state}
+    end
   end
 
   @impl true
@@ -567,10 +606,19 @@ defmodule RexWeb.Activity.Service do
        when is_binary(sid) do
     case backend.session_blocks(client, sid) do
       {:ok, blocks} when is_list(blocks) ->
+        terminal_blocks =
+          Enum.filter(blocks, fn b ->
+            case Map.get(b, "creator_name") || Map.get(b, :creator_name) do
+              nil -> true
+              "com.superlogical.terminal" -> true
+              _ -> false
+            end
+          end)
+
         offset = Map.get(block_offsets, sid, 0)
 
         {sliced_blocks, truncated_blocks?, next_offset} =
-          take_fair_slice(blocks, offset, max_blocks)
+          take_fair_slice(terminal_blocks, offset, max_blocks)
 
         next_block_offsets =
           if truncated_blocks?,

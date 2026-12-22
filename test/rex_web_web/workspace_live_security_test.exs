@@ -226,18 +226,33 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
 
     assert page_title(view) == "RexWeb"
 
-    # Live working status in the active session updates the title immediately
+    # Live working status in the active session updates both title and topbar pill immediately
     send_status_event(ctrl, ref, sid, bid, seq + 1, "agent", "working")
-    _ = render(view)
+    html = render(view)
     assert page_title(view) == "[1] working · RexWeb"
+    assert html =~ "1 working"
 
-    # Global poll with the same active session + another session/host avoids double counting
+    # Global poll with the same active session + another session/host avoids double counting,
+    # even when a single background pane reports multiple program keys (e.g. Claude + shell)
+    # or an older working key superseded by a newer done key.
     reducer =
       RexWeb.Activity.Reducer.new()
       |> RexWeb.Activity.Reducer.put_record("local", sid, bid, "agent", status_record("working"))
-      |> RexWeb.Activity.Reducer.put_record("local", "other-session", "b-other", "agent", %{
+      |> RexWeb.Activity.Reducer.put_record("local", "other-session", "b-other", "", %{
         "state" => "working",
         "updated_at" => "2026-01-01T00:00:00Z"
+      })
+      |> RexWeb.Activity.Reducer.put_record("local", "other-session", "b-other", "claude", %{
+        "state" => "working",
+        "updated_at" => "2026-01-01T00:00:01Z"
+      })
+      |> RexWeb.Activity.Reducer.put_record("local", "other-session", "b-superseded", "old", %{
+        "state" => "working",
+        "updated_at" => "2026-01-01T00:00:00Z"
+      })
+      |> RexWeb.Activity.Reducer.put_record("local", "other-session", "b-superseded", "new", %{
+        "state" => "done",
+        "updated_at" => "2026-01-01T00:00:02Z"
       })
       |> RexWeb.Activity.Reducer.put_record("remote-host", "s-remote", "b-remote", "agent", %{
         "state" => "done",
@@ -245,8 +260,9 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
       })
 
     send(view.pid, {:global_activity_update, reducer})
-    _ = render(view)
+    html = render(view)
     assert page_title(view) == "[2] working · RexWeb"
+    assert html =~ "2 working"
 
     # Attention (blocked/error) and working states both appear in the title
     with_attention =
@@ -263,10 +279,12 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
     _ = render(view)
     assert page_title(view) == "[1] attention · [2] working · RexWeb"
 
-    # Active session transitioning to done drops its working count immediately (even before next poll)
+    # Active session transitioning to done drops both title and topbar working counts immediately
     send_status_event(ctrl, ref, sid, bid, seq + 2, "agent", "done")
-    _ = render(view)
+    html = render(view)
     assert page_title(view) == "[1] attention · [1] working · RexWeb"
+    assert html =~ "1 working"
+    refute html =~ "2 working"
 
     # Active session transitioning to error increments attention immediately
     send_status_event(ctrl, ref, sid, bid, seq + 3, "agent", "error")

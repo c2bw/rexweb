@@ -185,6 +185,50 @@ defmodule RexWeb.Activity.Reducer do
     end
   end
 
+  @doc """
+  Reconciles authoritative live status records for a single `{host_id, session_id}`.
+
+  - Refreshes all current `{block_id, program_key, record}` tuples in that session.
+  - Prunes entries for `{host_id, session_id}` absent from `session_records` (such as
+    removed status records or closed blocks).
+  - Prunes entries on `host_id` with any `block_id` now owned by `session_id` under a
+    different session (preventing double-counting after a window transfer).
+  - Preserves `stale_hosts` and `complete_polls` untouched since only one session was synced.
+  """
+  @spec reconcile_session(
+          t(),
+          String.t(),
+          String.t(),
+          [{String.t(), String.t(), map()}]
+        ) :: t()
+  def reconcile_session(%__MODULE__{} = state, host_id, session_id, session_records)
+      when is_binary(host_id) and is_binary(session_id) and is_list(session_records) do
+    {updated, live_keys, live_blocks} =
+      Enum.reduce(session_records, {state, MapSet.new(), MapSet.new()}, fn {bid, prog_key, rec},
+                                                                           {red_acc, keys_acc,
+                                                                            blocks_acc} ->
+        k = {host_id, session_id, bid, prog_key}
+
+        {do_put_record(red_acc, host_id, session_id, bid, prog_key, rec, false),
+         MapSet.put(keys_acc, k), MapSet.put(blocks_acc, bid)}
+      end)
+
+    entries =
+      updated.entries
+      |> Enum.filter(fn {k, entry} ->
+        cond do
+          entry.host_id != host_id -> true
+          entry.session_id == session_id -> MapSet.member?(live_keys, k)
+          MapSet.member?(live_blocks, entry.block_id) -> false
+          true -> true
+        end
+      end)
+      |> Map.new()
+      |> enforce_bound()
+
+    %{updated | entries: entries, stale_hosts: state.stale_hosts}
+  end
+
   @spec mark_read(t(), key()) :: t()
   def mark_read(%__MODULE__{} = state, key) do
     case Map.get(state.entries, key) do
@@ -214,19 +258,24 @@ defmodule RexWeb.Activity.Reducer do
     %{state | muted_keys: muted}
   end
 
-  @spec counts(t()) :: %{
+  @spec counts(t(), keyword()) :: %{
           working: non_neg_integer(),
           attention: non_neg_integer(),
           finished: non_neg_integer()
         }
-  def counts(%__MODULE__{entries: entries}) do
-    Enum.reduce(entries, %{working: 0, attention: 0, finished: 0}, fn {_k, e}, acc ->
-      cond do
-        e.stale? -> acc
-        e.group == :working -> %{acc | working: acc.working + 1}
-        e.group == :attention -> %{acc | attention: acc.attention + 1}
-        e.group == :finished -> %{acc | finished: acc.finished + 1}
-        true -> acc
+  def counts(%__MODULE__{entries: entries}, opts \\ []) do
+    excluded_session = Keyword.get(opts, :exclude_session)
+
+    entries
+    |> Map.values()
+    |> Enum.reject(fn e -> e.stale? or excluded_session?(e, excluded_session) end)
+    |> Enum.group_by(fn e -> {e.host_id, e.session_id, e.block_id} end)
+    |> Enum.reduce(%{working: 0, attention: 0, finished: 0}, fn {_pane, pane_entries}, acc ->
+      case latest_pane_entry(pane_entries) do
+        %{group: :working} -> %{acc | working: acc.working + 1}
+        %{group: :attention} -> %{acc | attention: acc.attention + 1}
+        %{group: :finished} -> %{acc | finished: acc.finished + 1}
+        _ -> acc
       end
     end)
   end
@@ -267,10 +316,15 @@ defmodule RexWeb.Activity.Reducer do
 
     entries
     |> Map.values()
-    |> Enum.filter(fn e ->
-      (is_nil(host_filter) or e.host_id == host_filter) and
-        (is_nil(group_filter) or e.group == group_filter)
+    |> Enum.filter(fn e -> is_nil(host_filter) or e.host_id == host_filter end)
+    |> Enum.group_by(fn e -> {e.host_id, e.session_id, e.block_id} end)
+    |> Enum.flat_map(fn {_pane, pane_entries} ->
+      case latest_pane_entry(pane_entries) do
+        nil -> []
+        entry -> [entry]
+      end
     end)
+    |> Enum.filter(fn e -> is_nil(group_filter) or e.group == group_filter end)
     |> Enum.map(&Map.put(&1, :muted?, MapSet.member?(muted, &1.key)))
     |> Enum.sort_by(&{-&1.updated_at, &1.host_id, &1.session_id, &1.block_id})
   end
@@ -294,6 +348,49 @@ defmodule RexWeb.Activity.Reducer do
 
   defp classify_group(s) when s in ["done", "finished", "completed"], do: :finished
   defp classify_group(_), do: :other
+
+  defp excluded_session?(entry, {host_id, session_id}),
+    do: entry.host_id == host_id and entry.session_id == session_id
+
+  defp excluded_session?(_entry, _), do: false
+
+  defp latest_pane_entry(pane_entries) do
+    candidates =
+      case Enum.reject(pane_entries, & &1.stale?) do
+        [] -> pane_entries
+        fresh -> fresh
+      end
+
+    Enum.max_by(
+      candidates,
+      fn e ->
+        {
+          reported_timestamp(e.reported_at),
+          state_priority(e.state, e.group),
+          e.updated_at,
+          Map.get(e, :updated_mono, 0)
+        }
+      end,
+      fn -> nil end
+    )
+  end
+
+  defp state_priority("error", _), do: 5
+  defp state_priority("failed", _), do: 5
+  defp state_priority(_, :attention), do: 4
+  defp state_priority(_, :working), do: 3
+  defp state_priority(_, :finished), do: 2
+  defp state_priority("idle", _), do: 1
+  defp state_priority(_, _), do: 0
+
+  defp reported_timestamp(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, time, _} -> DateTime.to_unix(time, :microsecond)
+      _ -> 0
+    end
+  end
+
+  defp reported_timestamp(_), do: 0
 
   defp enforce_bound(entries) when map_size(entries) <= @max_entries, do: entries
 

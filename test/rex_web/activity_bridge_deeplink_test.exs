@@ -543,4 +543,120 @@ defmodule RexWeb.ActivityBridgeDeepLinkTest do
     assert {:error, :unknown_host} == Task.await(remove_task, 1_000)
     assert RexWeb.Activity.Service.snapshot(svc).entries == %{}
   end
+
+  test "Activity.Reducer counts and lists at most one effective status per pane across multiple program keys" do
+    idx =
+      Reducer.new()
+      # One Claude pane reporting both root "" (shell command) and "claude" as working
+      |> Reducer.put_record("local", "s1", "b1", "", %{
+        state: "working",
+        summary: "shell command",
+        updated_at: "2026-01-01T00:00:01Z"
+      })
+      |> Reducer.put_record("local", "s1", "b1", "claude", %{
+        state: "working",
+        summary: "thinking",
+        updated_at: "2026-01-01T00:00:02Z"
+      })
+      # Another pane whose older "working" record was superseded by a newer "done" record
+      |> Reducer.put_record("local", "s2", "b2", "old", %{
+        state: "working",
+        summary: "earlier",
+        updated_at: "2026-01-01T00:00:01Z"
+      })
+      |> Reducer.put_record("local", "s2", "b2", "new", %{
+        state: "done",
+        summary: "completed",
+        updated_at: "2026-01-01T00:00:03Z"
+      })
+      # Same timestamp tie prefers attention over working
+      |> Reducer.put_record("local", "s3", "b3", "", %{
+        state: "working",
+        updated_at: "2026-01-01T00:00:04Z"
+      })
+      |> Reducer.put_record("local", "s3", "b3", "claude", %{
+        state: "blocked",
+        updated_at: "2026-01-01T00:00:04Z"
+      })
+
+    assert Reducer.counts(idx) == %{working: 1, attention: 1, finished: 1}
+
+    assert Reducer.counts(idx, exclude_session: {"local", "s1"}) == %{
+             working: 0,
+             attention: 1,
+             finished: 1
+           }
+
+    assert [%{block_id: "b1", program_key: "claude"}] = Reducer.list(idx, group: :working)
+    assert [%{block_id: "b3", program_key: "claude"}] = Reducer.list(idx, group: :attention)
+    assert [%{block_id: "b2", program_key: "new"}] = Reducer.list(idx, group: :finished)
+  end
+
+  test "Activity.Reducer.reconcile_session/4 and Activity.Service.sync_session_statuses/5 update live sessions without double-counting transferred blocks" do
+    Phoenix.PubSub.subscribe(RexWeb.PubSub, RexWeb.Activity.Service.topic())
+
+    {:ok, %{revision: rev}} = RexWeb.HostRegistry.fetch_enabled("local")
+
+    {:ok, svc} =
+      RexWeb.Activity.Service.start_link(
+        name: nil,
+        backend: MockActivityBackend,
+        poll_interval_ms: nil
+      )
+
+    # Seed two working panes in s1 and s2
+    RexWeb.Activity.Service.sync_session_statuses(
+      "local",
+      rev,
+      "s1",
+      %{
+        "b1" => %{
+          "" => %{"state" => "working", "updated_at" => "2026-01-01T00:00:01Z"},
+          "claude" => %{"state" => "working", "updated_at" => "2026-01-01T00:00:02Z"}
+        }
+      },
+      server: svc
+    )
+
+    assert_receive {:global_activity_update, snap1}, 1_000
+    assert Reducer.counts(snap1) == %{working: 1, attention: 0, finished: 0}
+
+    # Moving b1 into s2 removes the stale s1/b1 entries so b1 is never double-counted
+    RexWeb.Activity.Service.sync_session_statuses(
+      "local",
+      rev,
+      "s2",
+      %{
+        "b1" => %{"claude" => %{"state" => "working", "updated_at" => "2026-01-01T00:00:03Z"}}
+      },
+      server: svc
+    )
+
+    assert_receive {:global_activity_update, snap2}, 1_000
+    assert Reducer.counts(snap2) == %{working: 1, attention: 0, finished: 0}
+    refute Enum.any?(Map.keys(snap2.entries), fn {_, sid, _, _} -> sid == "s1" end)
+
+    # Stale host revision is ignored
+    RexWeb.Activity.Service.sync_session_statuses("local", rev - 1, "s2", %{}, server: svc)
+
+    assert Reducer.counts(RexWeb.Activity.Service.snapshot(svc)) == %{
+             working: 1,
+             attention: 0,
+             finished: 0
+           }
+
+    # Transitioning to done updates immediately before any poll
+    RexWeb.Activity.Service.sync_session_statuses(
+      "local",
+      rev,
+      "s2",
+      %{
+        "b1" => %{"claude" => %{"state" => "done", "updated_at" => "2026-01-01T00:00:04Z"}}
+      },
+      server: svc
+    )
+
+    assert_receive {:global_activity_update, snap3}, 1_000
+    assert Reducer.counts(snap3) == %{working: 0, attention: 0, finished: 1}
+  end
 end
