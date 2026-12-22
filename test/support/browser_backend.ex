@@ -170,12 +170,16 @@ defmodule RexWeb.BrowserBackend do
   end
 
   def close_window(_client, id, window_id, _opts \\ []) do
-    update(
-      id,
-      &Map.update!(&1, "windows", fn windows ->
-        Enum.reject(windows, fn window -> window["window_id"] == window_id end)
-      end)
-    )
+    update(id, fn view ->
+      windows = Enum.reject(view["windows"], fn window -> window["window_id"] == window_id end)
+
+      active =
+        if Enum.any?(windows, &(&1["window_id"] == view["active_window_id"])),
+          do: view["active_window_id"],
+          else: windows |> List.first() |> then(&(&1 && &1["window_id"]))
+
+      %{view | "windows" => windows, "active_window_id" => active}
+    end)
 
     {:ok, %{}}
   end
@@ -337,7 +341,18 @@ defmodule RexWeb.BrowserBackend do
           end)
           |> Enum.reject(fn w -> is_nil(hd(w["layers"])["layout"]) end)
 
-        %{view | "windows" => windows}
+        active =
+          case Enum.find(windows, fn w -> has_leaf?(hd(w["layers"])["layout"], bid) end) do
+            %{"window_id" => wid} ->
+              wid
+
+            nil ->
+              if Enum.any?(windows, &(&1["window_id"] == view["active_window_id"])),
+                do: view["active_window_id"],
+                else: windows |> List.first() |> then(&(&1 && &1["window_id"]))
+          end
+
+        %{view | "windows" => windows, "active_window_id" => active}
       end
     end)
 

@@ -964,10 +964,14 @@ test("drags panes to reorder them and drops a pane onto New Tab to move it to a 
   await login(page);
   await connected(page);
 
-  // Split once so we have two side-by-side panes in Tab 1
+  const initialTabs = await tabs(page).count();
+  await page.getByTestId("new-window-btn").click();
+  await expect(tabs(page)).toHaveCount(initialTabs + 1, { timeout: 10_000 });
+  await connected(page);
+
+  // Split once so we have two side-by-side panes in the new tab
   await pane(page).first().getByTestId(/^split-right-/).click();
   await expect(pane(page)).toHaveCount(2, { timeout: 10_000 });
-  await expect(tabs(page)).toHaveCount(1);
 
   const paneIds = async () =>
     page.locator("[data-pane-drop-target]").evaluateAll((els) => els.map((e) => e.dataset.paneDropTarget));
@@ -989,18 +993,24 @@ test("drags panes to reorder them and drops a pane onto New Tab to move it to a 
     .locator(`[data-pane-drag-handle="${secondId}"]`)
     .dragTo(page.getByTestId("new-window-btn"));
 
-  await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
+  await expect(tabs(page)).toHaveCount(initialTabs + 2, { timeout: 10_000 });
   await expect.poll(paneIds, { timeout: 10_000 }).toEqual([secondId]);
 
-  // Switch back to Tab 1 and verify only firstId remains there
-  await tabs(page).first().click();
+  // Switch back to the source tab and verify only firstId remains there
+  await tabs(page).nth(initialTabs).click();
   await expect.poll(paneIds, { timeout: 10_000 }).toEqual([firstId]);
 
-  // Drag firstId onto Tab 2 in the tab bar to move it into Tab 2 alongside secondId
+  // Drag firstId onto the promoted tab in the tab bar to move it alongside secondId
   await page
     .locator(`[data-pane-drag-handle="${firstId}"]`)
-    .dragTo(tabs(page).nth(1));
+    .dragTo(tabs(page).nth(initialTabs + 1));
 
-  await expect(tabs(page)).toHaveCount(1, { timeout: 10_000 });
+  await expect(tabs(page)).toHaveCount(initialTabs + 1, { timeout: 10_000 });
   await expect.poll(paneIds, { timeout: 10_000 }).toEqual([secondId, firstId]);
+
+  // Clean up the test tab so subsequent tests start with a clean state
+  await page.getByTitle("Close tab").last().click();
+  await expect(page.getByTestId("action-confirm-dialog")).toBeVisible();
+  await page.getByTestId("confirm-accept-btn").click();
+  await expect(tabs(page)).toHaveCount(initialTabs, { timeout: 10_000 });
 });
