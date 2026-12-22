@@ -41,6 +41,11 @@ const ATTACH_TIMEOUT_MS = 15_000;
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const HEARTBEAT_TIMEOUT_MS = 10_000;
 const CLIPBOARD_NOTICE_MS = 2_000;
+const DOM_DELTA_PIXEL = 0;
+const DOM_DELTA_LINE = 1;
+const DOM_DELTA_PAGE = 2;
+const WHEEL_IDLE_RESET_MS = 200;
+const MAX_WHEEL_STEPS = 5;
 const encoder = new TextEncoder();
 const BLOCKED_CLOSE_CODES = new Set([4001, 4002, 4004, 4005, 1008]);
 const BLOCKED_ERRORS = new Set(["protocol_error", "snapshot_too_large", "target_unavailable"]);
@@ -356,6 +361,7 @@ export const TerminalHook = {
     this.copyMode = false;
     this.altNumpadDigits = "";
     this.altNumpadTimer = null;
+    this.resetWheelState();
 
     this.pendingRestart = null;
 
@@ -577,6 +583,167 @@ export const TerminalHook = {
     }, 0);
   },
 
+  mouseCoords(event) {
+    const canvas = this.el?.querySelector?.("canvas");
+    if (!canvas || !this.term) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const clientX = Number.isFinite(event.clientX) ? event.clientX : rect.left;
+    const clientY = Number.isFinite(event.clientY) ? event.clientY : rect.top;
+    const col = Math.max(
+      1,
+      Math.min(this.term.cols, Math.floor(((clientX - rect.left) / rect.width) * this.term.cols) + 1)
+    );
+    const row = Math.max(
+      1,
+      Math.min(this.term.rows, Math.floor(((clientY - rect.top) / rect.height) * this.term.rows) + 1)
+    );
+    return { col, row };
+  },
+
+  getMouseMode(mode) {
+    const wasm = this.term?.wasmTerm;
+    return typeof wasm?.getMode === "function" ? Boolean(wasm.getMode(mode, false)) : false;
+  },
+
+  sendMouseEvent(event, suffix, baseCode = null, repeat = 1) {
+    if (
+      this.phase !== "live" ||
+      this.copyMode ||
+      !this.term?.hasMouseTracking?.() ||
+      !this.attempt?.writable ||
+      this.attempt.ws?.readyState !== WebSocket.OPEN ||
+      repeat < 1
+    ) {
+      return false;
+    }
+    const coords = this.mouseCoords(event);
+    if (!coords) return false;
+    const btn = baseCode !== null ? baseCode : event.button === 1 ? 1 : event.button === 2 ? 2 : 0;
+    const mods = (event.shiftKey ? 4 : 0) + (event.altKey ? 8 : 0) + (event.ctrlKey ? 16 : 0);
+    const cb = btn + mods;
+    const hasSgr =
+      typeof this.term?.wasmTerm?.getMode === "function" ? this.getMouseMode(1006) : true;
+    let seq = null;
+    if (hasSgr) {
+      seq = `\x1b[<${cb};${coords.col};${coords.row}${suffix}`;
+    } else {
+      // X10/VT200 fallback: only emit release/press representable in printable UTF-8/ASCII (<= 95)
+      const x10Btn = suffix === "m" ? 3 + mods : cb;
+      if (x10Btn + 32 <= 127 && coords.col + 32 <= 127 && coords.row + 32 <= 127) {
+        seq = "\x1b[M" + String.fromCharCode(x10Btn + 32, coords.col + 32, coords.row + 32);
+      }
+    }
+    if (!seq) return false;
+    this.submitInput("input", "data", repeat === 1 ? seq : seq.repeat(repeat), 64 * 1024);
+    return true;
+  },
+
+  resetWheelState() {
+    this.wheelState = { x: 0, y: 0, lastAt: 0 };
+  },
+
+  consumeWheelSteps(axis, delta, deltaMode, stepPx, cellHeight, rows, now = performance.now()) {
+    if (!Number.isFinite(delta) || delta === 0) return 0;
+    let deltaPx;
+    if (deltaMode === DOM_DELTA_LINE) {
+      const scaled = Math.abs(delta) * cellHeight;
+      deltaPx = Math.sign(delta) * (Math.abs(delta) >= 1 ? Math.max(stepPx, scaled) : scaled);
+    } else if (deltaMode === DOM_DELTA_PAGE) {
+      deltaPx = delta * rows * cellHeight;
+    } else {
+      deltaPx = delta;
+    }
+    if (!this.wheelState) this.resetWheelState();
+    const state = this.wheelState;
+    if (now - state.lastAt > WHEEL_IDLE_RESET_MS) {
+      state.x = 0;
+      state.y = 0;
+    }
+    if (state[axis] !== 0 && Math.sign(state[axis]) !== Math.sign(deltaPx)) {
+      state[axis] = 0;
+    }
+    state.lastAt = now;
+    state[axis] += deltaPx;
+    const rawSteps = Math.trunc(state[axis] / stepPx);
+    if (rawSteps === 0) return 0;
+    state[axis] -= rawSteps * stepPx;
+    return Math.sign(rawSteps) * Math.min(MAX_WHEEL_STEPS, Math.abs(rawSteps));
+  },
+
+  handleTerminalWheel(event) {
+    const term = this.term;
+    if (!term) return false;
+
+    const wasm = term.wasmTerm;
+    const isAlternate = Boolean(wasm?.isAlternateScreen?.());
+
+    // Copy Mode pauses PTY input; on the primary screen let ghostty-web scroll local history.
+    if (this.copyMode) {
+      return isAlternate;
+    }
+
+    const cellHeight = term.renderer?.getMetrics?.()?.height || 20;
+    const rows = term.rows || 24;
+    const deltaX = Number.isFinite(event.deltaX) ? event.deltaX : 0;
+    const deltaY = Number.isFinite(event.deltaY) ? event.deltaY : 0;
+    const deltaMode = event.deltaMode ?? DOM_DELTA_PIXEL;
+    const now = typeof event.timeStamp === "number" && event.timeStamp > 0 ? event.timeStamp : performance.now();
+
+    // ghostty-web 0.4.0's capture-phase wheel handler ignores mouse tracking and
+    // unconditionally emits Up/Down arrows on the alternate screen. Intercept via
+    // attachCustomWheelEventHandler so TUIs with mouse reporting (?1000h/?1002h/?1003h)
+    // receive SGR/X10 wheel events (64/65/66/67) instead of arrow keys.
+    if (term.hasMouseTracking?.()) {
+      if (event.shiftKey && !isAlternate) return false;
+      if (
+        this.phase !== "live" ||
+        !this.attempt?.writable ||
+        this.attempt.ws?.readyState !== WebSocket.OPEN
+      ) {
+        return isAlternate;
+      }
+      const stepPx = Math.max(32, Math.round(cellHeight * 2));
+      if (Math.abs(deltaY) >= Math.abs(deltaX)) {
+        const steps = this.consumeWheelSteps("y", deltaY, deltaMode, stepPx, cellHeight, rows, now);
+        if (steps !== 0) {
+          this.sendMouseEvent(event, "M", steps < 0 ? 64 : 65, Math.abs(steps));
+        }
+      } else {
+        const steps = this.consumeWheelSteps("x", deltaX, deltaMode, stepPx, cellHeight, rows, now);
+        if (steps !== 0) {
+          this.sendMouseEvent(event, "M", steps < 0 ? 66 : 67, Math.abs(steps));
+        }
+      }
+      return true;
+    }
+
+    // Alternate screen without mouse tracking: honor DEC mode 1007 (Alternate Scroll)
+    // and DECCKM (?1h) rather than always synthesizing CSI A / CSI B.
+    if (isAlternate) {
+      const altScrollEnabled =
+        typeof wasm?.getMode === "function" ? Boolean(wasm.getMode(1007, false)) : true;
+      if (
+        !altScrollEnabled ||
+        this.phase !== "live" ||
+        !this.attempt?.writable ||
+        this.attempt.ws?.readyState !== WebSocket.OPEN
+      ) {
+        return true;
+      }
+      const stepPx = Math.max(16, Math.round(cellHeight * 1.5));
+      const steps = this.consumeWheelSteps("y", deltaY, deltaMode, stepPx, cellHeight, rows, now);
+      if (steps !== 0) {
+        const appCursor = typeof wasm?.getMode === "function" && Boolean(wasm.getMode(1, false));
+        const seq = steps < 0 ? (appCursor ? "\x1bOA" : "\x1b[A") : appCursor ? "\x1bOB" : "\x1b[B";
+        this.submitInput("input", "data", seq.repeat(Math.abs(steps)), 64 * 1024);
+      }
+      return true;
+    }
+
+    return false;
+  },
+
   handleCopyShortcut(event) {
     if (event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "c") return false;
     const text = this.term.getSelection();
@@ -693,6 +860,7 @@ export const TerminalHook = {
     this.searchAddon = searchAddon;
     term.selectionManager.copyToClipboard = (text) => this.copyText(text);
     term.attachCustomKeyEventHandler((event) => this.handleTerminalKey(event));
+    term.attachCustomWheelEventHandler((event) => this.handleTerminalWheel(event));
     this.el.addEventListener("copy", (event) => {
       const text = term.getSelection();
       if (!text || !event.clipboardData) return;
@@ -707,54 +875,6 @@ export const TerminalHook = {
       event.stopImmediatePropagation();
       this.copySelectionAndExit(text);
     }, true);
-
-    const mouseCoords = (e) => {
-      const canvas = this.el.querySelector("canvas");
-      if (!canvas) return null;
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return null;
-      const col = Math.max(
-        1,
-        Math.min(this.term.cols, Math.floor(((e.clientX - rect.left) / rect.width) * this.term.cols) + 1)
-      );
-      const row = Math.max(
-        1,
-        Math.min(this.term.rows, Math.floor(((e.clientY - rect.top) / rect.height) * this.term.rows) + 1)
-      );
-      return { col, row };
-    };
-
-    const sgrMods = (e) => (e.shiftKey ? 4 : 0) + (e.altKey ? 8 : 0) + (e.ctrlKey ? 16 : 0);
-
-    const getMouseMode = (mode) => {
-      const wasm = this.term?.wasmTerm;
-      return typeof wasm?.getMode === "function" ? Boolean(wasm.getMode(mode, false)) : false;
-    };
-
-    const sendMouseEvent = (e, suffix, baseCode = null) => {
-      if (this.phase !== "live" || this.copyMode || !this.term?.hasMouseTracking?.() ||
-          !this.attempt?.writable || this.attempt.ws.readyState !== WebSocket.OPEN) return false;
-      const coords = mouseCoords(e);
-      if (!coords) return false;
-      const btn = baseCode !== null ? baseCode : e.button === 1 ? 1 : e.button === 2 ? 2 : 0;
-      const cb = btn + sgrMods(e);
-      const hasSgr =
-        typeof this.term?.wasmTerm?.getMode === "function" ? getMouseMode(1006) : true;
-      if (hasSgr) {
-        this.submitInput("input", "data", `\x1b[<${cb};${coords.col};${coords.row}${suffix}`, 64 * 1024);
-        return true;
-      }
-      // X10/VT200 fallback: only emit release/press representable in printable UTF-8/ASCII (<= 95)
-      const x10Btn = suffix === "m" ? 3 + sgrMods(e) : cb;
-      if (x10Btn + 32 <= 127 && coords.col + 32 <= 127 && coords.row + 32 <= 127) {
-        const seq =
-          "\x1b[M" +
-          String.fromCharCode(x10Btn + 32, coords.col + 32, coords.row + 32);
-        this.submitInput("input", "data", seq, 64 * 1024);
-        return true;
-      }
-      return false;
-    };
 
     let mouseDownBtn = null;
     let lastDragCell = null;
@@ -817,29 +937,29 @@ export const TerminalHook = {
       if (e.button === 2 && term.getSelection()) return;
       mouseDownBtn = e.button === 1 ? 1 : e.button === 2 ? 2 : 0;
       lastDragCell = null;
-      sendMouseEvent(e, "M", mouseDownBtn);
+      this.sendMouseEvent(e, "M", mouseDownBtn);
     });
 
     this.el.addEventListener("mousemove", (e) => {
       if (this.phase !== "live" || this.copyMode || !this.term?.hasMouseTracking?.()) return;
       if (e.shiftKey) return;
-      const anyMotion = getMouseMode(1003);
-      const dragMotion = anyMotion || getMouseMode(1002);
+      const anyMotion = this.getMouseMode(1003);
+      const dragMotion = anyMotion || this.getMouseMode(1002);
       if (mouseDownBtn !== null && e.buttons !== 0) {
         if (!dragMotion) return;
-        const coords = mouseCoords(e);
+        const coords = this.mouseCoords(e);
         if (!coords) return;
         const key = `d:${coords.col},${coords.row}`;
         if (key === lastDragCell) return;
         lastDragCell = key;
-        sendMouseEvent(e, "M", mouseDownBtn + 32);
+        this.sendMouseEvent(e, "M", mouseDownBtn + 32);
       } else if (mouseDownBtn === null && anyMotion) {
-        const coords = mouseCoords(e);
+        const coords = this.mouseCoords(e);
         if (!coords) return;
         const key = `h:${coords.col},${coords.row}`;
         if (key === lastDragCell) return;
         lastDragCell = key;
-        sendMouseEvent(e, "M", 35);
+        this.sendMouseEvent(e, "M", 35);
       }
     });
 
@@ -847,23 +967,9 @@ export const TerminalHook = {
       const btn = mouseDownBtn;
       mouseDownBtn = null;
       lastDragCell = null;
-      if (btn !== null) sendMouseEvent(e, "m", btn);
+      if (btn !== null) this.sendMouseEvent(e, "m", btn);
     };
     window.addEventListener("mouseup", this.onWindowMouseUp);
-
-    this.el.addEventListener(
-      "wheel",
-      (e) => {
-        if (this.phase !== "live" || this.copyMode || !this.term?.hasMouseTracking?.()) return;
-        if (e.deltaY === 0) return;
-        const code = e.deltaY < 0 ? 64 : 65;
-        if (sendMouseEvent(e, "M", code)) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
-      },
-      { passive: false }
-    );
 
     // Single-finger touch handling for mobile browsers:
     // - Tap anywhere in the pane to focus the hidden textarea & raise soft keyboard.
@@ -956,13 +1062,12 @@ export const TerminalHook = {
           const touch = e.touches[0];
           const code = lines > 0 ? 65 : 64;
           const steps = Math.min(5, Math.abs(lines));
-          for (let i = 0; i < steps; i++) {
-            sendMouseEvent(
-              { clientX: touch.clientX, clientY: touch.clientY, shiftKey: false, altKey: false, ctrlKey: false },
-              "M",
-              code
-            );
-          }
+          this.sendMouseEvent(
+            { clientX: touch.clientX, clientY: touch.clientY, shiftKey: false, altKey: false, ctrlKey: false },
+            "M",
+            code,
+            steps
+          );
         } else if (typeof this.term.scrollLines === "function") {
           this.term.scrollLines(lines);
         }
@@ -1291,6 +1396,7 @@ export const TerminalHook = {
 
   closeAttempt() {
     clearTimeout(this.resizeTimer);
+    this.resetWheelState();
     const attempt = this.attempt;
     this.attempt = null;
     if (attempt) {

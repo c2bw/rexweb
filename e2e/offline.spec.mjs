@@ -906,3 +906,56 @@ test("initializes ghostty-web via SRI on a non-localhost HTTP origin (no crypto.
     await lanBrowser.close();
   }
 });
+
+test("forwards mouse wheel as SGR wheel events instead of arrow keys in alternate-screen TUIs", async ({ page }) => {
+  const sentInputs = [];
+  page.on("websocket", (ws) => {
+    if (!ws.url().endsWith("/ws/terminal")) return;
+    ws.on("framesent", ({ payload }) => {
+      if (typeof payload !== "string") return;
+      try {
+        const msg = JSON.parse(payload);
+        if (msg.type === "input") sentInputs.push(msg.data);
+      } catch {
+        // Ignore non-JSON frames
+      }
+    });
+  });
+
+  await login(page);
+  await connected(page);
+
+  // Enable alternate screen + SGR mouse tracking (?1049h ?1000h ?1006h), as chat harnesses do.
+  await page.evaluate(() => window.__rexwebSendActiveInput("\x1b[?1049h\x1b[?1000h\x1b[?1006hMOUSE_WHEEL_READY"));
+  await expect.poll(() => screen(page)).toMatchObject({
+    text: expect.stringContaining("MOUSE_WHEEL_READY"),
+    alternate: true,
+  });
+
+  sentInputs.length = 0;
+  const box = await host(page).locator("canvas").boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+
+  await page.mouse.wheel(0, -100);
+  await expect.poll(() => sentInputs.join("")).toMatch(/\x1b\[<64;\d+;\d+M/);
+  expect(sentInputs.join("")).not.toContain("\x1b[A");
+
+  sentInputs.length = 0;
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => sentInputs.join("")).toMatch(/\x1b\[<65;\d+;\d+M/);
+  expect(sentInputs.join("")).not.toContain("\x1b[B");
+
+  // Disable mouse tracking and DEC mode 1007 (alternate scroll): wheel must not emit arrow keys.
+  await page.evaluate(() => window.__rexwebSendActiveInput("\x1b[?1000l\x1b[?1006l\x1b[?1007lALT_SCROLL_OFF"));
+  await expect.poll(() => screen(page)).toMatchObject({
+    text: expect.stringContaining("ALT_SCROLL_OFF"),
+    alternate: true,
+  });
+
+  sentInputs.length = 0;
+  await page.mouse.wheel(0, -100);
+  await page.mouse.wheel(0, 100);
+  await page.waitForTimeout(150);
+  expect(sentInputs.join("")).toBe("");
+});

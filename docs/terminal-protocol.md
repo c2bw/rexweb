@@ -93,6 +93,8 @@ A full bridge queue rejects work with `queue_full`. Requests that expire before 
 
 Clipboard copies are browser-local. Dragging over terminal text copies the selection on release. Right-clicking with a selection copies it again. A click that only focuses the pane leaves the clipboard alone. With no selection, `Ctrl+C` reaches the PTY and right-click opens the browser's context menu. The browser sends plain clipboard text in a single `paste` request so Rex handles bracketed paste.
 
+Mouse wheel input is intercepted via `ghostty-web`'s custom wheel handler before its alternate-screen fallback. When mouse tracking (`?1000h`, `?1002h`, or `?1003h`) is enabled, wheel gestures emit SGR (`?1006h`) or X10 mouse wheel events (`64`/`65` vertical, `66`/`67` horizontal) rather than synthesizing Up/Down arrow keys; holding `Shift` on the primary screen bypasses mouse tracking to scroll local scrollback. On the alternate screen without mouse tracking, wheel input honors DEC mode `1007` (Alternate Scroll) and DECCKM (`?1h`).
+
 Scrollback search runs in the browser. It maps case-insensitive matches back to the original terminal cells and preserves the original text when copying a match.
 
 RexWeb uses the browser's saved appearance for the canvas and WASM terminal colors. The wire `theme` message carries Rex's theme metadata. Each pane has its own WASM renderer instance, created from the shared integrity-checked module. Changing the browser theme on a live pane waits for pending input acknowledgments and reattaches for a fresh snapshot because ghostty-web 0.4.0 sets its WASM colors at creation. The Rex session keeps running while the browser rebuilds the terminal from that snapshot. Scrollback cached only in the browser is cleared.
