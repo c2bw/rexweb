@@ -230,6 +230,7 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
     send_status_event(ctrl, ref, sid, bid, seq + 1, "agent", "working")
     html = render(view)
     assert page_title(view) == "[1] working · RexWeb"
+    assert has_element?(view, ~s(#rexweb-workspace[data-page-title="[1] working · RexWeb"]))
     assert html =~ "1 working"
 
     # Global poll with the same active session + another session/host avoids double counting,
@@ -307,6 +308,7 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
     send_status_event(ctrl, ref, sid, bid, seq + 4, "agent", "done")
     _ = render(view)
     assert page_title(view) == "RexWeb"
+    assert has_element?(view, ~s(#rexweb-workspace[data-page-title="RexWeb"]))
 
     send_status_event(ctrl, ref, sid, bid, seq + 5, "agent", "idle")
     _ = render(view)

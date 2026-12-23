@@ -1673,6 +1673,7 @@ defmodule RexWebWeb.WorkspaceLive do
       id="rexweb-workspace"
       phx-hook="WorkspaceSelection"
       data-session-id={@selected_session_id}
+      data-page-title={@page_title}
       data-overlay={@overlay_id}
       data-zen={to_string(@zen_mode)}
       class="rex-workspace h-dvh w-full flex flex-col overflow-hidden font-sans"

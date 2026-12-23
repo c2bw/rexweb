@@ -24,7 +24,7 @@ import {Socket} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/rex_web"
 import {TerminalHook} from "./terminal/terminal_hook"
-import {workspacePatchState} from "./hooks/workspace_patch_state"
+import {workspacePatchState, syncDocumentTitle} from "./hooks/workspace_patch_state"
 import {FloatingLayerHook} from "./hooks/floating_layer"
 import {SplitPaneHook} from "./hooks/split_pane"
 import {PreferencesHook, AppearanceControlsHook, applyChromeTheme} from "./hooks/preferences"
@@ -51,6 +51,7 @@ const WorkspaceSelection = {
   updated() {
     this.syncOverlay(this.beforePatchFocus)
     this.beforePatchFocus = null
+    syncDocumentTitle(this.el)
     try {
       const session = this.el.dataset.sessionId
       if (session) sessionStorage.setItem(selectionKey, session)

@@ -6,6 +6,23 @@ function within(container, selector) {
   return elements;
 }
 
+/**
+ * Synchronously mirrors the server-rendered `data-page-title` onto `document.title`.
+ *
+ * Phoenix LiveView defers `putTitle` via `window.requestAnimationFrame`, which
+ * browsers pause while a tab is in the background. Updating `document.title`
+ * directly on patch keeps background browser tab titles accurate immediately.
+ */
+export function syncDocumentTitle(element, doc = globalThis.document) {
+  const title = element?.dataset?.pageTitle;
+  if (!doc || typeof title !== "string" || title.trim() === "") return false;
+  if (doc.title !== title) {
+    doc.title = title;
+    return true;
+  }
+  return false;
+}
+
 export const workspacePatchState = {
   onPatchStart(container) {
     const scroll = within(container, "[data-preserve-scroll]").map((element) => ({
