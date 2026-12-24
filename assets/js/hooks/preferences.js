@@ -1,6 +1,13 @@
 /**
- * Browser-local terminal appearance controls.
+ * Browser-local terminal appearance and activity sound controls.
  */
+import {
+  SOUND_PREF_KEYS,
+  readSoundPrefs,
+  playSoundPreview,
+  unlockAudioContext,
+} from "./activity_sound";
+
 const THEME_LABELS = {
   dark: "Dark",
   light: "Light",
@@ -76,7 +83,23 @@ export const PreferencesHook = {
         // ignore
       }
       window.dispatchEvent(new CustomEvent("rexweb:prefs-changed"));
+    } else if (action === "toggle-sound") {
+      const nextEnabled = !this.getSoundEnabled();
+      try {
+        localStorage.setItem("rexweb:sound_enabled", String(nextEnabled));
+      } catch {
+        // ignore
+      }
+      if (nextEnabled) {
+        unlockAudioContext();
+        playSoundPreview("done");
+      }
+      window.dispatchEvent(new CustomEvent("rexweb:prefs-changed"));
     }
+  },
+
+  getSoundEnabled() {
+    return readSoundPrefs().sound_enabled;
   },
 
   getTheme() {
@@ -99,11 +122,16 @@ export const PreferencesHook = {
   syncButtons() {
     const theme = this.getTheme();
     const size = this.getFontSize();
+    const soundEnabled = this.getSoundEnabled();
     applyChromeTheme(theme);
     const themeLabel = this.el.querySelector("[data-pref-theme-label]");
     if (themeLabel) themeLabel.textContent = Object.hasOwn(THEME_LABELS, theme) ? THEME_LABELS[theme] : "Dark";
     const sizeLabel = this.el.querySelector("[data-pref-size-label]");
     if (sizeLabel) sizeLabel.textContent = `${size}px`;
+    const soundLabel = this.el.querySelector("[data-pref-sound-label]");
+    if (soundLabel) soundLabel.textContent = soundEnabled ? "Sound On" : "Sound Off";
+    const soundBtn = this.el.querySelector('[data-pref-action="toggle-sound"]');
+    if (soundBtn) soundBtn.setAttribute("aria-pressed", String(soundEnabled));
   },
 };
 
@@ -132,16 +160,61 @@ export const AppearanceControlsHook = {
         } catch {
           // ignore
         }
+        if (key === "sound_enabled" && chk.checked) {
+          unlockAudioContext();
+        }
+        window.dispatchEvent(new CustomEvent("rexweb:prefs-changed"));
+        return;
+      }
+
+      const range = e.target.closest("[data-pref-range]");
+      if (range) {
+        const key = range.dataset.prefRange;
+        try {
+          localStorage.setItem(`rexweb:${key}`, String(range.value));
+        } catch {
+          // ignore
+        }
         window.dispatchEvent(new CustomEvent("rexweb:prefs-changed"));
       }
     });
 
+    this.el.addEventListener("input", (e) => {
+      const range = e.target.closest("[data-pref-range]");
+      if (!range) return;
+      const key = range.dataset.prefRange;
+      try {
+        localStorage.setItem(`rexweb:${key}`, String(range.value));
+      } catch {
+        // ignore
+      }
+      if (key === "sound_volume") {
+        const label = this.el.querySelector("[data-pref-volume-label]");
+        if (label) label.textContent = `${range.value}%`;
+      }
+    });
+
     this.el.addEventListener("click", (e) => {
+      const testBtn = e.target.closest("[data-sound-test]");
+      if (testBtn) {
+        const cue = testBtn.dataset.soundTest;
+        if (cue === "done" || cue === "attention") {
+          playSoundPreview(cue);
+        }
+        return;
+      }
+
       if (e.target.closest("[data-pref-reset]")) {
         try {
-          ["theme", "font_size", "font_family", "cursor_style", "cursor_blink", "custom_theme"].forEach(
-            (k) => localStorage.removeItem(`rexweb:${k}`)
-          );
+          [
+            "theme",
+            "font_size",
+            "font_family",
+            "cursor_style",
+            "cursor_blink",
+            "custom_theme",
+            ...SOUND_PREF_KEYS,
+          ].forEach((k) => localStorage.removeItem(`rexweb:${k}`));
         } catch {
           // ignore
         }
@@ -189,5 +262,23 @@ export const AppearanceControlsHook = {
     if (cursorSel) cursorSel.value = read("cursor_style", "block");
     const blinkChk = this.el.querySelector('[data-pref-checkbox="cursor_blink"]');
     if (blinkChk) blinkChk.checked = read("cursor_blink", "true") !== "false";
+
+    const sound = readSoundPrefs();
+    const soundEnabledChk = this.el.querySelector('[data-pref-checkbox="sound_enabled"]');
+    if (soundEnabledChk) soundEnabledChk.checked = sound.sound_enabled;
+    const soundDoneChk = this.el.querySelector('[data-pref-checkbox="sound_on_done"]');
+    if (soundDoneChk) soundDoneChk.checked = sound.sound_on_done;
+    const soundAttentionChk = this.el.querySelector('[data-pref-checkbox="sound_on_attention"]');
+    if (soundAttentionChk) soundAttentionChk.checked = sound.sound_on_attention;
+    const soundScopeSel = this.el.querySelector('[data-pref-select="sound_scope"]');
+    if (soundScopeSel) soundScopeSel.value = sound.sound_scope;
+    const soundPresetSel = this.el.querySelector('[data-pref-select="sound_preset"]');
+    if (soundPresetSel) soundPresetSel.value = sound.sound_preset;
+    const soundVolRange = this.el.querySelector('[data-pref-range="sound_volume"]');
+    if (soundVolRange) soundVolRange.value = String(sound.sound_volume);
+    const soundVolLabel = this.el.querySelector("[data-pref-volume-label]");
+    if (soundVolLabel) soundVolLabel.textContent = `${sound.sound_volume}%`;
+    const soundOptions = this.el.querySelector("[data-sound-options]");
+    if (soundOptions) soundOptions.classList.toggle("opacity-60", !sound.sound_enabled);
   },
 };

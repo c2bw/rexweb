@@ -50,6 +50,8 @@ defmodule RexWebWeb.WorkspaceLive do
         default_host
       end
 
+    initial_activity = ActivityService.snapshot()
+
     socket =
       socket
       |> assign(:page_title, "RexWeb")
@@ -96,7 +98,8 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:host_revision, nil)
       |> assign(:pending_focus_block, nil)
       |> assign(:hosts, HostRegistry.list_public())
-      |> assign(:activity_index, ActivityService.snapshot())
+      |> assign(:activity_index, initial_activity)
+      |> assign(:activity_sound_states, ActivityReducer.pane_groups(initial_activity))
       |> assign(:activity_filter, "all")
       |> assign(:forwards, [])
       |> assign(:detected_ports, [])
@@ -279,6 +282,30 @@ defmodule RexWebWeb.WorkspaceLive do
           incoming_host != socket.assigns.selected_host_id or
           ws_state.selected_session_id != socket.assigns.selected_session_id
 
+      {sound_states, sound_transitions} =
+        if ws_state.stale? or ws_state.connection_status != :connected do
+          {ActivityReducer.clear_host_sound_states(
+             socket.assigns.activity_sound_states,
+             incoming_host
+           ), []}
+        else
+          emit? =
+            not context_changed? and
+              socket.assigns.connection_status == :connected and
+              not socket.assigns.stale? and
+              not is_nil(socket.assigns.view)
+
+          ActivityReducer.diff_session_sound_transitions(
+            socket.assigns.activity_sound_states,
+            incoming_host,
+            ws_state.selected_session_id,
+            statuses,
+            emit?: emit?,
+            muted_keys: activity_index.muted_keys,
+            view_block_ids: view_terminal_ids(ws_state.view)
+          )
+        end
+
       socket =
         socket
         |> assign(:host_generation, incoming_gen)
@@ -294,8 +321,10 @@ defmodule RexWebWeb.WorkspaceLive do
         |> assign(:active_window, active_window)
         |> assign(:program_statuses, statuses)
         |> assign(:activity_index, activity_index)
+        |> assign(:activity_sound_states, sound_states)
         |> assign(:stale?, ws_state.stale?)
         |> put_page_title()
+        |> maybe_push_activity_sound(sound_transitions)
         |> then(fn s -> if context_changed?, do: assign(s, :pending_confirm, nil), else: s end)
         |> maybe_complete_pending_focus(ws_state)
         |> PortDiscovery.refresh_if_changed(PortDiscovery.context(socket.assigns))
@@ -314,10 +343,29 @@ defmodule RexWebWeb.WorkspaceLive do
   def handle_info({:global_activity_update, reducer}, socket) do
     reconcile_pane_statuses(socket.assigns, reducer)
 
+    preserve_panes =
+      if socket.assigns.connection_status == :connected and not socket.assigns.stale? and
+           is_binary(socket.assigns.selected_host_id) and not is_nil(socket.assigns.view) do
+        MapSet.new(Map.keys(socket.assigns.program_statuses), fn bid ->
+          {socket.assigns.selected_host_id, bid}
+        end)
+      else
+        MapSet.new()
+      end
+
+    {sound_states, sound_transitions} =
+      ActivityReducer.diff_sound_transitions(
+        socket.assigns.activity_sound_states,
+        reducer,
+        preserve_panes: preserve_panes
+      )
+
     {:noreply,
      socket
      |> assign(:activity_index, reducer)
-     |> put_page_title()}
+     |> assign(:activity_sound_states, sound_states)
+     |> put_page_title()
+     |> maybe_push_activity_sound(sound_transitions)}
   end
 
   def handle_info({:transfer_update, _transfer}, socket) do
@@ -2595,6 +2643,17 @@ defmodule RexWebWeb.WorkspaceLive do
                 >
                   <span data-pref-theme-label>Dark</span>
                 </button>
+                <button
+                  type="button"
+                  data-pref-action="toggle-sound"
+                  data-testid="pref-sound-quick-toggle"
+                  aria-pressed="false"
+                  title="Toggle activity notification sounds"
+                  class="rex-quiet-control ml-1 inline-flex items-center gap-1 h-5 rounded px-1.5 text-[10px]"
+                >
+                  <.ui_icon name={:sound} class="size-3" />
+                  <span data-pref-sound-label>Sound Off</span>
+                </button>
               </div>
               <button
                 type="button"
@@ -2930,6 +2989,39 @@ defmodule RexWebWeb.WorkspaceLive do
     |> Enum.group_by(& &1.block_id, &{ProgramStatus.from_string(&1.state), &1.reported_at})
     |> Map.new(fn {block, reports} -> {block, ProgramStatus.latest(reports)} end)
   end
+
+  defp maybe_push_activity_sound(socket, []), do: socket
+
+  defp maybe_push_activity_sound(socket, transitions) when is_list(transitions) do
+    focused_host = socket.assigns.selected_host_id
+    focused_session = socket.assigns.selected_session_id
+    focused_block = Layout.focused_terminal_id(socket.assigns.active_window)
+
+    payload =
+      Enum.map(transitions, fn t ->
+        %{
+          id: "#{t.host_id}:#{t.block_id}:#{t.cue}:#{t.to_state}",
+          cue: t.cue,
+          to_state: t.to_state,
+          host_id: t.host_id,
+          session_id: t.session_id,
+          block_id: t.block_id,
+          focused_pane:
+            t.host_id == focused_host and t.session_id == focused_session and
+              t.block_id == focused_block
+        }
+      end)
+
+    push_event(socket, "activity:sound", %{transitions: payload})
+  end
+
+  defp view_terminal_ids(%{windows: windows}) when is_list(windows) do
+    windows
+    |> Enum.flat_map(& &1.terminal_ids)
+    |> Enum.uniq()
+  end
+
+  defp view_terminal_ids(_), do: []
 
   defp filtered_activity(index, "all"), do: ActivityReducer.list(index)
   defp filtered_activity(index, "working"), do: ActivityReducer.list(index, group: :working)

@@ -7,11 +7,43 @@ defmodule RexWeb.PreferencesTest do
     assert {:ok, prefs} = Preferences.validate(Preferences.defaults())
     assert prefs["version"] == 2
     assert prefs["font_size"] == 14
+    assert prefs["sound_enabled"] == false
+    assert prefs["sound_on_done"] == true
+    assert prefs["sound_on_attention"] == true
+    assert prefs["sound_scope"] == "always"
+    assert prefs["sound_preset"] == "chime"
+    assert prefs["sound_volume"] == 60
+
+    assert {:ok, custom_sound} =
+             Preferences.validate(%{
+               "sound_enabled" => true,
+               "sound_on_done" => false,
+               "sound_on_attention" => true,
+               "sound_scope" => "unfocused",
+               "sound_preset" => "bell",
+               "sound_volume" => 85
+             })
+
+    assert custom_sound["sound_enabled"] == true
+    assert custom_sound["sound_on_done"] == false
+    assert custom_sound["sound_scope"] == "unfocused"
+    assert custom_sound["sound_preset"] == "bell"
+    assert custom_sound["sound_volume"] == 85
 
     assert {:error, :unknown_theme} == Preferences.validate(%{"theme" => "nonexistent"})
     assert {:error, :invalid_font} == Preferences.validate(%{"font_family" => "url(evil.woff2)"})
     assert {:error, :invalid_font_size} == Preferences.validate(%{"font_size" => 99})
     assert {:error, :invalid_scrollback} == Preferences.validate(%{"scrollback" => 50_000})
+    assert {:error, :invalid_sound_enabled} == Preferences.validate(%{"sound_enabled" => "yes"})
+    assert {:error, :invalid_sound_on_done} == Preferences.validate(%{"sound_on_done" => 1})
+
+    assert {:error, :invalid_sound_on_attention} ==
+             Preferences.validate(%{"sound_on_attention" => "true"})
+
+    assert {:error, :invalid_sound_scope} == Preferences.validate(%{"sound_scope" => "never"})
+    assert {:error, :invalid_sound_preset} == Preferences.validate(%{"sound_preset" => "airhorn"})
+    assert {:error, :invalid_sound_volume} == Preferences.validate(%{"sound_volume" => 150})
+    assert {:error, :invalid_sound_volume} == Preferences.validate(%{"sound_volume" => -5})
 
     assert {:error, :invalid_custom_theme} ==
              Preferences.validate(%{"theme" => "custom", "custom_theme" => nil})

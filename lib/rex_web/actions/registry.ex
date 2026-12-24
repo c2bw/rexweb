@@ -456,6 +456,15 @@ defmodule RexWeb.Actions.Registry do
         description: "Decrease local browser terminal font size",
         availability: fn _ctx -> :available end,
         validate_args: &no_args/2
+      },
+      %Action{
+        id: "appearance.toggle_sound",
+        group: :appearance,
+        title: "Toggle Activity Notification Sounds",
+        description:
+          "Enable or disable local browser audio cues when harnesses finish or need attention",
+        availability: fn _ctx -> :available end,
+        validate_args: &no_args/2
       }
     ]
   end

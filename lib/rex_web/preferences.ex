@@ -24,6 +24,8 @@ defmodule RexWeb.Preferences do
   ]
 
   @allowed_cursor_styles ["block", "bar", "underline"]
+  @allowed_sound_presets ["chime", "bell", "soft"]
+  @allowed_sound_scopes ["always", "unfocused"]
 
   @curated_themes %{
     "dark" => %{
@@ -67,7 +69,13 @@ defmodule RexWeb.Preferences do
       "cursor_style" => "block",
       "cursor_blink" => true,
       "scrollback" => 5000,
-      "custom_theme" => nil
+      "custom_theme" => nil,
+      "sound_enabled" => false,
+      "sound_on_done" => true,
+      "sound_on_attention" => true,
+      "sound_scope" => "always",
+      "sound_preset" => "chime",
+      "sound_volume" => 60
     }
   end
 
@@ -76,6 +84,12 @@ defmodule RexWeb.Preferences do
 
   @spec allowed_fonts() :: [String.t()]
   def allowed_fonts, do: @allowed_fonts
+
+  @spec allowed_sound_presets() :: [String.t()]
+  def allowed_sound_presets, do: @allowed_sound_presets
+
+  @spec allowed_sound_scopes() :: [String.t()]
+  def allowed_sound_scopes, do: @allowed_sound_scopes
 
   @spec validate(map()) :: {:ok, map()} | {:error, atom()}
   def validate(prefs) when is_map(prefs) do
@@ -86,6 +100,12 @@ defmodule RexWeb.Preferences do
     cursor = Map.get(prefs, "cursor_style", "block")
     blink = Map.get(prefs, "cursor_blink", true)
     scrollback = Map.get(prefs, "scrollback", 5000)
+    sound_enabled = Map.get(prefs, "sound_enabled", false)
+    sound_on_done = Map.get(prefs, "sound_on_done", true)
+    sound_on_attention = Map.get(prefs, "sound_on_attention", true)
+    sound_scope = Map.get(prefs, "sound_scope", "always")
+    sound_preset = Map.get(prefs, "sound_preset", "chime")
+    sound_volume = Map.get(prefs, "sound_volume", 60)
 
     cond do
       not (theme == "custom" or Map.has_key?(@curated_themes, theme)) ->
@@ -109,6 +129,24 @@ defmodule RexWeb.Preferences do
       not (is_integer(scrollback) and scrollback >= 0 and scrollback <= 20_000) ->
         {:error, :invalid_scrollback}
 
+      not is_boolean(sound_enabled) ->
+        {:error, :invalid_sound_enabled}
+
+      not is_boolean(sound_on_done) ->
+        {:error, :invalid_sound_on_done}
+
+      not is_boolean(sound_on_attention) ->
+        {:error, :invalid_sound_on_attention}
+
+      sound_scope not in @allowed_sound_scopes ->
+        {:error, :invalid_sound_scope}
+
+      sound_preset not in @allowed_sound_presets ->
+        {:error, :invalid_sound_preset}
+
+      not (is_integer(sound_volume) and sound_volume >= 0 and sound_volume <= 100) ->
+        {:error, :invalid_sound_volume}
+
       true ->
         case validate_custom_theme(Map.get(prefs, "custom_theme")) do
           {:ok, nil} when theme == "custom" ->
@@ -125,7 +163,13 @@ defmodule RexWeb.Preferences do
                "cursor_style" => cursor,
                "cursor_blink" => blink,
                "scrollback" => scrollback,
-               "custom_theme" => custom_theme
+               "custom_theme" => custom_theme,
+               "sound_enabled" => sound_enabled,
+               "sound_on_done" => sound_on_done,
+               "sound_on_attention" => sound_on_attention,
+               "sound_scope" => sound_scope,
+               "sound_preset" => sound_preset,
+               "sound_volume" => sound_volume
              }}
 
           {:error, reason} ->

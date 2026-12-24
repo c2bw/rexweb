@@ -341,6 +341,175 @@ defmodule RexWeb.Activity.Reducer do
     }
   end
 
+  @type pane_key :: {String.t(), String.t()}
+  @type sound_transition :: %{
+          cue: String.t(),
+          to_state: String.t(),
+          host_id: String.t(),
+          session_id: String.t(),
+          block_id: String.t()
+        }
+
+  @doc """
+  Returns the current non-stale status group for each tracked pane (`{host_id, block_id}`).
+  Used as a baseline for detecting `working -> done` and `working -> blocked/error` transitions.
+  """
+  @spec pane_groups(t()) :: %{pane_key() => atom()}
+  def pane_groups(%__MODULE__{entries: entries}) do
+    entries
+    |> Map.values()
+    |> Enum.reject(& &1.stale?)
+    |> Enum.group_by(fn e -> {e.host_id, e.block_id} end)
+    |> Enum.reduce(%{}, fn {pane_key, pane_entries}, acc ->
+      case latest_pane_entry(pane_entries) do
+        %{group: group} -> Map.put(acc, pane_key, group)
+        _ -> acc
+      end
+    end)
+  end
+
+  @doc """
+  Removes all sound-tracking baselines for `host_id` (e.g. on disconnect/stale),
+  preventing false transition chimes when the host reconnects.
+  """
+  @spec clear_host_sound_states(%{pane_key() => atom()}, String.t() | nil) ::
+          %{pane_key() => atom()}
+  def clear_host_sound_states(prev_groups, host_id)
+      when is_map(prev_groups) and is_binary(host_id) do
+    Map.reject(prev_groups, fn {{h, _bid}, _group} -> h == host_id end)
+  end
+
+  def clear_host_sound_states(prev_groups, _host_id) when is_map(prev_groups), do: prev_groups
+
+  @doc """
+  Diffs a previous pane-group baseline against an updated `Reducer` snapshot,
+  emitting redacted sound transitions when a fresh, unmuted pane moves from
+  `:working` to `:finished` (`"done"`) or `:attention` (`"attention"`, covering
+  `blocked` and `error`).
+  """
+  @spec diff_sound_transitions(%{pane_key() => atom()}, t(), keyword()) ::
+          {%{pane_key() => atom()}, [sound_transition()]}
+  def diff_sound_transitions(prev_groups, %__MODULE__{} = next_reducer, opts \\ [])
+      when is_map(prev_groups) do
+    preserve_panes = Keyword.get(opts, :preserve_panes, MapSet.new())
+
+    {next_groups, transitions} =
+      next_reducer.entries
+      |> Map.values()
+      |> Enum.group_by(fn e -> {e.host_id, e.block_id} end)
+      |> Enum.reduce({%{}, []}, fn {pane_key, pane_entries}, {groups_acc, trans_acc} ->
+        case latest_pane_entry(pane_entries) do
+          %{stale?: false} = entry ->
+            prev_group = Map.get(prev_groups, pane_key)
+            muted? = MapSet.member?(next_reducer.muted_keys, entry.key)
+
+            trans_acc =
+              if prev_group == :working and entry.group in [:finished, :attention] and not muted? do
+                [
+                  %{
+                    cue: sound_cue(entry.group),
+                    to_state: entry.state,
+                    host_id: entry.host_id,
+                    session_id: entry.session_id,
+                    block_id: entry.block_id
+                  }
+                  | trans_acc
+                ]
+              else
+                trans_acc
+              end
+
+            {Map.put(groups_acc, pane_key, entry.group), trans_acc}
+
+          _ ->
+            {groups_acc, trans_acc}
+        end
+      end)
+
+    next_groups =
+      Enum.reduce(prev_groups, next_groups, fn {{h, _b} = pane_key, group}, acc ->
+        if not Map.has_key?(acc, pane_key) and
+             MapSet.member?(preserve_panes, pane_key) and
+             not MapSet.member?(next_reducer.stale_hosts, h) do
+          Map.put(acc, pane_key, group)
+        else
+          acc
+        end
+      end)
+
+    {next_groups, Enum.reverse(transitions)}
+  end
+
+  @doc """
+  Diffs live active-session pane statuses (`%{block_id => atom()}`) against the
+  pane-group baseline so real-time transitions emit immediately and are never
+  duplicated when the matching global activity broadcast arrives.
+  """
+  @spec diff_session_sound_transitions(
+          %{pane_key() => atom()},
+          String.t() | nil,
+          String.t() | nil,
+          map(),
+          keyword()
+        ) :: {%{pane_key() => atom()}, [sound_transition()]}
+  def diff_session_sound_transitions(prev_groups, host_id, session_id, pane_statuses, opts \\ [])
+
+  def diff_session_sound_transitions(prev_groups, host_id, session_id, pane_statuses, opts)
+      when is_map(prev_groups) and is_binary(host_id) and is_binary(session_id) and
+             is_map(pane_statuses) do
+    emit? = Keyword.get(opts, :emit?, true)
+    muted_keys = Keyword.get(opts, :muted_keys, MapSet.new())
+    view_block_ids = Keyword.get(opts, :view_block_ids, Map.keys(pane_statuses))
+
+    muted_blocks =
+      muted_keys
+      |> Enum.reduce(MapSet.new(), fn
+        {^host_id, ^session_id, bid, _prog_key}, acc -> MapSet.put(acc, bid)
+        _, acc -> acc
+      end)
+
+    base_groups =
+      Enum.reduce(view_block_ids, prev_groups, fn bid, acc ->
+        if Map.has_key?(pane_statuses, bid), do: acc, else: Map.delete(acc, {host_id, bid})
+      end)
+
+    {next_groups, transitions} =
+      Enum.reduce(pane_statuses, {base_groups, []}, fn {bid, status}, {groups_acc, trans_acc} ->
+        state_str = to_string(status)
+        next_group = classify_group(state_str)
+        pane_key = {host_id, bid}
+        prev_group = Map.get(prev_groups, pane_key)
+
+        trans_acc =
+          if emit? and prev_group == :working and next_group in [:finished, :attention] and
+               not MapSet.member?(muted_blocks, bid) do
+            [
+              %{
+                cue: sound_cue(next_group),
+                to_state: state_str,
+                host_id: host_id,
+                session_id: session_id,
+                block_id: bid
+              }
+              | trans_acc
+            ]
+          else
+            trans_acc
+          end
+
+        {Map.put(groups_acc, pane_key, next_group), trans_acc}
+      end)
+
+    {next_groups, Enum.reverse(transitions)}
+  end
+
+  def diff_session_sound_transitions(prev_groups, _host_id, _session_id, _statuses, _opts)
+      when is_map(prev_groups),
+      do: {prev_groups, []}
+
+  defp sound_cue(:finished), do: "done"
+  defp sound_cue(:attention), do: "attention"
+
   defp classify_group(s) when s in ["working", "running", "busy"], do: :working
 
   defp classify_group(s) when s in ["blocked", "error", "waiting", "needs_input", "failed"],

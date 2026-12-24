@@ -659,4 +659,119 @@ defmodule RexWeb.ActivityBridgeDeepLinkTest do
     assert_receive {:global_activity_update, snap3}, 1_000
     assert Reducer.counts(snap3) == %{working: 0, attention: 0, finished: 1}
   end
+
+  test "Activity.Reducer sound transition detection fires only on fresh unmuted working -> done/blocked/error" do
+    # Initial discovery of done/blocked never emits sounds
+    initial =
+      Reducer.new()
+      |> Reducer.put_record("local", "s1", "b1", "claude", %{
+        state: "working",
+        seq: 1,
+        updated_at: "2026-01-01T00:00:01Z"
+      })
+      |> Reducer.put_record("local", "s1", "b2", "claude", %{
+        state: "working",
+        seq: 1,
+        updated_at: "2026-01-01T00:00:01Z"
+      })
+      |> Reducer.put_record("local", "s1", "b3", "claude", %{
+        state: "working",
+        seq: 1,
+        updated_at: "2026-01-01T00:00:01Z"
+      })
+      |> Reducer.put_record("local", "s1", "b4", "claude", %{
+        state: "working",
+        seq: 1,
+        updated_at: "2026-01-01T00:00:01Z"
+      })
+      |> Reducer.toggle_mute({"local", "s1", "b4", "claude"})
+      |> Reducer.put_record("local", "s1", "b5", "claude", %{
+        state: "idle",
+        seq: 1,
+        updated_at: "2026-01-01T00:00:01Z"
+      })
+
+    {groups0, trans0} = Reducer.diff_sound_transitions(%{}, initial)
+    assert trans0 == []
+    assert groups0[{"local", "b1"}] == :working
+
+    # working -> done, working -> blocked, working -> error all fire (blocked & error share "attention");
+    # muted b4 and idle -> done b5 do NOT fire
+    updated =
+      initial
+      |> Reducer.put_record("local", "s1", "b1", "claude", %{
+        state: "done",
+        seq: 2,
+        updated_at: "2026-01-01T00:00:02Z"
+      })
+      |> Reducer.put_record("local", "s1", "b2", "claude", %{
+        state: "blocked",
+        seq: 2,
+        updated_at: "2026-01-01T00:00:02Z"
+      })
+      |> Reducer.put_record("local", "s1", "b3", "claude", %{
+        state: "error",
+        seq: 2,
+        updated_at: "2026-01-01T00:00:02Z"
+      })
+      |> Reducer.put_record("local", "s1", "b4", "claude", %{
+        state: "done",
+        seq: 2,
+        updated_at: "2026-01-01T00:00:02Z"
+      })
+      |> Reducer.put_record("local", "s1", "b5", "claude", %{
+        state: "done",
+        seq: 2,
+        updated_at: "2026-01-01T00:00:02Z"
+      })
+
+    {groups1, trans1} = Reducer.diff_sound_transitions(groups0, updated)
+    by_block = Map.new(trans1, &{&1.block_id, &1})
+
+    assert Map.keys(by_block) |> Enum.sort() == ["b1", "b2", "b3"]
+    assert by_block["b1"].cue == "done"
+    assert by_block["b1"].to_state == "done"
+    assert by_block["b2"].cue == "attention"
+    assert by_block["b2"].to_state == "blocked"
+    assert by_block["b3"].cue == "attention"
+    assert by_block["b3"].to_state == "error"
+
+    # Re-diffing the same snapshot emits nothing
+    {_groups2, trans2} = Reducer.diff_sound_transitions(groups1, updated)
+    assert trans2 == []
+
+    # Stale host recovery does NOT false-fire
+    working_again =
+      Reducer.new()
+      |> Reducer.put_record("remote", "s1", "b9", "codex", %{state: "working", seq: 1})
+
+    groups_w = Reducer.pane_groups(working_again)
+    stale = Reducer.mark_host_stale(working_again, "remote")
+    {groups_stale, trans_stale} = Reducer.diff_sound_transitions(groups_w, stale)
+    assert trans_stale == []
+    assert groups_stale == %{}
+
+    recovered_done =
+      Reducer.put_record(stale, "remote", "s1", "b9", "codex", %{state: "done", seq: 2})
+
+    {_groups_rec, trans_rec} = Reducer.diff_sound_transitions(groups_stale, recovered_done)
+    assert trans_rec == []
+
+    # Active session diff updates baseline immediately so subsequent global broadcast does not duplicate
+    session_base = %{{"local", "b1"} => :working}
+
+    {groups_sess, trans_sess} =
+      Reducer.diff_session_sound_transitions(session_base, "local", "s1", %{"b1" => :done})
+
+    assert [%{cue: "done", block_id: "b1", to_state: "done"}] = trans_sess
+
+    global_matching =
+      Reducer.new()
+      |> Reducer.put_record("local", "s1", "b1", "claude", %{state: "done", seq: 2})
+
+    {_groups_after_global, trans_after_global} =
+      Reducer.diff_sound_transitions(groups_sess, global_matching)
+
+    assert trans_after_global == []
+  end
 end

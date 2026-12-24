@@ -315,6 +315,128 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
     assert page_title(view) == "RexWeb"
   end
 
+  test "pushes activity:sound events on working -> done and working -> blocked/error without duplicates",
+       %{
+         conn: conn,
+         password: password
+       } do
+    {view, _} = mount_workspace(conn, password)
+
+    %{controller: ctrl, selected_session_id: sid, active_window: window} =
+      :sys.get_state(view.pid).socket.assigns
+
+    %{event_ref: ref, event_seq: seq} = :sys.get_state(ctrl)
+    [bid] = window.terminal_ids
+
+    # Status bar quick toggle and Appearance modal sound controls are rendered
+    assert has_element?(view, "[data-testid='pref-sound-quick-toggle']")
+    view |> element("[data-testid='open-appearance-btn']") |> render_click()
+    assert has_element?(view, "[data-testid='pref-sound-enabled']")
+    assert has_element?(view, "[data-testid='pref-sound-on-done']")
+    assert has_element?(view, "[data-testid='pref-sound-on-attention']")
+    assert has_element?(view, "[data-testid='pref-sound-scope']")
+    assert has_element?(view, "[data-testid='pref-sound-preset']")
+    assert has_element?(view, "[data-testid='pref-sound-volume']")
+    assert has_element?(view, "[data-testid='pref-sound-test-done']")
+    assert has_element?(view, "[data-testid='pref-sound-test-attention']")
+    view |> element("[data-testid='close-appearance-btn']") |> render_click()
+
+    # Initial transition into working does not emit a sound
+    send_status_event(ctrl, ref, sid, bid, seq + 1, "agent", "working")
+    _ = render(view)
+    refute_push_event(view, "activity:sound", %{})
+
+    # Active pane working -> done emits "done" cue with focused_pane: true
+    send_status_event(ctrl, ref, sid, bid, seq + 2, "agent", "done")
+    _ = render(view)
+
+    assert_push_event(view, "activity:sound", %{
+      transitions: [
+        %{
+          cue: "done",
+          to_state: "done",
+          host_id: "local",
+          session_id: ^sid,
+          block_id: ^bid,
+          focused_pane: true
+        }
+      ]
+    })
+
+    # Subsequent global activity snapshot with the same done state does NOT duplicate the sound
+    matching_done =
+      RexWeb.Activity.Reducer.new()
+      |> RexWeb.Activity.Reducer.put_record("local", sid, bid, "agent", %{
+        "state" => "done",
+        "updated_at" => "2026-01-01T00:00:02Z"
+      })
+
+    send(view.pid, {:global_activity_update, matching_done})
+    _ = render(view)
+    refute_push_event(view, "activity:sound", %{})
+
+    # Non-working transition (done -> error) does NOT emit a sound
+    send_status_event(ctrl, ref, sid, bid, seq + 3, "agent", "error")
+    _ = render(view)
+    refute_push_event(view, "activity:sound", %{})
+
+    # Active pane working -> blocked emits "attention" cue
+    send_status_event(ctrl, ref, sid, bid, seq + 4, "agent", "working")
+    _ = render(view)
+    refute_push_event(view, "activity:sound", %{})
+
+    send_status_event(ctrl, ref, sid, bid, seq + 5, "agent", "blocked")
+    _ = render(view)
+
+    assert_push_event(view, "activity:sound", %{
+      transitions: [%{cue: "attention", to_state: "blocked", block_id: ^bid, focused_pane: true}]
+    })
+
+    # Active pane working -> error emits the same "attention" cue
+    send_status_event(ctrl, ref, sid, bid, seq + 6, "agent", "working")
+    _ = render(view)
+    send_status_event(ctrl, ref, sid, bid, seq + 7, "agent", "error")
+    _ = render(view)
+
+    assert_push_event(view, "activity:sound", %{
+      transitions: [%{cue: "attention", to_state: "error", block_id: ^bid, focused_pane: true}]
+    })
+
+    # Background session working -> done via global activity update emits with focused_pane: false
+    bg_working =
+      RexWeb.Activity.Reducer.new()
+      |> RexWeb.Activity.Reducer.put_record("remote", "s-bg", "b-bg", "claude", %{
+        "state" => "working",
+        "updated_at" => "2026-01-01T00:00:01Z"
+      })
+
+    send(view.pid, {:global_activity_update, bg_working})
+    _ = render(view)
+    refute_push_event(view, "activity:sound", %{})
+
+    bg_done =
+      RexWeb.Activity.Reducer.put_record(bg_working, "remote", "s-bg", "b-bg", "claude", %{
+        "state" => "done",
+        "updated_at" => "2026-01-01T00:00:02Z"
+      })
+
+    send(view.pid, {:global_activity_update, bg_done})
+    _ = render(view)
+
+    assert_push_event(view, "activity:sound", %{
+      transitions: [
+        %{
+          cue: "done",
+          to_state: "done",
+          host_id: "remote",
+          session_id: "s-bg",
+          block_id: "b-bg",
+          focused_pane: false
+        }
+      ]
+    })
+  end
+
   defp send_status_event(ctrl, ref, sid, bid, seq, id, state) do
     event = %RexEx.Event{
       type: "session_event",

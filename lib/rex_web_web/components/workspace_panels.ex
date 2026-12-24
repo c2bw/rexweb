@@ -7,6 +7,8 @@ defmodule RexWebWeb.WorkspacePanels do
 
   use Phoenix.Component
 
+  import RexWebWeb.Icons
+
   alias RexWeb.Actions.Keymap
   alias RexWeb.{CustomScripts, Preferences}
 
@@ -738,6 +740,118 @@ defmodule RexWebWeb.WorkspacePanels do
             </label>
           </div>
 
+          <div class="pt-3 border-t rex-border space-y-3">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <div class="font-medium">Activity Sound Alerts</div>
+                <p class="text-[11px] rex-text-muted">
+                  Play browser-synthesized cues when a working harness finishes, blocks, or errors.
+                </p>
+              </div>
+              <label class="inline-flex items-center gap-1.5 shrink-0 cursor-pointer pt-0.5">
+                <input
+                  type="checkbox"
+                  data-pref-checkbox="sound_enabled"
+                  data-testid="pref-sound-enabled"
+                  class="rounded"
+                />
+                <span class="font-medium">Enabled</span>
+              </label>
+            </div>
+
+            <div data-sound-options class="space-y-3">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-pref-checkbox="sound_on_done"
+                    data-testid="pref-sound-on-done"
+                    class="rounded"
+                  />
+                  <span>Working → Done</span>
+                </label>
+
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-pref-checkbox="sound_on_attention"
+                    data-testid="pref-sound-on-attention"
+                    class="rounded"
+                  />
+                  <span>Working → Blocked / Error</span>
+                </label>
+              </div>
+
+              <div class="grid grid-cols-2 gap-3">
+                <label class="space-y-1">
+                  <span class="block text-[11px] rex-text-muted">When to Play</span>
+                  <select
+                    data-pref-select="sound_scope"
+                    data-testid="pref-sound-scope"
+                    class="rex-input w-full rounded-md px-2 py-1.5"
+                  >
+                    <option value="always">Always</option>
+                    <option value="unfocused">Only when unfocused</option>
+                  </select>
+                </label>
+
+                <label class="space-y-1">
+                  <span class="block text-[11px] rex-text-muted">Sound Style</span>
+                  <select
+                    data-pref-select="sound_preset"
+                    data-testid="pref-sound-preset"
+                    class="rex-input w-full rounded-md px-2 py-1.5"
+                  >
+                    <option value="chime">Chime</option>
+                    <option value="bell">Bell</option>
+                    <option value="soft">Soft</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <label class="flex items-center gap-2 flex-1 min-w-[160px]">
+                  <span class="text-[11px] rex-text-muted shrink-0">Volume</span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="5"
+                    value="60"
+                    data-pref-range="sound_volume"
+                    data-testid="pref-sound-volume"
+                    class="flex-1 accent-current cursor-pointer"
+                  />
+                  <span
+                    data-pref-volume-label
+                    class="text-[11px] font-mono w-8 text-right rex-text-muted"
+                  >
+                    60%
+                  </span>
+                </label>
+
+                <div class="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-sound-test="done"
+                    data-testid="pref-sound-test-done"
+                    class="rex-control rounded-md px-2 py-1 text-[11px] cursor-pointer"
+                  >
+                    Test Done
+                  </button>
+                  <button
+                    type="button"
+                    data-sound-test="attention"
+                    data-testid="pref-sound-test-attention"
+                    class="rex-control rounded-md px-2 py-1 text-[11px] cursor-pointer"
+                  >
+                    Test Blocked/Error
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div class="flex items-center justify-between pt-2 border-t rex-border">
             <span class="text-[11px] rex-text-muted">Font size: 11–22 px (status bar A-/A+)</span>
             <button
@@ -1339,9 +1453,22 @@ defmodule RexWebWeb.WorkspacePanels do
             <h3 class="text-xs font-semibold uppercase tracking-wider rex-text-muted">
               Program Activity
             </h3>
-            <span class="text-[10px] font-mono rex-text-muted">
-              {@activity_counts.working + @activity_counts.attention + @activity_counts.finished} tracked
-            </span>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                phx-click="open_panel"
+                phx-value-panel="appearance"
+                data-testid="activity-sound-settings-btn"
+                title="Configure activity sound alerts"
+                class="rex-quiet-control inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] cursor-pointer"
+              >
+                <.ui_icon name={:sound} class="size-3" />
+                <span>Sound alerts</span>
+              </button>
+              <span class="text-[10px] font-mono rex-text-muted">
+                {@activity_counts.working + @activity_counts.attention + @activity_counts.finished} tracked
+              </span>
+            </div>
           </div>
 
           <div

@@ -139,6 +139,10 @@ defmodule RexWeb.Actions.Dispatcher do
     {:ok, %{action_id: "appearance.font_dec", ui_effect: {:prefs, "font-dec"}}}
   end
 
+  defp execute(%Action{id: "appearance.toggle_sound"}, _args, _ctx, _ctrl, _mod) do
+    {:ok, %{action_id: "appearance.toggle_sound", ui_effect: {:prefs, "toggle-sound"}}}
+  end
+
   defp execute(%Action{id: "session.create"}, %{label: label}, _ctx, ctrl, mod) do
     case call_ctrl(ctrl, fn -> mod.create_session(ctrl, label) end) do
       {:ok, id} -> {:ok, %{action_id: "session.create", session_id: id}}

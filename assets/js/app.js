@@ -28,6 +28,7 @@ import {workspacePatchState, syncDocumentTitle} from "./hooks/workspace_patch_st
 import {FloatingLayerHook} from "./hooks/floating_layer"
 import {SplitPaneHook} from "./hooks/split_pane"
 import {PreferencesHook, AppearanceControlsHook, applyChromeTheme} from "./hooks/preferences"
+import {handleActivitySoundEvent, installAudioUnlockListeners} from "./hooks/activity_sound"
 import {CommandPaletteHook} from "./hooks/command_palette"
 import {KeymapHook} from "./hooks/keymap"
 import {MobileToolbarHook} from "./hooks/mobile_keyboard"
@@ -43,7 +44,18 @@ const WorkspaceSelection = {
   ...KeymapHook,
   mounted() {
     KeymapHook.mounted.call(this)
+    this.removeAudioUnlock = installAudioUnlockListeners()
+    this.handleEvent("activity:sound", (payload) => handleActivitySoundEvent(payload))
     this.updated()
+  },
+  destroyed() {
+    if (typeof KeymapHook.destroyed === "function") {
+      KeymapHook.destroyed.call(this)
+    }
+    if (typeof this.removeAudioUnlock === "function") {
+      this.removeAudioUnlock()
+      this.removeAudioUnlock = null
+    }
   },
   beforeUpdate() {
     this.beforePatchFocus = document.activeElement

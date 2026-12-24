@@ -388,4 +388,23 @@ defmodule RexWebWeb.Icons do
     </svg>
     """
   end
+
+  def ui_icon(%{name: :sound} = assigns) do
+    ~H"""
+    <svg
+      class={@class}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2.75 6.25h2.4l3.1-2.5v8.5l-3.1-2.5h-2.4a.75.75 0 0 1-.75-.75V7a.75.75 0 0 1 .75-.75Z" />
+      <path d="M10.75 5.75a3.25 3.25 0 0 1 0 4.5" />
+      <path d="M12.6 4.1a5.5 5.5 0 0 1 0 7.8" />
+    </svg>
+    """
+  end
 end
