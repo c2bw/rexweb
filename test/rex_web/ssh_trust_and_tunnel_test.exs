@@ -154,6 +154,17 @@ defmodule RexWeb.SSHTrustAndTunnelTest do
   end
 
   test "SSH commands enforce an elapsed deadline and cancel the subprocess" do
+    assert ["-s", "KILL", "5.0", "/usr/bin/ssh-keyscan", "-T", "5", "--", "host"] ==
+             RexWeb.SSH.Command.build_args(5_000, "/usr/bin/ssh-keyscan", [
+               "-T",
+               "5",
+               "--",
+               "host"
+             ])
+
+    assert ["-s", "KILL", "0.075", "/bin/sleep", "30"] ==
+             RexWeb.SSH.Command.build_args(75, "/bin/sleep", ["30"])
+
     assert {:error, :ssh_command_timeout} =
              RexWeb.SSH.Command.run(System.find_executable("sleep"), ["30"], 75)
 

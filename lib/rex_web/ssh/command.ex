@@ -3,12 +3,13 @@ defmodule RexWeb.SSH.Command do
 
   @output_limit 65_536
 
-  # GNU timeout owns a process group and provides a fallback deadline if the
-  # BEAM or the port owner exits without running cleanup.
+  # `timeout` provides a fallback deadline if the BEAM or the port owner exits
+  # without running cleanup. Uses `-s KILL <seconds>` so GNU coreutils, uutils,
+  # BusyBox, and BSD `timeout` implementations all accept the invocation.
   def run(executable, args, timeout_ms, opts \\ []) do
     timeout_ms = max(timeout_ms, 1)
     deadline = System.monotonic_time(:millisecond) + timeout_ms
-    timeout = System.find_executable("timeout")
+    timeout = Keyword.get(opts, :timeout_bin) || System.find_executable("timeout")
     kill = System.find_executable("kill")
 
     if timeout && kill do
@@ -17,7 +18,7 @@ defmodule RexWeb.SSH.Command do
           :binary,
           :exit_status,
           :stderr_to_stdout,
-          args: ["--signal=KILL", "#{timeout_ms / 1000}s", executable | args],
+          args: build_args(timeout_ms, executable, args),
           env: Keyword.get(opts, :env, [])
         ])
 
@@ -45,6 +46,12 @@ defmodule RexWeb.SSH.Command do
     else
       {:error, :ssh_command_tools_missing}
     end
+  end
+
+  @doc false
+  def build_args(timeout_ms, executable, args) when is_integer(timeout_ms) do
+    duration = :erlang.float_to_binary(max(timeout_ms, 1) / 1000, [:compact, decimals: 3])
+    ["-s", "KILL", duration, executable | args]
   end
 
   defp collect(port, deadline, owner, revision, output) do

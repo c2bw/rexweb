@@ -11,6 +11,8 @@ defmodule RexWeb.SSH.Trust do
   - Maintains `0600` permissions on the `known_hosts` file.
   """
 
+  require Logger
+
   alias RexWeb.Config
 
   @type fingerprint_info :: %{
@@ -211,7 +213,8 @@ defmodule RexWeb.SSH.Trust do
             [] -> {:error, :no_host_key_returned}
           end
 
-        {:ok, _output, _code} ->
+        {:ok, _output, code} ->
+          Logger.warning("SSH host-key scan failed port=#{port} code=#{code}")
           {:error, :ssh_keyscan_failed}
 
         {:error, _} = error ->
