@@ -61,7 +61,7 @@ defmodule RexWeb.MixProject do
       {:websock, "~> 0.5.3"},
       {:websock_adapter, "~> 0.5.8"},
       {:exqlite, "~> 0.27"},
-      {:rex_ex, "~> 0.1.2"}
+      {:rex_ex, "~> 0.1.3"}
     ]
   end
 

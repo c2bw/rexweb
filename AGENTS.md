@@ -1,6 +1,6 @@
 # AGENTS.md — RexWeb Engineering Guide
 
-RexWeb is an independent, self-hosted Phoenix LiveView browser client for Rex, powered by the published Elixir SDK `rex_ex` (`~> 0.1.2`).
+RexWeb is an independent, self-hosted Phoenix LiveView browser client for Rex, powered by the published Elixir SDK `rex_ex` (`~> 0.1.3`).
 
 ## Non-Negotiable Architecture & Protocol Rules
 

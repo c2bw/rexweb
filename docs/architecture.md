@@ -1,6 +1,6 @@
 # RexWeb Architecture
 
-RexWeb is a single-node Phoenix LiveView application (`:rex_web`) that acts as an authenticated graphical client for local or bridged Rex servers via the published Elixir SDK `rex_ex` (`~> 0.1.2`).
+RexWeb is a single-node Phoenix LiveView application (`:rex_web`) that acts as an authenticated graphical client for local or bridged Rex servers via the published Elixir SDK `rex_ex` (`~> 0.1.3`).
 
 ## Control Plane vs. Data Plane
 
