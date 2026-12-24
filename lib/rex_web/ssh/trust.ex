@@ -213,9 +213,10 @@ defmodule RexWeb.SSH.Trust do
             [] -> {:error, :no_host_key_returned}
           end
 
-        {:ok, _output, code} ->
-          Logger.warning("SSH host-key scan failed port=#{port} code=#{code}")
-          {:error, :ssh_keyscan_failed}
+        {:ok, output, code} ->
+          reason = classify_keyscan_exit(code, output)
+          Logger.warning("SSH host-key scan failed port=#{port} code=#{code} reason=#{reason}")
+          {:error, reason}
 
         {:error, _} = error ->
           error
@@ -290,6 +291,39 @@ defmodule RexWeb.SSH.Trust do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  @doc false
+  @spec classify_keyscan_exit(integer(), String.t()) :: atom()
+  def classify_keyscan_exit(_code, output) when is_binary(output) do
+    down = String.downcase(output)
+
+    cond do
+      dns_failure_output?(down) ->
+        :dns_resolution_failed
+
+      String.contains?(down, "connection timed out") ->
+        :ssh_connection_timeout
+
+      String.contains?(down, "connection refused") ->
+        :connection_refused
+
+      true ->
+        :ssh_keyscan_failed
+    end
+  end
+
+  defp dns_failure_output?(down) do
+    String.contains?(down, "could not resolve hostname") or
+      (String.contains?(down, "getaddrinfo") and
+         String.contains?(down, [
+           "name or service not known",
+           "temporary failure in name resolution",
+           "no address associated with hostname",
+           "name does not resolve",
+           "nodename nor servname provided",
+           "try again"
+         ]))
   end
 
   # --- Helpers ---

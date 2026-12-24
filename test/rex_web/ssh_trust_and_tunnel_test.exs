@@ -213,6 +213,57 @@ defmodule RexWeb.SSHTrustAndTunnelTest do
              Tunnel.classify_ssh_exit(255, "Host key verification failed.\n")
   end
 
+  test "Trust classifies ssh-keyscan DNS and transport errors instead of collapsing them to ssh_keyscan_failed" do
+    assert :dns_resolution_failed ==
+             Trust.classify_keyscan_exit(
+               1,
+               "getaddrinfo raven.lan: Name or service not known\n"
+             )
+
+    assert :dns_resolution_failed ==
+             Trust.classify_keyscan_exit(
+               1,
+               "getaddrinfo raven.lan: Temporary failure in name resolution\n"
+             )
+
+    assert :dns_resolution_failed ==
+             Trust.classify_keyscan_exit(
+               1,
+               "getaddrinfo raven.lan: Name does not resolve\n"
+             )
+
+    assert :connection_refused ==
+             Trust.classify_keyscan_exit(1, "connect (raven.lan): Connection refused\n")
+
+    assert :ssh_connection_timeout ==
+             Trust.classify_keyscan_exit(1, "connect (raven.lan): Connection timed out\n")
+
+    assert :ssh_keyscan_failed == Trust.classify_keyscan_exit(1, "")
+
+    dir = Path.join(System.tmp_dir!(), "rexweb-keyscan-dns-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+
+    fake_keyscan = Path.join(dir, "fake-keyscan")
+
+    File.write!(fake_keyscan, """
+    #!/bin/sh
+    echo "getaddrinfo raven.lan: Name or service not known" >&2
+    exit 1
+    """)
+
+    File.chmod!(fake_keyscan, 0o700)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, :dns_resolution_failed} =
+                 Trust.probe_host_keys("raven.lan", 22, keyscan_bin: fake_keyscan)
+      end)
+
+    assert log =~ "reason=dns_resolution_failed"
+    refute log =~ "Name or service not known"
+  end
+
   test "Trust rejects newline injection and invalid keys, preserves multi-host lines, and handles comments" do
     dir = Path.join(System.tmp_dir!(), "rexweb-trust-sec-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
