@@ -33,6 +33,8 @@ const ALLOWED_PRESETS = new Set(["chime", "bell", "soft"]);
 const LAST_PLAYED_KEY = "rexweb:sound_last_played";
 const DEDUPE_WINDOW_MS = 800;
 const BURST_COOLDOWN_MS = 250;
+// Must stay below DEDUPE_WINDOW_MS so a late-resuming tab still sees another tab's claim.
+const MAX_RESUME_DELAY_MS = 400;
 const MAX_GAIN = 0.22;
 
 /**
@@ -326,16 +328,41 @@ function claimDedupeSlot(dedupeKey, storage, now) {
   return true;
 }
 
-export function handleActivitySoundEvent(payload, opts = {}) {
+async function ensureAudioRunning(ctx) {
+  if (ctx.state !== "running" && typeof ctx.resume === "function") {
+    try {
+      await ctx.resume();
+    } catch {
+      return false;
+    }
+  }
+  return ctx.state === "running";
+}
+
+/**
+ * Resolves to true if this tab played the cue. The cross-tab slot is claimed only
+ * once this tab's audio is running, so a tab that cannot play never silences one
+ * that can.
+ */
+export async function handleActivitySoundEvent(payload, opts = {}) {
   const storage = opts.storage !== undefined ? opts.storage : defaultStorage();
   const prefs = opts.prefs || readSoundPrefs(storage);
   const selected = selectSoundCue(payload?.transitions, prefs, { doc: opts.doc });
   if (!selected) return false;
 
-  const now = typeof opts.now === "function" ? opts.now() : Date.now();
+  const audioContext = opts.audioContext || getAudioContext(opts.AudioContextCtor || null);
+  if (!audioContext) return false;
+
+  const clock = typeof opts.now === "function" ? opts.now : Date.now;
+  const receivedAt = clock();
+  if (!(await ensureAudioRunning(audioContext))) return false;
+
+  // An autoplay-blocked resume() can stay pending until a much later user gesture.
+  const now = clock();
+  if (now - receivedAt > MAX_RESUME_DELAY_MS) return false;
   if (!claimDedupeSlot(selected.dedupeKey, storage, now)) return false;
 
-  return playCueTone(selected.cue, prefs, opts);
+  return playCueTone(selected.cue, prefs, { ...opts, audioContext });
 }
 
 export function playSoundPreview(cue, overrides = {}, opts = {}) {

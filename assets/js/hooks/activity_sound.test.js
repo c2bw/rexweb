@@ -163,7 +163,7 @@ test("selectSoundCue respects master toggle, per-cue toggles, focus scope, and p
   );
 });
 
-test("handleActivitySoundEvent synthesizes Web Audio tones, resumes suspended context, and deduplicates across tabs", () => {
+test("handleActivitySoundEvent synthesizes Web Audio tones, resumes suspended context, and deduplicates across tabs", async () => {
   resetSoundTestState();
   const storage = memoryStorage({
     "rexweb:sound_enabled": "true",
@@ -177,7 +177,7 @@ test("handleActivitySoundEvent synthesizes Web Audio tones, resumes suspended co
   };
 
   assert.equal(
-    handleActivitySoundEvent(payload, {
+    await handleActivitySoundEvent(payload, {
       storage,
       audioContext: ctx,
       doc: { hidden: false, hasFocus: () => true },
@@ -191,7 +191,7 @@ test("handleActivitySoundEvent synthesizes Web Audio tones, resumes suspended co
   // Second tab receiving the same transition within 800ms is deduplicated
   clock += 100;
   assert.equal(
-    handleActivitySoundEvent(payload, {
+    await handleActivitySoundEvent(payload, {
       storage,
       audioContext: ctx,
       doc: { hidden: false, hasFocus: () => true },
@@ -204,7 +204,7 @@ test("handleActivitySoundEvent synthesizes Web Audio tones, resumes suspended co
   // After dedupe window elapses, a new cue plays cleanly
   clock += 1000;
   assert.equal(
-    handleActivitySoundEvent(
+    await handleActivitySoundEvent(
       { transitions: [{ id: "local:b1:done:done", cue: "done", focused_pane: true }] },
       {
         storage,
@@ -219,6 +219,100 @@ test("handleActivitySoundEvent synthesizes Web Audio tones, resumes suspended co
     ctx.scheduled.length,
     SOUND_PRESETS.chime.attention.length + SOUND_PRESETS.chime.done.length
   );
+});
+
+// Separate module instances give each simulated tab its own in-memory state;
+// only the storage object is shared, as localStorage is between real tabs.
+async function openTwoTabs(name) {
+  const first = await import(`./activity_sound.js?${name}-first`);
+  const second = await import(`./activity_sound.js?${name}-second`);
+  const storage = memoryStorage({ "rexweb:sound_enabled": "true" });
+  return { first, second, storage };
+}
+
+const attentionPayload = {
+  transitions: [{ id: "local:b1:attention:blocked", cue: "attention", focused_pane: false }],
+};
+const attentionNotes = SOUND_PRESETS.chime.attention.length;
+
+test("a tab without an audio context leaves the alert for a tab that can play", async () => {
+  const { first, second, storage } = await openTwoTabs("no-context");
+  const ctx = fakeAudioContext();
+
+  // Node has no AudioContext, so the first tab cannot obtain one.
+  assert.equal(await first.handleActivitySoundEvent(attentionPayload, { storage, now: () => 10_000 }), false);
+  assert.equal(
+    await second.handleActivitySoundEvent(attentionPayload, { storage, audioContext: ctx, now: () => 10_010 }),
+    true
+  );
+  assert.equal(ctx.scheduled.length, attentionNotes);
+});
+
+test("an autoplay-blocked tab leaves the alert for a tab that can play and never plays it late", async () => {
+  const { first, second, storage } = await openTwoTabs("blocked");
+  let clock = 10_000;
+  const now = () => clock;
+  const blocked = fakeAudioContext("suspended");
+  let allowPlayback;
+  blocked.resume = () =>
+    new Promise((resolve) => {
+      allowPlayback = () => {
+        blocked.state = "running";
+        resolve();
+      };
+    });
+  const ready = fakeAudioContext();
+
+  const firstResult = first.handleActivitySoundEvent(attentionPayload, {
+    storage,
+    audioContext: blocked,
+    now,
+  });
+  clock += 10;
+  assert.equal(
+    await second.handleActivitySoundEvent(attentionPayload, { storage, audioContext: ready, now }),
+    true
+  );
+  assert.equal(ready.scheduled.length, attentionNotes);
+
+  // A gesture much later resumes the first tab; the old alert must stay silent.
+  clock += 60_000;
+  allowPlayback();
+  assert.equal(await firstResult, false);
+  assert.equal(blocked.scheduled.length, 0);
+});
+
+test("a tab whose resume is rejected leaves the alert for a tab that can play", async () => {
+  const { first, second, storage } = await openTwoTabs("rejected");
+  const rejected = fakeAudioContext("suspended");
+  rejected.resume = () => Promise.reject(new Error("NotAllowedError"));
+  const ready = fakeAudioContext();
+
+  assert.equal(
+    await first.handleActivitySoundEvent(attentionPayload, { storage, audioContext: rejected, now: () => 10_000 }),
+    false
+  );
+  assert.equal(
+    await second.handleActivitySoundEvent(attentionPayload, { storage, audioContext: ready, now: () => 10_010 }),
+    true
+  );
+  assert.equal(rejected.scheduled.length, 0);
+  assert.equal(ready.scheduled.length, attentionNotes);
+});
+
+test("two tabs that can both play sound the alert once", async () => {
+  const { first, second, storage } = await openTwoTabs("both-ready");
+  const suspended = fakeAudioContext("suspended");
+  const ready = fakeAudioContext();
+  const now = () => 10_000;
+
+  // The first tab is still resuming when the second one claims the alert.
+  const results = await Promise.all([
+    first.handleActivitySoundEvent(attentionPayload, { storage, audioContext: suspended, now }),
+    second.handleActivitySoundEvent(attentionPayload, { storage, audioContext: ready, now }),
+  ]);
+  assert.deepEqual(results, [false, true]);
+  assert.equal(suspended.scheduled.length + ready.scheduled.length, attentionNotes);
 });
 
 test("playSoundPreview plays all presets even when master sound toggle is off", () => {
