@@ -137,6 +137,14 @@ defmodule RexWeb.TokenUsage.Summary do
     )
   end
 
+  @doc "Whether it has a name and a colour of its own."
+  @spec known_harness?(String.t()) :: boolean()
+  def known_harness?(harness), do: harness in @known_harnesses
+
+  @doc false
+  @spec no_counts() :: counts()
+  def no_counts, do: @no_counts
+
   @doc "The name to show. One that RexWeb doesn't know is shown as it is."
   @spec harness_name(String.t()) :: String.t()
   def harness_name("claude"), do: "Claude"

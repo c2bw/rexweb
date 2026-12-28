@@ -1,0 +1,286 @@
+defmodule RexWebWeb.TokenUsageChart do
+  @moduledoc """
+  The usage chart with its legend, drawn as SVG from `RexWeb.TokenUsage.Chart`.
+
+  It is complete without JavaScript, with times in UTC. `UsageChartHook` adds the tooltip,
+  moves between the bars with the keyboard, and turns times into those of the browser where
+  an element has `data-usage-time`. Bars of six hours and more follow UTC, as token_flow
+  stores them that way.
+  """
+
+  use Phoenix.Component
+
+  alias RexWeb.TokenUsage.{Format, Summary}
+
+  @hour 3_600
+  @day 86_400
+  # Above the plot, so that the highest label isn't cut off.
+  @headroom 8
+  @radius 4
+
+  attr :chart, :any, required: true, doc: "see `RexWeb.TokenUsage.Chart`, or `nil`"
+  attr :chart_range, :string, required: true, doc: "the timeframe of the chart"
+  attr :range, :string, required: true, doc: "the selected timeframe"
+  attr :loading?, :boolean, required: true
+  attr :total, :any, required: true
+
+  def usage_chart(assigns) do
+    ~H"""
+    <div
+      id="token-usage-chart"
+      phx-hook="UsageChartHook"
+      data-range={@chart_range}
+      class="relative min-h-40"
+    >
+      <.plot :if={@chart} chart={@chart} range={@chart_range} inert={@loading?} />
+      <p :if={!@chart && !@loading?} class="flex min-h-40 items-center justify-center rex-text-muted">
+        {nothing(@total)}
+      </p>
+      <p
+        :if={@loading?}
+        role="status"
+        class="absolute inset-0 flex items-center justify-center rex-text-secondary"
+      >
+        <span class="rex-badge rounded-md px-2.5 py-1">Loading {@range}…</span>
+      </p>
+      <div id="token-usage-tooltip" phx-update="ignore" aria-hidden="true"></div>
+    </div>
+    """
+  end
+
+  defp nothing(nil), do: "No numbers right now. The notes below say why."
+  defp nothing(%{usage: 0}), do: "No usage in this timeframe."
+  defp nothing(_total), do: "There are no bars for this timeframe."
+
+  attr :chart, :map, required: true
+  attr :range, :string, required: true
+  attr :inert, :boolean, required: true
+
+  defp plot(assigns) do
+    %{bars: bars, bar_seconds: bar_seconds, height: height} = assigns.chart
+
+    assigns =
+      assign(assigns,
+        kind: time_kind(bar_seconds),
+        first: hd(bars),
+        middle: Enum.at(bars, div(length(bars), 2)),
+        newest: List.last(bars).start,
+        unit: unit(bar_seconds),
+        plot_height: height,
+        # One more for the line at zero.
+        svg_height: height + @headroom + 1,
+        headroom: @headroom
+      )
+
+    ~H"""
+    <div inert={@inert} class={@inert && "opacity-35"}>
+      <div data-usage-legend class="mb-2 flex flex-wrap gap-x-3.5 gap-y-1 rex-text-secondary">
+        <span :for={{harness, label} <- @chart.legend} class="break-all">
+          <span class="rex-usage-mark" data-usage-harness={harness} aria-hidden="true" />{label}
+        </span>
+        <span class="ml-auto rex-text-muted">Tokens per {@unit}</span>
+      </div>
+
+      <div class="flex">
+        <svg width="38" height={@svg_height} class="shrink-0 overflow-visible" aria-hidden="true">
+          <text
+            :for={line <- @chart.grid}
+            x="32"
+            y={line.y + @headroom}
+            dy="0.32em"
+            text-anchor="end"
+            class="rex-usage-axis"
+          >
+            {Format.short(line.value)}
+          </text>
+        </svg>
+        <svg
+          data-usage-plot
+          data-usage-kind={@kind}
+          width="100%"
+          height={@svg_height}
+          role="group"
+          aria-label={"Tokens per #{@unit} in the last #{@range}, stacked by harness. The arrow keys move between the bars. The table below has the totals."}
+          class="min-w-0 flex-1 touch-pan-y"
+        >
+          <g transform={"translate(0 #{@headroom})"}>
+            <line
+              :for={line <- @chart.grid}
+              x1="0"
+              x2="100%"
+              y1={line.y + 0.5}
+              y2={line.y + 0.5}
+              stroke="var(--rex-border)"
+            />
+            <.bar
+              :for={bar <- @chart.bars}
+              :key={bar.start}
+              bar={bar}
+              newest={@newest}
+              kind={@kind}
+              height={@plot_height}
+            />
+          </g>
+        </svg>
+      </div>
+
+      <div class="ml-[38px] mt-1 rex-usage-axis">
+        <div data-usage-axis class="grid grid-cols-3">
+          <.axis_time at={@first.start} kind={@kind} bar_seconds={@chart.bar_seconds} />
+          <span class="text-center">
+            <.axis_time at={@middle.start} kind={@kind} bar_seconds={@chart.bar_seconds} />
+          </span>
+          <span class="text-right">now</span>
+        </div>
+        <p :if={!@kind} class="text-right">UTC days</p>
+      </div>
+    </div>
+    """
+  end
+
+  attr :bar, :map, required: true
+  attr :newest, :integer, required: true
+  attr :kind, :string, required: true
+  attr :height, :integer, required: true
+
+  # The nested SVGs cut off what is outside: the bar has its own percent, and the rounded
+  # rectangle at the top loses its lower corners.
+  defp bar(assigns) do
+    %{bar: bar, kind: kind} = assigns
+
+    assigns =
+      assign(assigns,
+        span: span(bar, kind),
+        summary: summary(bar),
+        segments: bar.segments,
+        radius: @radius
+      )
+
+    ~H"""
+    <g
+      id={"token-usage-bar-#{@bar.start}"}
+      data-usage-bar
+      data-start={iso(@bar.start)}
+      data-stop={iso(@bar.stop)}
+      data-span={@span}
+      data-summary={@summary}
+      data-details={details(@bar)}
+      tabindex={if @bar.start == @newest, do: "0", else: "-1"}
+      role="img"
+      aria-label={@span <> @summary}
+    >
+      <rect
+        class="rex-usage-hit"
+        x={"#{@bar.x}%"}
+        width={"#{@bar.width}%"}
+        y="0"
+        height={@height}
+      />
+      <svg x={"#{@bar.x}%"} width={"#{@bar.width}%"} y="0" height={@height}>
+        <%= for segment <- @segments do %>
+          <rect
+            :if={!segment.top?}
+            data-usage-harness={segment.harness}
+            class="rex-usage-segment"
+            x="10%"
+            width="80%"
+            y={segment.y}
+            height={segment.height}
+          />
+          <svg :if={segment.top?} width="100%" y={segment.y} height={segment.height}>
+            <rect
+              data-usage-harness={segment.harness}
+              class="rex-usage-segment"
+              x="10%"
+              width="80%"
+              y="0"
+              height={segment.height + @radius}
+              rx={min(@radius, segment.height)}
+            />
+          </svg>
+        <% end %>
+      </svg>
+    </g>
+    """
+  end
+
+  # As JSON, since the hook builds the tooltip from text only.
+  defp details(bar) do
+    Jason.encode!(%{
+      rows:
+        for {harness, counts} <- bar.harnesses do
+          [harness, Summary.harness_name(harness), Format.short(counts.usage)]
+        end,
+      total: Format.short(bar.all.usage),
+      input: Format.short(bar.all.new_input),
+      output: Format.short(bar.all.output),
+      cache_read: Format.short(bar.all.cache_read),
+      so_far: bar.so_far?
+    })
+  end
+
+  defp summary(%{all: all} = bar) do
+    rows =
+      Enum.map_join(bar.harnesses, ", ", fn {harness, counts} ->
+        "#{Summary.harness_name(harness)} #{Format.short(counts.usage)}"
+      end)
+
+    Enum.join([
+      if(bar.so_far?, do: ", so far: ", else: ": "),
+      "#{Format.short(all.usage)} tokens. ",
+      if(rows != "", do: rows <> ". "),
+      "New input #{Format.short(all.new_input)}, output #{Format.short(all.output)}, ",
+      "cache reads #{Format.short(all.cache_read)}."
+    ])
+  end
+
+  ## Times
+
+  # What the hook makes of a time, or `nil` where it stays in UTC.
+  defp time_kind(bar_seconds) when bar_seconds < 60, do: "second"
+  defp time_kind(bar_seconds) when bar_seconds < @hour, do: "minute"
+  defp time_kind(bar_seconds) when bar_seconds < 6 * @hour, do: "hour"
+  defp time_kind(_bar_seconds), do: nil
+
+  attr :at, :integer, required: true
+  attr :kind, :string, required: true
+  attr :bar_seconds, :integer, required: true
+
+  defp axis_time(assigns) do
+    ~H"""
+    <time datetime={iso(@at)} data-usage-time={@kind}>{axis_text(@at, @kind, @bar_seconds)}</time>
+    """
+  end
+
+  defp axis_text(at, nil, bar_seconds) when bar_seconds < @day, do: format(at, "%b %-d, %H:%M")
+  defp axis_text(at, nil, bar_seconds) when bar_seconds > @day, do: format(at, "%b %Y")
+  defp axis_text(at, nil, _day), do: format(at, "%b %-d")
+  defp axis_text(at, kind, _), do: clock(at, kind) <> " UTC"
+
+  defp span(%{start: start, stop: stop}, nil) when stop - start < @day,
+    do: "#{format(start, "%b %-d, %H:%M")} – #{format(stop, "%H:%M")} UTC"
+
+  defp span(%{start: start, stop: stop}, nil) when stop - start > @day,
+    do: "#{format(start, "%b %-d")} – #{format(stop - @day, "%b %-d, %Y")}"
+
+  defp span(%{start: start}, nil), do: format(start, "%b %-d")
+  defp span(bar, kind), do: "#{clock(bar.start, kind)} – #{clock(bar.stop, kind)} UTC"
+
+  defp clock(at, "second"), do: format(at, "%H:%M:%S")
+  defp clock(at, _kind), do: format(at, "%H:%M")
+
+  defp format(at, pattern), do: at |> DateTime.from_unix!() |> Calendar.strftime(pattern)
+  defp iso(at), do: at |> DateTime.from_unix!() |> DateTime.to_iso8601()
+
+  # Such as "minute", "2 min" or "6 hours".
+  defp unit(seconds) do
+    {size, one, many} =
+      Enum.find(
+        [{7 * @day, "week", "weeks"}, {@day, "day", "days"}, {@hour, "hour", "hours"}] ++
+          [{60, "minute", "min"}, {1, "second", "s"}],
+        fn {size, _, _} -> rem(seconds, size) == 0 end
+      )
+
+    if seconds == size, do: one, else: "#{div(seconds, size)} #{many}"
+  end
+end

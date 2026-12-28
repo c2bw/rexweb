@@ -55,6 +55,14 @@
   --rex-info-bg: rgb(56 189 248 / 12%);
   --rex-info-border: rgb(56 189 248 / 34%);
   --rex-info-text: #7dd3fc;
+
+  /* Each harness in the usage chart. They passed a check for colour blindness on the
+     surfaces of the dark themes, and those below on that of the light one. */
+  --rex-usage-claude: #e76624;
+  --rex-usage-codex: #338ced;
+  --rex-usage-agy: #00a888;
+  --rex-usage-pi: #d28e05;
+  --rex-usage-other: var(--rex-text-muted);
 }
 
 :root[data-rex-theme="nordic"] {
@@ -166,6 +174,11 @@
   --rex-info-bg: rgb(2 132 199 / 9%);
   --rex-info-border: rgb(2 132 199 / 28%);
   --rex-info-text: #0369a1;
+
+  --rex-usage-claude: #d9541e;
+  --rex-usage-codex: #2a78d6;
+  --rex-usage-agy: #008f73;
+  --rex-usage-pi: #b87a00;
 }
 
 @keyframes rex-fade-in {
@@ -882,6 +895,161 @@ button, a, select, input, [role="button"] {
 
   .rex-activity-card[data-state="error"] {
     border-left-color: #fb7185;
+  }
+
+  .rex-usage-range {
+    border: 1px solid transparent;
+    color: var(--rex-text-secondary);
+    cursor: pointer;
+    transition: background-color 160ms var(--rex-ease), color 160ms var(--rex-ease);
+  }
+
+  .rex-usage-range:hover {
+    background: var(--rex-elevated);
+    color: var(--rex-text);
+  }
+
+  .rex-usage-range:has(:checked) {
+    border-color: var(--rex-mint-border);
+    background: var(--rex-mint-bg);
+    color: var(--rex-mint-text);
+  }
+
+  .rex-usage-range:has(:focus-visible) {
+    outline: 2px solid var(--rex-mint);
+    outline-offset: -2px;
+  }
+
+  [data-usage-harness] {
+    --usage-color: var(--rex-usage-other);
+    forced-color-adjust: none;
+  }
+
+  [data-usage-harness="claude"] {
+    --usage-color: var(--rex-usage-claude);
+  }
+
+  [data-usage-harness="codex"] {
+    --usage-color: var(--rex-usage-codex);
+  }
+
+  [data-usage-harness="agy"] {
+    --usage-color: var(--rex-usage-agy);
+  }
+
+  [data-usage-harness="pi"] {
+    --usage-color: var(--rex-usage-pi);
+  }
+
+  .rex-usage-mark {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    margin-right: 0.375rem;
+    border-radius: 2px;
+    background: var(--usage-color);
+  }
+
+  /* The attributes give 80% of the place, and this makes the gap exactly 2px. */
+  .rex-usage-segment {
+    x: 1px;
+    width: calc(100% - 2px);
+    fill: var(--usage-color);
+  }
+
+  .rex-usage-axis {
+    fill: var(--rex-text-muted);
+    color: var(--rex-text-muted);
+    font: 10px var(--rex-font-mono);
+  }
+
+  .rex-usage-hit {
+    fill: transparent;
+    stroke-width: 2px;
+  }
+
+  [data-usage-bar] {
+    outline: none;
+  }
+
+  [data-usage-bar][data-active] .rex-usage-hit {
+    fill: var(--rex-hover);
+  }
+
+  [data-usage-bar]:focus-visible .rex-usage-hit {
+    stroke: var(--rex-mint);
+  }
+
+  .rex-usage-tooltip {
+    position: absolute;
+    z-index: 10;
+    width: max-content;
+    max-width: min(15rem, 100%);
+    padding: 0.5rem 0.625rem;
+    border: 1px solid var(--rex-border-strong);
+    border-radius: 0.5rem;
+    background: var(--rex-elevated);
+    color: var(--rex-text-secondary);
+    box-shadow: var(--rex-shadow-sm);
+    pointer-events: none;
+  }
+
+  .rex-usage-tooltip[hidden] {
+    display: none;
+  }
+
+  .rex-usage-tooltip dl {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.125rem 0.875rem;
+    margin-top: 0.375rem;
+  }
+
+  .rex-usage-tooltip dt {
+    overflow-wrap: anywhere;
+  }
+
+  .rex-usage-tooltip dd {
+    color: var(--rex-text);
+    font-weight: 600;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .rex-usage-tooltip .rex-usage-tooltip-total {
+    margin-top: 0.25rem;
+    padding-top: 0.25rem;
+    border-top: 1px solid var(--rex-border-strong);
+  }
+
+  .rex-usage-table :is(th, td) {
+    padding: 0.5rem 0.25rem;
+    border-bottom: 1px solid var(--rex-border);
+    text-align: right;
+    vertical-align: top;
+  }
+
+  .rex-usage-table td {
+    color: var(--rex-text-secondary);
+  }
+
+  .rex-usage-table thead th {
+    border-color: var(--rex-border-strong);
+    color: var(--rex-text-muted);
+    font-weight: 500;
+    vertical-align: bottom;
+  }
+
+  .rex-usage-table th:first-child {
+    min-width: 4.5rem;
+    padding-left: 0;
+    font-weight: 500;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+
+  .rex-usage-table :is(th, td):last-child {
+    padding-right: 0;
   }
 }
 

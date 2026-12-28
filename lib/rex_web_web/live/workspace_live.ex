@@ -36,15 +36,17 @@ defmodule RexWebWeb.WorkspaceLive do
     PortDiscovery,
     ScriptHandlers,
     TokenUsageHandlers,
+    TokenUsagePanel,
     TokenUsageRate
   }
 
   @script_events ScriptHandlers.events()
   @host_events HostHandlers.events()
+  @token_usage_events TokenUsagePanel.events()
   # `render/1` derives nothing from these.
   @token_usage_assigns [
     :token_usage_now,
-    :token_usage_down?,
+    :token_usage_view,
     :token_usage_problems,
     :token_usage_form
   ]
@@ -130,6 +132,7 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:host_form, HostHandlers.blank_host_form())
       |> assign(:token_usage_form, TokenUsageHandlers.blank_form())
       |> TokenUsageRate.init()
+      |> TokenUsagePanel.init()
       |> assign(:host_test_results, %{})
       |> assign(:ssh_statuses, %{})
       |> put_page_title()
@@ -362,10 +365,22 @@ defmodule RexWebWeb.WorkspaceLive do
   end
 
   def handle_info({:token_usage_snapshot, _snapshot} = message, socket),
-    do: TokenUsageRate.handle_info(message, socket)
+    do: handle_token_usage_rate(message, socket)
 
-  def handle_info(message, socket) when message in [:token_usage_started, :expire_token_usage],
-    do: TokenUsageRate.handle_info(message, socket)
+  def handle_info(:expire_token_usage = message, socket),
+    do: handle_token_usage_rate(message, socket)
+
+  def handle_info(:token_usage_started, socket) do
+    {:noreply, socket} = TokenUsageRate.handle_info(:token_usage_started, socket)
+    {:noreply, TokenUsagePanel.service_started(socket)}
+  end
+
+  def handle_info({:token_usage, _range, _by_host} = message, socket),
+    do: TokenUsagePanel.handle_info(message, socket)
+
+  # The usage service ended.
+  def handle_info({:DOWN, _, :process, _, _} = message, socket),
+    do: TokenUsagePanel.handle_info(message, socket)
 
   def handle_info({:global_activity_update, reducer}, socket) do
     reconcile_pane_statuses(socket.assigns, reducer)
@@ -1352,6 +1367,10 @@ defmodule RexWebWeb.WorkspaceLive do
 
   def handle_event(event, params, socket) when event in @host_events do
     HostHandlers.handle_event(event, params, socket)
+  end
+
+  def handle_event(event, params, socket) when event in @token_usage_events do
+    TokenUsagePanel.handle_event(event, params, socket)
   end
 
   @impl true
@@ -2749,9 +2768,8 @@ defmodule RexWebWeb.WorkspaceLive do
       />
 
       <.token_usage_drawer
-        open={@active_panel == :token_usage}
-        now={@token_usage_now}
-        down?={@token_usage_down?}
+        :if={@active_panel == :token_usage && @token_usage_view}
+        view={@token_usage_view}
       />
 
       <.forwards_and_transfers_modal
@@ -2775,6 +2793,11 @@ defmodule RexWebWeb.WorkspaceLive do
       />
     </div>
     """
+  end
+
+  defp handle_token_usage_rate(message, socket) do
+    {:noreply, socket} = TokenUsageRate.handle_info(message, socket)
+    {:noreply, TokenUsagePanel.refresh(socket)}
   end
 
   # LiveView doesn't remember what `render/1` assigned, so it takes these for changed each
@@ -2982,6 +3005,9 @@ defmodule RexWebWeb.WorkspaceLive do
     case panel do
       :custom_scripts ->
         ScriptHandlers.script_list(socket)
+
+      :token_usage ->
+        TokenUsagePanel.open(socket)
 
       :activity ->
         socket

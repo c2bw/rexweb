@@ -6,7 +6,6 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageRate do
 
     * `:token_usage_now` - the present rates as text, `:unknown` if there are none or the
       service is down, or `nil` if no host has a token_flow
-    * `:token_usage_down?` - whether the service is down
     * `:token_usage_problems` - see `TokenUsageHandlers.problems/1`
 
   The snapshot itself is private to the socket, together with the only timer, which removes
@@ -22,14 +21,17 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageRate do
   @type now :: %{input: String.t(), output: String.t()} | :unknown | nil
 
   @doc "Before the first snapshot."
-  def init(socket),
-    do: assign(socket, token_usage_now: nil, token_usage_down?: false, token_usage_problems: %{})
+  def init(socket), do: assign(socket, token_usage_now: nil, token_usage_problems: %{})
 
   @doc "Follows the service from now on."
   def subscribe(socket) do
     :ok = Phoenix.PubSub.subscribe(RexWeb.PubSub, Service.topic())
     show(socket, Service.snapshot())
   end
+
+  @doc "The newest snapshot, without the rates that got too old."
+  @spec snapshot(Phoenix.LiveView.Socket.t()) :: Service.snapshot()
+  def snapshot(socket), do: socket.private.token_usage.snapshot
 
   def handle_info({:token_usage_snapshot, snapshot}, socket),
     do: {:noreply, show(socket, snapshot)}
@@ -38,7 +40,7 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageRate do
     do: {:noreply, show(socket, Service.snapshot())}
 
   def handle_info(:expire_token_usage, socket),
-    do: {:noreply, show(socket, Service.expire(socket.private.token_usage.snapshot))}
+    do: {:noreply, show(socket, Service.expire(snapshot(socket)))}
 
   defp show(socket, snapshot) do
     with %{timer: timer} when timer != nil <- socket.private[:token_usage],
@@ -48,7 +50,6 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageRate do
     |> put_private(:token_usage, %{snapshot: snapshot, timer: start_timer(snapshot.expires_at)})
     |> assign(
       token_usage_now: now(snapshot),
-      token_usage_down?: snapshot.configured? == :unknown,
       token_usage_problems: TokenUsageHandlers.problems(snapshot)
     )
   end

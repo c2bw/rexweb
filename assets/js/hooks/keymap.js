@@ -478,7 +478,9 @@ export const KeymapHook = {
 
   wrapOverlayFocus(event, overlay) {
     const controls = Array.from(overlay.querySelectorAll("a[href], button, input, select, textarea, [tabindex]"))
-      .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.getClientRects().length);
+      .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.getClientRects().length)
+      // A radio group is one tab stop.
+      .filter((element) => element.type !== "radio" || element.checked);
     const active = document.activeElement;
     if (!controls.length || !controls.includes(active) ||
         active === (event.shiftKey ? controls[0] : controls.at(-1))) {

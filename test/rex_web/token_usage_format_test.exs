@@ -41,4 +41,18 @@ defmodule RexWeb.TokenUsageFormatTest do
       assert Format.short(number) == text, "#{number} gives #{Format.short(number)}"
     end
   end
+
+  test "exact numbers have separators" do
+    for {number, text} <- [
+          {0, "0"},
+          {999, "999"},
+          {1_000, "1,000"},
+          {1_234_567, "1,234,567"},
+          {0.0, "0"},
+          {151.26, "151.3"},
+          {0.01, "<0.1"},
+          {12_400.0, "12,400"}
+        ],
+        do: assert(Format.exact(number) == text)
+  end
 end

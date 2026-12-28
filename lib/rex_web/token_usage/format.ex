@@ -11,6 +11,19 @@ defmodule RexWeb.TokenUsage.Format do
   def short(number) when number > 0 and number < 0.05, do: "<0.1"
   def short(number) when number > 0, do: short(number, @units)
 
+  @doc "The whole number, such as `1,234,567`. Rates have one decimal."
+  @spec exact(number()) :: String.t()
+  def exact(number) when number > 0 and number < 0.05, do: short(number)
+
+  def exact(number) when is_float(number) do
+    [whole, decimal] = number |> :erlang.float_to_binary(decimals: 1) |> String.split(".")
+    whole = whole |> String.to_integer() |> exact()
+    if decimal == "0", do: whole, else: whole <> "." <> decimal
+  end
+
+  def exact(number),
+    do: number |> Integer.to_string() |> String.replace(~r/\B(?=(\d{3})+\z)/, ",")
+
   defp short(number, [unit | larger]) do
     # Below 10, and with a unit below 100, there is one decimal.
     rounded =
