@@ -12,6 +12,10 @@ All notable changes to RexWeb are documented in this file.
 - Saving only the token usage fields of a host leaves its terminals and tunnels connected.
 - Saving a host that another tab has removed meanwhile no longer creates it again.
 
+### Security
+
+- Update `phoenix_live_view` to 1.1.36 (CVE-2026-147458, CVE-2026-144882, CVE-2026-134907) and `plug` to 1.21.0 (CVE-2026-155471).
+
 ## v0.1.0 (Initial Public Release)
 
 ### Installation and verification
