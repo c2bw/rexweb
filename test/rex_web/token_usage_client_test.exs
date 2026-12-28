@@ -10,6 +10,11 @@ defmodule RexWeb.TokenUsageClientTest do
   # Short enough to wait for, long enough for a busy machine.
   @short 250
 
+  @ipv6? (case :gen_tcp.listen(0, [:inet6, ip: {0, 0, 0, 0, 0, 0, 0, 1}]) do
+            {:ok, socket} -> :gen_tcp.close(socket) == :ok
+            {:error, _} -> false
+          end)
+
   setup do
     fake = start_supervised!(FakeTokenFlow)
     %{fake: fake, settings: FakeTokenFlow.settings(fake)}
@@ -22,11 +27,15 @@ defmodule RexWeb.TokenUsageClientTest do
     do: clean(fn -> Client.usage(settings, range, opts) end)
 
   defp clean(fun) do
+    links = links()
     result = fun.()
-    assert Process.info(self(), [:messages, :links]) |> Keyword.fetch!(:messages) == []
+    assert links() == links
+    assert Process.info(self(), :messages) == {:messages, []}
     assert Process.info(self(), :monitors) == {:monitors, []}
     result
   end
+
+  defp links, do: self() |> Process.info(:links) |> elem(1) |> Enum.sort()
 
   defp now_with(ctx, reply, opts \\ []) do
     FakeTokenFlow.reply(ctx.fake, :now, reply)
@@ -349,6 +358,21 @@ defmodule RexWeb.TokenUsageClientTest do
                now_with(ctx, {:raw, "HTTP/1.1 200 OK\r\n\r\n" <> fill.(1_000_001)})
     end
 
+    test "up to 20,000 pieces are read", ctx do
+      body = Jason.encode!(FakeTokenFlow.now())
+      header = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n"
+      # The body itself is one piece, and each space is another.
+      chunk = Integer.to_string(byte_size(body), 16) <> "\r\n" <> body <> "\r\n"
+      raw = &{:raw, header <> chunk <> String.duplicate("1\r\n \r\n", &1 - 1) <> "0\r\n\r\n"}
+
+      assert {:ok, _} = now_with(ctx, raw.(19_000))
+      assert {:error, :too_large} = now_with(ctx, raw.(20_001))
+
+      {ms, result} = timed(fn -> now_with(ctx, raw.(900_000)) end)
+      assert result == {:error, :too_large}
+      assert ms < 2_000
+    end
+
     test "a large content-length is enough", ctx do
       # The rest never comes, so without that check this would time out.
       raw = "HTTP/1.1 200 OK\r\ncontent-length: 1000001\r\n\r\n"
@@ -418,12 +442,25 @@ defmodule RexWeb.TokenUsageClientTest do
       assert result == {:error, :timeout}
       assert ms < @short + 1_000
 
-      {:ok, silent} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, silent} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false])
       {:ok, port} = :inet.port(silent)
       settings = %{ctx.settings | url: "https://127.0.0.1:#{port}"}
       {ms, result} = timed(fn -> now(settings, timeout: @short) end)
       assert result == {:error, :timeout}
       assert ms < @short + 1_000
+
+      # The server has the start of the handshake, and then sees the connection close.
+      assert {:ok, peer} = :gen_tcp.accept(silent, 1_000)
+      assert {:ok, <<22, _::binary>>} = :gen_tcp.recv(peer, 0, 1_000)
+      assert :closed = drain(peer)
+    end
+
+    # A TLS alert can come before the end.
+    defp drain(peer) do
+      case :gen_tcp.recv(peer, 0, 1_000) do
+        {:ok, _} -> drain(peer)
+        {:error, reason} -> reason
+      end
     end
   end
 
@@ -475,26 +512,23 @@ defmodule RexWeb.TokenUsageClientTest do
       assert Enum.any?(1..10, &(connect.(&1) == {:error, :timeout}))
     end
 
+    unless @ipv6?, do: @tag(skip: "this machine has no IPv6")
+
     test "IPv6, as an address and as a name" do
-      case FakeTokenFlow.start_link(ip: {0, 0, 0, 0, 0, 0, 0, 1}) do
-        {:ok, fake} ->
-          settings = FakeTokenFlow.settings(fake)
-          port = FakeTokenFlow.port(fake)
-          assert settings.url == "http://[::1]:#{port}"
-          assert {:ok, _} = now(settings)
-          assert [%{headers: %{"host" => host}}] = FakeTokenFlow.requests(fake)
-          assert host == "[::1]:#{port}"
+      fake = start_supervised!({FakeTokenFlow, id: :ipv6, ip: {0, 0, 0, 0, 0, 0, 0, 1}})
+      settings = FakeTokenFlow.settings(fake)
+      port = FakeTokenFlow.port(fake)
+      assert settings.url == "http://[::1]:#{port}"
+      assert {:ok, _} = now(settings)
+      assert [%{headers: %{"host" => host}}] = FakeTokenFlow.requests(fake)
+      assert host == "[::1]:#{port}"
 
-          only_v6 = fn
-            _, :inet -> {:error, :nxdomain}
-            _, :inet6 -> {:ok, [{0, 0, 0, 0, 0, 0, 0, 1}]}
-          end
-
-          assert {:ok, _} = now(%{settings | url: "http://box:#{port}"}, lookup: only_v6)
-
-        {:error, _this_machine_has_no_ipv6} ->
-          :ok
+      only_v6 = fn
+        _, :inet -> {:error, :nxdomain}
+        _, :inet6 -> {:ok, [{0, 0, 0, 0, 0, 0, 0, 1}]}
       end
+
+      assert {:ok, _} = now(%{settings | url: "http://box:#{port}"}, lookup: only_v6)
     end
 
     test "a real lookup finds localhost", ctx do
@@ -542,7 +576,8 @@ defmodule RexWeb.TokenUsageClientTest do
         {:ok, listener} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false])
         {:ok, port} = :inet.port(listener)
 
-        spawn_link(fn ->
+        # Not linked, as its end would change the links of this process.
+        spawn(fn ->
           {:ok, socket} = :gen_tcp.accept(listener)
           {:ok, _hello} = :gen_tcp.recv(socket, 0)
           :gen_tcp.send(socket, answer)
@@ -641,5 +676,29 @@ defmodule RexWeb.TokenUsageClientTest do
       tries == 0 -> flunk("waited too long")
       true -> Process.sleep(10) && wait_until(fun, tries - 1)
     end
+  end
+end
+
+defmodule RexWeb.TokenUsageClientLogTest do
+  # Not async, because the log level is that of all processes.
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureLog
+
+  alias RexWeb.FakeTokenFlow
+  alias RexWeb.TokenUsage.Client
+
+  test "a refused certificate logs nothing, at any level" do
+    fake = start_supervised!({FakeTokenFlow, tls: true})
+    level = Logger.level()
+    on_exit(fn -> Logger.configure(level: level) end)
+    Logger.configure(level: :debug)
+
+    log =
+      capture_log(fn ->
+        assert {:error, :tls} = Client.now(FakeTokenFlow.settings(fake))
+      end)
+
+    assert log == ""
   end
 end

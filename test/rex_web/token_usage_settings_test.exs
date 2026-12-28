@@ -137,7 +137,7 @@ defmodule RexWeb.TokenUsageSettingsTest do
     test "a blank URL or remove? deletes the settings", ctx do
       {registry, _} = with_host(ctx)
 
-      for attrs <- [usage(""), usage(nil), usage(@url, @other_token, true)] do
+      for attrs <- [usage(""), usage("  "), usage(@url, @other_token, true)] do
         :ok = HostRegistry.put_token_usage(ctx.id, usage(@url, @token), registry)
         flush_settings_changed()
         assert :ok = HostRegistry.put_token_usage(ctx.id, attrs, registry)
@@ -158,6 +158,9 @@ defmodule RexWeb.TokenUsageSettingsTest do
             %{},
             %{token: @other_token},
             %{remove?: false},
+            %{url: nil},
+            usage(nil),
+            usage(nil, @other_token),
             %{"url" => ""},
             %{"url" => "https://b", "token" => @other_token},
             %{"remove?" => true},

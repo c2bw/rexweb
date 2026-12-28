@@ -143,7 +143,8 @@ defmodule RexWeb.HostRegistry do
 
   A blank token keeps the saved one as long as the URL stays the same, otherwise the
   answer is `{:error, :token_required}`. A blank URL or `remove?: true` deletes the
-  settings, while a missing `:url` or an unknown key gives `{:error, :invalid_token_usage}`.
+  settings, while a missing or `nil` `:url` or an unknown key gives
+  `{:error, :invalid_token_usage}`.
   Settings from the hosts config file give `{:error, :token_usage_from_file}`.
   The token is a string or a `RexWeb.TokenUsage.Secret`.
   """

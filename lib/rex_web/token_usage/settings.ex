@@ -32,14 +32,15 @@ defmodule RexWeb.TokenUsage.Settings do
   `:token` and the boolean `:remove?`, of which only `:url` is required.
 
   A blank URL or `remove?: true` removes the settings, and a blank token is `nil`. A
-  missing URL or an unknown key is an error, so that a mistake never removes anything.
+  missing or `nil` URL or an unknown key is an error, so that a mistake never removes
+  anything.
   The result holds the token only as a `Secret`.
   """
   @spec cast(term()) :: {:ok, change()} | {:error, atom()}
   def cast(attrs) when is_map(attrs) do
     case {Map.keys(attrs) -- [:url, :token, :remove?], Map.get(attrs, :remove?, false), attrs} do
       {[], true, _} -> {:ok, :remove}
-      {[], false, %{url: url}} -> cast_change(url, Map.get(attrs, :token))
+      {[], false, %{url: url}} when not is_nil(url) -> cast_change(url, Map.get(attrs, :token))
       _ -> {:error, :invalid_token_usage}
     end
   end

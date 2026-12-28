@@ -11,7 +11,8 @@ defmodule RexWeb.TokenUsage.Client do
     * `:unauthorized` - the token is wrong
     * `:unavailable` - token_flow answers, but can't give the numbers now
     * `:not_token_flow` - something else answered
-    * `:too_large` - the reply is over 1 MB, or its header over 16 KB
+    * `:too_large` - the reply is over 1 MB or in over 20,000 pieces, or its header is over
+      16 KB
     * `:tls` - no trusted certificate for this name, or no HTTPS at all
 
   ## Options
@@ -26,6 +27,8 @@ defmodule RexWeb.TokenUsage.Client do
 
   @default_timeout 8_000
   @max_body_bytes 1_000_000
+  # Each piece costs time, even if it is a single byte.
+  @max_body_pieces 20_000
   @max_header_bytes 16_384
   @max_addresses 4
   @max_digits 1_000
@@ -225,7 +228,7 @@ defmodule RexWeb.TokenUsage.Client do
 
     case Mint.HTTP1.request(conn, "GET", target, headers, nil) do
       {:ok, conn, _ref} ->
-        read(conn, %{status: nil, size: 0, body: []})
+        read(conn, %{status: nil, size: 0, pieces: 0, body: []})
 
       {:error, conn, error} ->
         close(conn)
@@ -281,10 +284,11 @@ defmodule RexWeb.TokenUsage.Client do
 
   defp collect({:data, _, data}, reply) do
     size = reply.size + byte_size(data)
+    pieces = reply.pieces + 1
 
-    if size > @max_body_bytes,
+    if size > @max_body_bytes or pieces > @max_body_pieces,
       do: {:halt, {:error, :too_large}},
-      else: {:cont, %{reply | size: size, body: [reply.body, data]}}
+      else: {:cont, %{reply | size: size, pieces: pieces, body: [reply.body, data]}}
   end
 
   defp collect({:done, _}, reply), do: {:halt, {:ok, IO.iodata_to_binary(reply.body)}}
