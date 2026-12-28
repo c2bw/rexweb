@@ -829,23 +829,47 @@ test("keeps a typed token_flow token only in its field", async ({ page }) => {
   }
 });
 
-test("shows the token rate in the top bar and opens its drawer", async ({ page }) => {
+test("shows a host's token usage from setup until its token_flow stops, beside a terminal that stays", async ({ page }) => {
+  // Rates stay for 30 seconds after a host stops answering.
+  test.slow();
+  const token = "e2e-token-0123456789-0123456789-0123456789";
+  const authorizations = [];
   let claude = { input: 151.2, output: 28.5 };
   const tokenFlow = createServer((request, response) => {
+    authorizations.push(request.headers.authorization);
+    const { pathname, searchParams } = new URL(request.url, "http://localhost");
+    const status = { readers: { claude: { state: "ok" } }, store: { state: "ok" }, importing: false };
+    const range = searchParams.get("range");
+    const [bar, count, input] = range === "24h" ? [3600, 24, 36_000] : [120, 30, 1000];
+    const newest = Math.floor(Date.now() / 1000 / bar) * bar;
+    const counts = { claude: { input, cache_write: 0, cache_read: 0, output: 500 } };
     response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify({
-      at: 1, rates: { claude, codex: { input: 19.75, output: 3.5 } },
-      readers: { claude: { state: "ok" } }, store: { state: "ok" }, importing: false,
-    }));
+    response.end(JSON.stringify(pathname.endsWith("/now")
+      ? { at: newest, rates: { claude, codex: { input: 19.75, output: 3.5 } }, ...status }
+      : { range, from: newest - (count - 1) * bar, to: newest + bar, bar_seconds: bar,
+          totals: counts, bars: [{ start: newest, harnesses: counts }], ...status }));
+  });
+  const terminals = [];
+  page.on("websocket", (socket) => {
+    if (new URL(socket.url()).pathname === "/ws/terminal") terminals.push(socket);
   });
   await new Promise((done) => tokenFlow.listen(0, "127.0.0.1", done));
   const button = page.getByRole("button", { name: "Token usage:" });
   const drawer = page.getByRole("dialog", { name: "Token usage" });
   const close = drawer.getByRole("button", { name: "Close", exact: true });
 
+  // The terminal of this host keeps its socket and what it shows.
+  const undisturbed = async () => {
+    await connected(page);
+    expect((await screen(page)).text).toContain("M6_SNAPSHOT");
+    expect(terminals.map((socket) => socket.isClosed())).toEqual([false]);
+  };
+
   try {
     await login(page);
     await connected(page);
+    await expect.poll(async () => (await screen(page))?.text).toContain("M6_SNAPSHOT");
+    await undisturbed();
     await expect(button).toHaveCount(0);
 
     // Without a host the palette opens it, and it leads to the hosts.
@@ -856,16 +880,18 @@ test("shows the token rate in the top bar and opens its drawer", async ({ page }
     await drawer.getByRole("button", { name: "Open Hosts & Activity" }).click();
     await expect(drawer).toHaveCount(0);
 
-    await page.getByTestId("toggle-add-host-btn").click();
+    // Set up on the host whose terminal is open.
+    await page.getByTestId("edit-host-local").click();
     const form = page.getByTestId("host-profile-form");
-    await form.getByLabel("Connection Kind").selectOption("local_unix");
-    await form.getByLabel("Host ID").fill("e2e-rate");
-    await form.getByLabel("Display Name").fill("Rate");
     await form.getByLabel("token_flow URL").fill(`http://127.0.0.1:${tokenFlow.address().port}`);
-    await form.getByLabel("Access token").fill("e2e-token-0123456789-0123456789-0123456789");
-    await form.getByLabel("Access token").press("Enter");
+    await form.getByLabel("Access token").fill(token);
+    await form.getByRole("button", { name: "Test token_flow" }).click();
+    await expect(form.getByRole("status")).toHaveText("✓ Claude");
+    expect(authorizations).toEqual([`Bearer ${token}`]);
+    await form.getByRole("button", { name: "Save Host" }).click();
     await expect(form).toHaveCount(0);
     await page.keyboard.press("Escape");
+    await undisturbed();
 
     await expect(button).toHaveAccessibleName("Token usage: 171 tokens per second in, 32 out. Open details.");
     await expect(button).toHaveText(/↑\s*171\s*↓\s*32\s*tok\/s/);
@@ -912,15 +938,39 @@ test("shows the token rate in the top bar and opens its drawer", async ({ page }
 
     await page.setViewportSize({ width: 639, height: 800 });
     await expect(button).toBeHidden();
-    await expect(page.getByTestId(/^pane-status-/).first()).toHaveText("Connected");
+    await undisturbed();
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await button.click();
+    const total = page.locator("#token-usage-total");
+    await expect(total).toContainText(/Last 1h\s*1\.5k\s*tokens/);
+    await drawer.getByText("24h", { exact: true }).click();
+    await expect(page.locator("#token-usage-chart")).toHaveAttribute("data-range", "24h");
+    await expect(total).toContainText(/Last 24h\s*36\.5k\s*tokens/);
+
+    tokenFlow.closeAllConnections();
+    tokenFlow.close();
+    await expect(drawer).toContainText("doesn't answer, so its usage is missing.", { timeout: 20_000 });
+    await expect(total).toContainText(/Last 24h\s*–\s*tokens/);
+    await expect(drawer).toContainText("No numbers right now. The notes below say why.");
+    await expect(page.locator("#token-usage-now")).toContainText(/–.*–\s*tok\/s/s, { timeout: 45_000 });
+    // The timeframe is remembered, and other tests expect the first one.
+    await drawer.getByText("1h", { exact: true }).click();
+    await expect(drawer.getByRole("radio", { name: "1h" })).toBeChecked();
+    await close.click();
+    await expect(drawer).toHaveCount(0);
+    await expect(button).toHaveText(/↑\s*–\s*↓\s*–/);
+    await undisturbed();
   } finally {
     await page.setViewportSize({ width: 1280, height: 900 });
-    page.once("dialog", (dialog) => dialog.accept());
-    if (!(await page.getByTestId("remove-host-e2e-rate").isVisible())) {
+    if (await drawer.isVisible()) await close.click({ timeout: 2000 }).catch(() => {});
+    if (!(await page.getByTestId("edit-host-local").isVisible())) {
       await page.keyboard.press("Escape");
       await page.getByTestId("open-activity-btn").click({ timeout: 2000 }).catch(() => {});
     }
-    await page.getByTestId("remove-host-e2e-rate").click({ timeout: 2000 }).catch(() => {});
+    await page.getByTestId("edit-host-local").click({ timeout: 2000 }).catch(() => {});
+    await page.getByTestId("host-input-token-flow-remove").check({ timeout: 2000 }).catch(() => {});
+    await page.getByTestId("save-host-btn").click({ timeout: 2000 }).catch(() => {});
     await expect(button).toHaveCount(0);
     tokenFlow.close();
   }
