@@ -6,7 +6,7 @@ defmodule RexWeb.TokenUsageSettingsTest do
   import ExUnit.CaptureLog
 
   alias RexWeb.{Config, HostProfile, HostRegistry, Store}
-  alias RexWeb.TokenUsage.{Secret, Settings}
+  alias RexWeb.TokenUsage.{Secret, Settings, SettingsStore}
 
   @token "first-token-0123456789abcdefghijklmnop"
   @other_token "second-token-0123456789abcdefghijklmno"
@@ -333,6 +333,30 @@ defmodule RexWeb.TokenUsageSettingsTest do
       assert tokens(registry) == %{ctx.id => @token}
     end
 
+    test "a token whose URL was changed in the database is unreadable", ctx do
+      {registry, _} = with_host(ctx)
+      :ok = HostRegistry.put_token_usage(ctx.id, usage(@url, @token), registry)
+      GenServer.stop(registry)
+
+      {:ok, store} = Store.open(ctx.db_path)
+      {:ok, [{id, url, sealed}]} = Store.list_token_usage(store)
+      :ok = Store.put_token_usage(store, id, "https://elsewhere.example", sealed)
+      :ok = Store.close(store)
+
+      registry = start(ctx)
+
+      assert %{url: "https://elsewhere.example", token: :unreadable} =
+               HostRegistry.token_usage_public(ctx.id, registry)
+
+      assert HostRegistry.list_token_usage(registry) == []
+      GenServer.stop(registry)
+
+      {:ok, store} = Store.open(ctx.db_path)
+      :ok = Store.put_token_usage(store, id, url, sealed)
+      :ok = Store.close(store)
+      assert tokens(start(ctx)) == %{ctx.id => @token}
+    end
+
     test "sealing is random and rejects changed or unknown data" do
       key = Secret.derive_key("base")
       secret = Secret.wrap(@token)
@@ -400,8 +424,9 @@ defmodule RexWeb.TokenUsageSettingsTest do
 
     test "a host first declared at this start inherits nothing, now or later", ctx do
       {:ok, store} = Store.open(ctx.db_path)
-      sealed = Secret.seal(Secret.wrap(@token), Secret.derive_key(Config.secret_key_base()), "a")
-      :ok = Store.put_token_usage(store, "a", @url, sealed)
+      key = Secret.derive_key(Config.secret_key_base())
+      settings = %Settings{host_id: "a", url: @url, token: Secret.wrap(@token), source: :saved}
+      :ok = SettingsStore.write(store, key, "a", {:put, settings})
       :ok = Store.close(store)
 
       for _ <- 1..2 do

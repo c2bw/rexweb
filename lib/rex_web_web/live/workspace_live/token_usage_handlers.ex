@@ -305,7 +305,7 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageHandlers do
   def failure_text(:unauthorized), do: "token_flow refused the token."
 
   def failure_text(:unavailable),
-    do: "token_flow answered, but isn't ready yet. Try again later."
+    do: "token_flow isn't ready or isn't running. Try again later."
 
   def failure_text(:tls),
     do: "The certificate isn't trusted, or there is no HTTPS at this address."

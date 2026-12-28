@@ -493,7 +493,7 @@ defmodule RexWebWeb.TokenUsageDrawerTest do
             {{:error, :unreachable}, "Build Box doesn't answer, so its usage is missing."},
             {{:error, :timeout}, "Build Box doesn't answer, so its usage is missing."},
             {{:error, :unavailable},
-             "token_flow on Build Box isn't ready yet, so its usage is missing."},
+             "token_flow on Build Box isn't ready or isn't running, so its usage is missing."},
             {{:error, :tls},
              "The certificate of Build Box isn't trusted, so its usage is missing."},
             {{:error, :not_token_flow},
@@ -529,6 +529,7 @@ defmodule RexWebWeb.TokenUsageDrawerTest do
 
       assert text(view, "#{@chart} [data-usage-legend]") =~ ~r/^Claude Tokens/
       refute hd(attributes(view, "[data-usage-bar]", "aria-label")) =~ "AGY"
+      assert hd(attributes(view, "[data-usage-bar]", "aria-label")) =~ ": 3 tokens. Claude 3. "
 
       # What was counted before is still shown.
       show(view, [{"box", "Build Box", %{rates | "agy" => rate(3, 0)}}])
@@ -543,6 +544,34 @@ defmodule RexWebWeb.TokenUsageDrawerTest do
       assert text(view, "#token-usage-now") =~ "↑ – ↓ – tok/s"
       assert text(view, @total) == "Last 1h – tokens Incomplete – new input · – output"
       assert text(view, @chart) == "No numbers right now. The notes below say why."
+    end
+
+    test "nor does an empty bar, for the tooltip and for screen readers", %{conn: conn} do
+      view = open(conn, [{"box", "Build Box", nil}, {"lap", "Laptop", nil}])
+      {:ok, laptop} = usage("1h", %{"claude" => 1})
+      [first | bars] = laptop.bars
+      laptop = {:ok, %{laptop | bars: [%{first | harnesses: %{}} | bars]}}
+      failing = %{"agy" => %{state: "failing", reason: "unexpected_format"}}
+
+      empty = fn ->
+        [label | _] = attributes(view, "[data-usage-bar]", "aria-label")
+        [details | _] = attributes(view, "[data-usage-bar]", "data-details")
+        details = Jason.decode!(details)
+        assert details["rows"] == []
+        [_, summary] = String.split(label, "UTC: ")
+        {summary, Enum.map(~w(total input output cache_read), &details[&1])}
+      end
+
+      answer(view, "1h", box: usage("1h", %{}, readers: failing), lap: laptop)
+
+      assert empty.() ==
+               {"– tokens. New input –, output –, cache reads –.", ["–", "–", "–", "–"]}
+
+      # The reader fails on the other host, which isn't shown.
+      select_host(view, "lap")
+
+      assert empty.() ==
+               {"0 tokens. New input 0, output 0, cache reads 0.", ["0", "0", "0", "0"]}
     end
 
     test "the present rate follows the readers of now, also before any usage", %{conn: conn} do

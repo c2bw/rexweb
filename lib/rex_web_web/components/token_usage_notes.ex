@@ -67,7 +67,7 @@ defmodule RexWebWeb.TokenUsageNotes do
     do: "The saved token of #{host} can't be read any more. Enter it again in Hosts & Activity."
 
   defp no_answer(:unavailable, host, missing),
-    do: "token_flow on #{host} isn't ready yet#{missing}"
+    do: "token_flow on #{host} isn't ready or isn't running#{missing}"
 
   defp no_answer(:tls, host, missing), do: "The certificate of #{host} isn't trusted#{missing}"
 

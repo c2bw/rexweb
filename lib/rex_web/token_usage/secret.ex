@@ -5,7 +5,7 @@ defmodule RexWeb.TokenUsage.Secret do
 
   The value sits in a closure, so Erlang's own formatting and `inspect(x, structs: false)`
   don't show it either. `seal/3` and `open/3` convert it to and from the only form that
-  may be stored: AES-256-GCM, bound to a context such as the host id.
+  may be stored: AES-256-GCM, bound to a context, which is not secret.
   """
 
   @enforce_keys [:reveal]

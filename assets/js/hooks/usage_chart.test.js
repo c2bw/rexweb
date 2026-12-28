@@ -76,13 +76,55 @@ test("the zone is named when the clocks change within a bar, with one hour forma
   assert.equal(span(berlin("hour"), autumn("00"), autumn("01")), "So, 02:00 MESZ – 02:00 MEZ");
   assert.equal(span(berlin("minute"), autumn("00", "58"), autumn("01")), "02:58 MESZ – 02:00 MEZ");
   assert.equal(span(berlin("second"), autumn("00", "59"), autumn("01")), "02:59:00 MESZ – 02:00:00 MEZ");
-  assert.equal(span(berlin("hour"), autumn("01"), autumn("02")), "So, 02:00 – 03:00");
+  assert.equal(span(berlin("hour"), autumn("01"), autumn("02")), "So, 02:00 MEZ – 03:00 MEZ");
+  assert.equal(span(berlin("hour"), autumn("02"), autumn("03")), "So, 03:00 – 04:00");
   assert.equal(span(berlin("hour"), "2026-03-29T00:00:00Z", "2026-03-29T01:00:00Z"), "So, 01:00 MEZ – 03:00 MESZ");
   assert.equal(berlin("minute").time(autumn("08")), "09:00");
 
   const english = timeFormatter("hour", "en-US", "America/New_York");
   assert.match(span(english, "2026-11-01T05:00:00Z", "2026-11-01T06:00:00Z"), /^Sun,? 1:00 AM EDT – 1:00 AM EST$/);
-  assert.match(span(english, "2026-11-01T06:00:00Z", "2026-11-01T07:00:00Z"), /^Sun,? 1:00 AM – 2:00 AM$/);
+  assert.match(span(english, "2026-11-01T06:00:00Z", "2026-11-01T07:00:00Z"), /^Sun,? 1:00 AM EST – 2:00 AM EST$/);
+  assert.match(span(english, "2026-11-01T07:00:00Z", "2026-11-01T08:00:00Z"), /^Sun,? 2:00 AM – 3:00 AM$/);
+});
+
+test("in the hour that comes twice each bar names its zone, so no two have the same label", () => {
+  const plain = (text) => text.replace(/\s/g, " ");
+  const at = (time) => Date.parse(`2026-10-25T${time}Z`);
+  // In Berlin the clocks go from 3:00 back to 2:00 at 01:00 UTC.
+  const [repeated, change, over] = [at("00:00:00"), at("01:00:00"), at("02:00:00")];
+  for (const [locale, summer, winter] of [["de-DE", "MESZ", "MEZ"], ["en-US", "GMT+2", "GMT+1"]]) {
+    for (const [kind, seconds] of [["minute", 120], ["second", 10]]) {
+      const format = timeFormatter(kind, locale, "Europe/Berlin");
+      const labels = new Set();
+      let bars = 0;
+      for (let start = at("00:00:00") - 3_600_000; start < at("03:00:00"); start += seconds * 1000) {
+        const stop = start + seconds * 1000;
+        const [from, to] = [start, stop].map((time) => new Date(time).toISOString());
+        const label = plain(format.span(from, to));
+        const zones = label.match(/MESZ|MEZ|GMT\+\d/g) || [];
+        const expected = start < repeated || start >= over ? []
+          : start >= change ? [winter, winter]
+          : stop === change ? [summer, winter] : [summer, summer];
+        assert.deepEqual(zones, expected, label);
+        // The same for a time below the chart.
+        assert.deepEqual(plain(format.time(from)).match(/MESZ|MEZ|GMT\+\d/g) || [], expected.slice(0, 1), label);
+        labels.add(label);
+        bars++;
+      }
+      assert.equal(labels.size, bars);
+    }
+  }
+
+  const german = timeFormatter("minute", "de-DE", "Europe/Berlin");
+  assert.equal(plain(german.span("2026-10-25T00:10:00Z", "2026-10-25T00:12:00Z")), "02:10 MESZ – 02:12 MESZ");
+  assert.equal(plain(german.span("2026-10-25T01:10:00Z", "2026-10-25T01:12:00Z")), "02:10 MEZ – 02:12 MEZ");
+  // In spring no time comes twice.
+  assert.equal(german.span("2026-03-29T01:10:00Z", "2026-03-29T01:12:00Z"), "03:10 – 03:12");
+  // Here the clocks change by half an hour.
+  const island = timeFormatter("minute", "en-US", "Australia/Lord_Howe");
+  assert.match(plain(island.span("2026-04-04T14:40:00Z", "2026-04-04T14:42:00Z")), /1:40.*GMT\+11.*1:42.*GMT\+11/);
+  assert.match(plain(island.span("2026-04-04T15:10:00Z", "2026-04-04T15:12:00Z")), /1:40.*GMT\+10:30.*1:42.*GMT\+10:30/);
+  assert.doesNotMatch(island.span("2026-04-04T14:20:00Z", "2026-04-04T14:22:00Z"), /GMT/);
 });
 
 test("the tooltip belongs to the pointer's bar, else to the focused one", () => {

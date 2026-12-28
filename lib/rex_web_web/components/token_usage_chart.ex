@@ -23,6 +23,7 @@ defmodule RexWebWeb.TokenUsageChart do
   attr :range, :string, required: true, doc: "the selected timeframe"
   attr :loading?, :boolean, required: true
   attr :total, :any, required: true
+  attr :failing?, :boolean, required: true, doc: "whether a reader of these hosts fails"
 
   def usage_chart(assigns) do
     ~H"""
@@ -32,7 +33,13 @@ defmodule RexWebWeb.TokenUsageChart do
       data-range={@chart_range}
       class="relative min-h-40"
     >
-      <.plot :if={@chart} chart={@chart} range={@chart_range} inert={@loading?} />
+      <.plot
+        :if={@chart}
+        chart={@chart}
+        range={@chart_range}
+        inert={@loading?}
+        failing?={@failing?}
+      />
       <p :if={!@chart && !@loading?} class="flex min-h-40 items-center justify-center rex-text-muted">
         {nothing(@total)}
       </p>
@@ -57,6 +64,7 @@ defmodule RexWebWeb.TokenUsageChart do
   attr :chart, :map, required: true
   attr :range, :string, required: true
   attr :inert, :boolean, required: true
+  attr :failing?, :boolean, required: true
 
   defp plot(assigns) do
     %{bars: bars, bar_seconds: bar_seconds, height: height} = assigns.chart
@@ -121,6 +129,7 @@ defmodule RexWebWeb.TokenUsageChart do
               newest={@newest}
               kind={@kind}
               height={@plot_height}
+              failing?={@failing?}
             />
           </g>
         </svg>
@@ -144,16 +153,19 @@ defmodule RexWebWeb.TokenUsageChart do
   attr :newest, :integer, required: true
   attr :kind, :string, required: true
   attr :height, :integer, required: true
+  attr :failing?, :boolean, required: true
 
   # The nested SVGs cut off what is outside: the bar has its own percent, and the rounded
   # rectangle at the top loses its lower corners.
   defp bar(assigns) do
     %{bar: bar, kind: kind} = assigns
+    all = Summary.known(bar.all, assigns.failing?)
 
     assigns =
       assign(assigns,
         span: span(bar, kind),
-        summary: summary(bar),
+        summary: summary(bar, all),
+        details: details(bar, all),
         segments: bar.segments,
         radius: @radius
       )
@@ -166,7 +178,7 @@ defmodule RexWebWeb.TokenUsageChart do
       data-stop={iso(@bar.stop)}
       data-span={@span}
       data-summary={@summary}
-      data-details={details(@bar)}
+      data-details={@details}
       tabindex={if @bar.start == @newest, do: "0", else: "-1"}
       role="img"
       aria-label={@span <> @summary}
@@ -206,22 +218,23 @@ defmodule RexWebWeb.TokenUsageChart do
     """
   end
 
-  # As JSON, since the hook builds the tooltip from text only.
-  defp details(bar) do
+  # As JSON, since the hook builds the tooltip from text only. In `all` a number is `nil`
+  # where zero may only mean that a reader fails.
+  defp details(bar, all) do
     Jason.encode!(%{
       rows:
         for {harness, counts} <- bar.harnesses do
           [harness, Summary.harness_name(harness), Format.short(counts.usage)]
         end,
-      total: Format.short(bar.all.usage),
-      input: Format.short(bar.all.new_input),
-      output: Format.short(bar.all.output),
-      cache_read: Format.short(bar.all.cache_read),
+      total: short(all.usage),
+      input: short(all.new_input),
+      output: short(all.output),
+      cache_read: short(all.cache_read),
       so_far: bar.so_far?
     })
   end
 
-  defp summary(%{all: all} = bar) do
+  defp summary(bar, all) do
     rows =
       Enum.map_join(bar.harnesses, ", ", fn {harness, counts} ->
         "#{Summary.harness_name(harness)} #{Format.short(counts.usage)}"
@@ -229,12 +242,15 @@ defmodule RexWebWeb.TokenUsageChart do
 
     Enum.join([
       if(bar.so_far?, do: ", so far: ", else: ": "),
-      "#{Format.short(all.usage)} tokens. ",
+      "#{short(all.usage)} tokens. ",
       if(rows != "", do: rows <> ". "),
-      "New input #{Format.short(all.new_input)}, output #{Format.short(all.output)}, ",
-      "cache reads #{Format.short(all.cache_read)}."
+      "New input #{short(all.new_input)}, output #{short(all.output)}, ",
+      "cache reads #{short(all.cache_read)}."
     ])
   end
+
+  defp short(nil), do: "–"
+  defp short(number), do: Format.short(number)
 
   ## Times
 

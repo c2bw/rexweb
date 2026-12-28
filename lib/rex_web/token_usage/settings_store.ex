@@ -4,6 +4,9 @@ defmodule RexWeb.TokenUsage.SettingsStore do
 
   `RexWeb.HostRegistry` holds the settings and opens the transactions. Tokens are written
   only encrypted, and settings from the hosts config file are never written.
+
+  An encrypted token can only be read with the host id and the URL it was saved with, so
+  that a URL changed in the database never gets the token.
   """
 
   alias RexWeb.Store
@@ -43,7 +46,8 @@ defmodule RexWeb.TokenUsage.SettingsStore do
   def write(_store, nil, _host_id, {:put, _}), do: {:error, :secret_key_base_missing}
 
   def write(store, key, host_id, {:put, settings}) do
-    Store.put_token_usage(store, host_id, settings.url, Secret.seal(settings.token, key, host_id))
+    sealed = Secret.seal(settings.token, key, context(host_id, settings.url))
+    Store.put_token_usage(store, host_id, settings.url, sealed)
   end
 
   @spec load(Store.conn() | nil, Secret.t() | nil) :: {:ok, by_host()} | {:error, term()}
@@ -54,7 +58,7 @@ defmodule RexWeb.TokenUsage.SettingsStore do
       {:ok,
        Map.new(rows, fn {host_id, url, sealed} ->
          token =
-           case Secret.open(sealed, key, host_id) do
+           case Secret.open(sealed, key, context(host_id, url)) do
              {:ok, token} -> token
              :error -> nil
            end
@@ -63,6 +67,9 @@ defmodule RexWeb.TokenUsage.SettingsStore do
        end)}
     end
   end
+
+  # With its length, so that no other id and URL give the same.
+  defp context(host_id, url), do: <<byte_size(host_id)::32, host_id::binary, url::binary>>
 
   @doc """
   Reads the usage settings in the config file. `profiles` are the checked entries of

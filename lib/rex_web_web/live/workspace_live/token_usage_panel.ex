@@ -35,6 +35,7 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
   @typedoc """
   `missing` says whether the total lacks something: `:pending` if hosts are only slow.
   `chart_range` is the timeframe of `chart`. That can be the one before, while `loading?`.
+  `chart_failing?` says whether a reader failed that would count towards the chart.
   """
   @type view ::
           :no_host
@@ -49,6 +50,7 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
               missing: :pending | :incomplete | nil,
               chart: Chart.t() | nil,
               chart_range: String.t(),
+              chart_failing?: boolean(),
               rows: [row()],
               notes: [Summary.note()]
             }
@@ -171,20 +173,21 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
     {pending, notes} = Enum.split_with(summary.notes, &match?(%{reason: :pending}, &1))
     loading? = is_nil(summary.totals) and pending != []
 
-    # What was drawn last stays until there are new numbers.
-    shown =
-      if loading?,
-        do: panel.last || %{range: panel.range, chart: nil, harnesses: []},
-        else: %{
-          range: panel.range,
-          chart: Chart.build(summary.bars, summary.bar_seconds),
-          harnesses: []
-        }
-
     # Those of the usage, and those of the present rates, which can be known earlier.
     failing =
       for(%{kind: :reader_failing, harness: harness} <- summary.notes, do: harness) ++
         Summary.failing_readers(entries, host)
+
+    # What was drawn last stays until there are new numbers.
+    shown =
+      if loading?,
+        do: panel.last || %{range: panel.range, chart: nil, failing?: false, harnesses: []},
+        else: %{
+          range: panel.range,
+          chart: Chart.build(summary.bars, summary.bar_seconds),
+          failing?: failing != [],
+          harnesses: []
+        }
 
     rows = rows(summary, failing, shown.harnesses)
 
@@ -198,6 +201,7 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
       missing: summary.totals && missing(notes, summary),
       chart: shown.chart,
       chart_range: shown.range,
+      chart_failing?: shown.failing?,
       rows: rows,
       notes: if(loading?, do: notes, else: summary.notes)
     }

@@ -181,12 +181,16 @@ defmodule RexWeb.TokenUsageClientTest do
             {401, :unauthorized},
             {503, :unavailable},
             {500, :unavailable},
+            # From a reverse proxy, while token_flow is down or asked too often.
+            {502, :unavailable},
+            {504, :unavailable},
+            {429, :unavailable},
             {201, :not_token_flow},
             {204, :not_token_flow},
             {400, :not_token_flow},
             {403, :not_token_flow},
             {404, :not_token_flow},
-            {502, :not_token_flow}
+            {501, :not_token_flow}
           ] do
         assert {status, {:error, reason}} ==
                  {status, now_with(ctx, {status, FakeTokenFlow.now()})}

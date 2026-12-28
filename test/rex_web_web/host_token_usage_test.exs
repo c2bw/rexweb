@@ -554,7 +554,7 @@ defmodule RexWebWeb.HostTokenUsageTest do
 
       for {reply, expected} <- [
             {{401, %{}}, "token_flow refused the token."},
-            {{503, %{}}, "token_flow answered, but isn't ready yet. Try again later."},
+            {{503, %{}}, "token_flow isn't ready or isn't running. Try again later."},
             {{200, "<html>"},
              "Something other than token_flow answered. Check the address and the port."}
           ] do

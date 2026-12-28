@@ -9,7 +9,8 @@ defmodule RexWeb.TokenUsage.Client do
     * `:unreachable` - no connection, or it ended early
     * `:timeout` - no whole reply in time
     * `:unauthorized` - the token is wrong
-    * `:unavailable` - token_flow answers, but can't give the numbers now
+    * `:unavailable` - token_flow can't give the numbers now, or a reverse proxy says that
+      it isn't there
     * `:not_token_flow` - something else answered
     * `:too_large` - the reply is over 1 MB or in over 20,000 pieces, or its header is over
       16 KB
@@ -265,7 +266,8 @@ defmodule RexWeb.TokenUsage.Client do
   defp collect({:status, _, 200}, reply), do: {:cont, %{reply | status: 200}}
   defp collect({:status, _, 401}, _reply), do: {:halt, {:error, :unauthorized}}
 
-  defp collect({:status, _, status}, _reply) when status in [500, 503],
+  # 502 and 504 are from a reverse proxy.
+  defp collect({:status, _, status}, _reply) when status in [429, 500, 502, 503, 504],
     do: {:halt, {:error, :unavailable}}
 
   defp collect({:status, _, _}, _reply), do: {:halt, {:error, :not_token_flow}}

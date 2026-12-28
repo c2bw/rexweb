@@ -162,6 +162,17 @@ defmodule RexWebWeb.TokenUsageRateTest do
       assert shown(view) == "↑ 0 ↓ 0 tok/s"
     end
 
+    test "keeps a zero if the reader fails on a host that isn't counted", %{conn: conn} do
+      view = open(conn)
+      failing = %{host("rate-b", rate(0, 0)) | failing_readers: ["agy"]}
+      show(view, [host("rate-a", rate(0, 0)), %{failing | same_as: "rate-a"}])
+      assert shown(view) == "↑ 0 ↓ 0 tok/s"
+
+      # With a URL of its own it counts.
+      show(view, [host("rate-a", rate(0, 0)), failing])
+      assert shown(view) == "↑ – ↓ – tok/s"
+    end
+
     test "is quiet for screen readers, and shortens large numbers", %{conn: conn} do
       view = open(conn)
       show(view, [host("rate-a", rate(12_400, 0.01))])

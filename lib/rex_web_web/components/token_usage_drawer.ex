@@ -114,6 +114,7 @@ defmodule RexWebWeb.TokenUsageDrawer do
               range={@view.range}
               loading?={@view.loading?}
               total={@view.total}
+              failing?={@view.chart_failing?}
             />
             <.usage_table :if={@view.rows != []} rows={@view.rows} />
             <.usage_notes :if={@view.notes != []} notes={@view.notes} />

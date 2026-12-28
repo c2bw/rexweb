@@ -7,6 +7,7 @@
  */
 
 const TOOLTIP_GAP = 8;
+const HALF_DAY = 12 * 60 * 60 * 1000;
 
 /** The index of the bar to go to, or null if the key isn't for the chart. */
 export function nextBar(event, index, count) {
@@ -48,19 +49,41 @@ export function timeFormatter(kind, locale, timeZone) {
   const day = kind === "hour" ? { weekday: "short" } : {};
   const time = formatter(clock);
   const start = formatter({ ...day, ...clock });
-  // Where the clocks change, "02:00 – 02:00" would be an hour.
+  // Where the clocks change, "02:00 – 02:00" would be an hour, and an hour comes twice.
   const zone = { timeZoneName: "short" };
   const [zonedStart, zonedTime] = [formatter({ ...day, ...clock, ...zone }), formatter({ ...clock, ...zone })];
-  const offsets = formatter({ timeZoneName: "longOffset" });
-  const offset = (date) => offsets.formatToParts(date).find(({ type }) => type === "timeZoneName").value;
+  const offset = offsets(timeZone);
+  // Whether the clocks show the same time again, before or after they are put back.
+  const twice = (date) => {
+    const here = offset(date);
+    return [-HALF_DAY, HALF_DAY].some((away) => {
+      const there = offset(new Date(date.getTime() + away));
+      return there !== here && offset(new Date(date.getTime() + here - there)) === there;
+    });
+  };
   return {
-    time: (iso) => time.format(new Date(iso)),
+    time: (iso) => {
+      const date = new Date(iso);
+      return (twice(date) ? zonedTime : time).format(date);
+    },
     span: (...ends) => {
       const [from, to] = ends.map((iso) => new Date(iso));
-      return offset(from) === offset(to)
+      return offset(from) === offset(to) && !twice(from)
         ? `${start.format(from)} – ${time.format(to)}`
         : `${zonedStart.format(from)} – ${zonedTime.format(to)}`;
     },
+  };
+}
+
+/** A function that says how many milliseconds local time is ahead of UTC at a date. */
+function offsets(timeZone) {
+  // Always in English, to read the number in "GMT-03:30". "GMT" alone is zero.
+  const format = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" });
+  return (date) => {
+    const { value } = format.formatToParts(date).find(({ type }) => type === "timeZoneName");
+    const [, sign, hours, minutes, seconds = 0] = value.match(/([+-])(\d+):(\d+)(?::(\d+))?/) || [];
+    if (!sign) return 0;
+    return (sign === "-" ? -1000 : 1000) * (hours * 3600 + minutes * 60 + Number(seconds));
   };
 }
 
