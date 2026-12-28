@@ -941,7 +941,7 @@ usageTest("shows a host's token usage from setup until its token_flow stops, bes
   await expect(button).toHaveAccessibleName("Token usage: 171 tokens per second in, 32 out. Open details.");
   await expect(button).toHaveText(/↑\s*171\s*↓\s*32\s*tok\/s/);
   await button.click();
-  await expect(drawer).toContainText("Now (last minute)");
+  await expect(drawer).toContainText("Now (last 30 s)");
   await expect(close).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(drawer).toHaveCount(0);

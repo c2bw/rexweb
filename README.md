@@ -98,7 +98,7 @@ RexWeb can show how many tokens the coding harnesses on your hosts use. The numb
 2. In **Hosts & Activity**, add or edit the host and fill in **Token usage (optional)** with the token_flow URL and the access token.
 3. Press **Test**, then **Save Host**. Saving these two fields leaves terminals and tunnels connected.
 
-The top bar then shows the tokens per second over the last minute, for all hosts together: ↑ new input (including cache writes) and ↓ output. Click it, or run **Open Token Usage** in the Command Palette, for the drawer with a timeframe, one host or all of them, a chart by harness and one by model, and each harness with its cache reads. Where the top bar has no room for the button, use the palette. A dash means that a number isn't known, and the drawer usually says why.
+The top bar then shows the tokens per second over the last 30 seconds, for all hosts together: ↑ new input (including cache writes) and ↓ output. Click it, or run **Open Token Usage** in the Command Palette, for the drawer with a timeframe, one host or all of them, a chart by harness and one by model, and each harness with its cache reads. Where the top bar has no room for the button, use the palette. A dash means that a number isn't known, and the drawer usually says why.
 
 The RexWeb server asks token_flow, not your browser, so the address has to work from there. In Docker, `127.0.0.1` is RexWeb's own container: see [reaching token_flow from the container](docs/container-deployment.md#token-usage). Over plain `http://` the token crosses the network unencrypted.
 

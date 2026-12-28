@@ -8,6 +8,7 @@ All notable changes to RexWeb are documented in this file.
 
 - Optional token usage of coding harnesses, per host, from a separate token_flow service that you run ([ADR 0007](docs/adr/0007-token-usage-from-token-flow.md), [setup](README.md#token-usage)). The host form takes its URL and access token and can test them. The hosts config file takes `token_flow_url` and `token_flow_token_file`.
 - The top bar shows the rate of new input and output tokens. A drawer, also opened by **Open Token Usage** in the Command Palette, shows timeframes from 5 minutes to a year, one host or all, a chart and each harness.
+- The rate is the mean of the last 30 seconds and is asked for every 5 seconds, so it follows the use closely. It needs a token_flow of the same age, as older ones answer with the mean of a minute.
 - A second chart in the drawer shows the usage by model. The five most used models have their own colours, and the others are drawn together. It needs a token_flow that reports models; the drawer names hosts whose token_flow is too old.
 - The SQLite database now holds access tokens, encrypted with a key derived from `SECRET_KEY_BASE`. After a change of `SECRET_KEY_BASE`, enter them again.
 - Saving only the token usage fields of a host leaves its terminals and tunnels connected.

@@ -316,7 +316,7 @@ defmodule RexWebWeb.TokenUsageRateTest do
              )
 
       assert has_element?(view, "#rexweb-workspace[data-overlay='token-usage-drawer']")
-      assert shown(view, @drawer) =~ "Now (last minute) ↑ 171 ↓ 32 tok/s"
+      assert shown(view, @drawer) =~ "Now (last 30 s) ↑ 171 ↓ 32 tok/s"
       show(view, [host("rate-a", nil)])
       assert shown(view, @drawer) =~ "↑ – ↓ –"
 

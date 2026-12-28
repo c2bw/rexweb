@@ -2,7 +2,7 @@ defmodule RexWeb.TokenUsage.Now do
   @moduledoc """
   What a token_flow is counting at this moment, checked.
 
-  `rates` are tokens per second over the last minute. Here `input` is already new input,
+  `rates` are tokens per second over the last 30 seconds. Here `input` is already new input,
   so it includes cache writes. `at` is the time of that host in Unix seconds.
   """
 

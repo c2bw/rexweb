@@ -50,7 +50,7 @@ defmodule RexWeb.TokenUsage.Service do
     topic: @topic,
     # Between two requests of one kind to one source, at most this long after failures.
     # `nil` asks for nothing but what `test/1` wants.
-    interval_ms: 10_000,
+    interval_ms: 5_000,
     max_interval_ms: 60_000,
     client_timeout_ms: Client.default_timeout(),
     # The client keeps its own deadline. If it doesn't, it is killed this much later.

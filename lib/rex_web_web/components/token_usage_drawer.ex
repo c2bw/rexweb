@@ -202,7 +202,7 @@ defmodule RexWebWeb.TokenUsageDrawer do
   defp now(assigns) do
     ~H"""
     <section id="token-usage-now" aria-labelledby="token-usage-now-heading">
-      <h3 id="token-usage-now-heading" class="rex-text-muted">Now (last minute)</h3>
+      <h3 id="token-usage-now-heading" class="rex-text-muted">Now (last 30 s)</h3>
       <p class="flex items-baseline gap-2 text-xl font-semibold">
         <span title={rate_title(@rate, :input)}>
           <span aria-hidden="true">↑</span>

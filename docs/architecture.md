@@ -34,7 +34,7 @@ Optional, and apart from both planes above: token_flow is a separate service on 
 
 - **Settings** (`RexWeb.TokenUsage.Settings`, `SettingsStore`, `Secret`): a URL and token per host, kept by `HostRegistry` apart from the host profile, so changing them doesn't advance its revision.
 - **Client** (`Client`, `Now`, `Usage`): one checked request with a deadline and size limits.
-- **Service** (`Service`, `Scheduler`): asks `/v1/now` of every enabled host every 10 seconds, at most four requests at a time and less often after failures, and `/v1/usage` only while a drawer watches a timeframe. All tabs share the answers over `Phoenix.PubSub`.
+- **Service** (`Service`, `Scheduler`): asks `/v1/now` of every enabled host every 5 seconds, at most four requests at a time and less often after failures, and `/v1/usage` only while a drawer watches a timeframe. All tabs share the answers over `Phoenix.PubSub`.
 - **Summary and views** (`Summary`, `Chart`, `Format`, `WorkspaceLive.TokenUsageRate` and `TokenUsagePanel`): sums the hosts, counting one URL once, and draws the top bar button and the drawer.
 
 `TokenUsage.Keeper` is the application's last child and runs the service under a supervisor of its own. The application's supervisor restarts what comes after a crashed child and gives up after repeated crashes, which would end terminals and the web server. So the service starts last, and its crashes stay below the keeper, which starts it again a minute after its supervisor gave up.
