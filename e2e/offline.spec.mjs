@@ -1037,7 +1037,9 @@ usageTest("draws a second chart by model, with its own tooltip", async ({ page, 
   const legend = chart.locator("[data-usage-legend]");
   const modelTable = page.locator("#token-usage-models-table");
   await expect(legend).toContainText(/claude-opus\s*210k/);
-  await expect(legend).toContainText(/Other \(2 models\)\s*90k/);
+  await expect(legend).toContainText(/old-one\s*60k/);
+  await expect(legend).toContainText(/older-one\s*30k/);
+  await expect(legend).not.toContainText("Other");
   await expect(modelTable.locator("tbody tr")).toHaveCount(7);
   await expect(modelTable).toContainText(/claude-opus\s*210k/);
   await expect(modelTable).toContainText(/older-one\s*30k/);
@@ -1051,12 +1053,12 @@ usageTest("draws a second chart by model, with its own tooltip", async ({ page, 
   expect(boxes[0].y + boxes[0].height).toBeLessThanOrEqual(boxes[1].y);
   expect(boxes[1].y + boxes[1].height).toBeLessThanOrEqual(boxes[2].y);
   expect(boxes[2].y + boxes[2].height).toBeLessThanOrEqual(boxes[3].y);
-  // Five colours and the one of the others, none of them a colour of the first chart.
+  // Every model gets its own distinct colour, none of them a colour of the first chart.
   const colours = (within) => within.locator("[data-usage-legend] .rex-usage-mark")
     .evaluateAll((marks) => marks.map((mark) => getComputedStyle(mark).backgroundColor));
   const [first, second] = await Promise.all([colours(page.locator("#token-usage-chart")), colours(chart)]);
-  expect(second).toHaveLength(6);
-  expect(new Set([...first, ...second]).size).toBe(first.length + 6);
+  expect(second).toHaveLength(7);
+  expect(new Set([...first, ...second]).size).toBe(first.length + 7);
 
   // Each chart has its own tooltip, inside the drawer, and Escape closes only that.
   const tooltip = chart.locator(".rex-usage-tooltip");
@@ -1066,7 +1068,7 @@ usageTest("draws a second chart by model, with its own tooltip", async ({ page, 
     await chart.locator("[data-usage-bar]").last().focus();
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toContainText(/so far\s*claude-opus\s*7k/);
-    await expect(tooltip).toContainText(/Other \(2 models\)\s*3k\s*Total\s*28k/);
+    await expect(tooltip).toContainText(/old-one\s*2k\s*older-one\s*1k\s*Total\s*28k/);
     await expect(other).toBeHidden();
     const [tip, box] = await Promise.all([tooltip.boundingBox(), page.locator("#token-usage-scroll").boundingBox()]);
     expect(tip.x).toBeGreaterThanOrEqual(box.x);

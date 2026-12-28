@@ -69,6 +69,16 @@
   --rex-usage-model-3: #d03c79;
   --rex-usage-model-4: #0a8aae;
   --rex-usage-model-5: #8c6f0c;
+  --rex-usage-model-6: #f26b6b;
+  --rex-usage-model-7: #6c83f7;
+  --rex-usage-model-8: #d96be6;
+  --rex-usage-model-9: #c97b4b;
+  --rex-usage-model-10: #7f9bb8;
+  --rex-usage-model-11: #22b8cf;
+  --rex-usage-model-12: #b5b828;
+  --rex-usage-model-13: #f08ab4;
+  --rex-usage-model-14: #47c16c;
+  --rex-usage-model-15: #e8a87c;
   --rex-usage-other: var(--rex-text-muted);
 }
 
@@ -191,6 +201,16 @@
   --rex-usage-model-3: #a72764;
   --rex-usage-model-4: #0796bd;
   --rex-usage-model-5: #846100;
+  --rex-usage-model-6: #c83737;
+  --rex-usage-model-7: #4656c9;
+  --rex-usage-model-8: #9d2fb0;
+  --rex-usage-model-9: #9c5328;
+  --rex-usage-model-10: #4e6b85;
+  --rex-usage-model-11: #0e8599;
+  --rex-usage-model-12: #7c8200;
+  --rex-usage-model-13: #c44d80;
+  --rex-usage-model-14: #1f8a4c;
+  --rex-usage-model-15: #b36a3c;
 }
 
 @keyframes rex-fade-in {
@@ -971,6 +991,46 @@ button, a, select, input, [role="button"] {
 
   [data-usage-series="model-5"] {
     --usage-color: var(--rex-usage-model-5);
+  }
+
+  [data-usage-series="model-6"] {
+    --usage-color: var(--rex-usage-model-6);
+  }
+
+  [data-usage-series="model-7"] {
+    --usage-color: var(--rex-usage-model-7);
+  }
+
+  [data-usage-series="model-8"] {
+    --usage-color: var(--rex-usage-model-8);
+  }
+
+  [data-usage-series="model-9"] {
+    --usage-color: var(--rex-usage-model-9);
+  }
+
+  [data-usage-series="model-10"] {
+    --usage-color: var(--rex-usage-model-10);
+  }
+
+  [data-usage-series="model-11"] {
+    --usage-color: var(--rex-usage-model-11);
+  }
+
+  [data-usage-series="model-12"] {
+    --usage-color: var(--rex-usage-model-12);
+  }
+
+  [data-usage-series="model-13"] {
+    --usage-color: var(--rex-usage-model-13);
+  }
+
+  [data-usage-series="model-14"] {
+    --usage-color: var(--rex-usage-model-14);
+  }
+
+  [data-usage-series="model-15"] {
+    --usage-color: var(--rex-usage-model-15);
   }
 
   .rex-usage-mark {

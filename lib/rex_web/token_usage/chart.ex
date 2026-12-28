@@ -13,13 +13,13 @@ defmodule RexWeb.TokenUsage.Chart do
   @gap 2
   @min_segment 1
   # As many as there are colours for models.
-  @model_slots 5
+  @model_slots 15
   # So there are two to five grid lines, with the one at zero.
   @max_steps 4
 
   @typedoc """
-  What has a colour of its own: a harness, `"model-1"` to `"model-5"`, or `"other"` for
-  what is drawn together.
+  What has a colour of its own: a harness, `"model-1"` to `"model-15"`, or `"other"` for
+  additional models or grouped unknown harnesses.
   """
   @type series :: String.t()
 
@@ -52,7 +52,6 @@ defmodule RexWeb.TokenUsage.Chart do
           bar_seconds: pos_integer(),
           grid: [%{value: non_neg_integer(), y: float()}],
           legend: [{series(), label :: String.t()}],
-          totals: %{series() => non_neg_integer()} | nil,
           models: [model_total()] | nil,
           bars: [bar()]
         }
@@ -73,43 +72,40 @@ defmodule RexWeb.TokenUsage.Chart do
         %{start: bar.start, all: bar.all, rows: rows, series: series(bar.harnesses, folded)}
       end
 
-    draw(bars, bar_seconds, legend(names, folded), nil, nil)
+    draw(bars, bar_seconds, legend(names, folded), nil)
   end
 
   @doc """
   The chart for the `model_bars` of `Summary.combine/2`, or `nil`.
 
-  The models with the most usage in the whole timeframe have a colour of their own, and the
-  others are drawn together. `slots` are those of the chart before, or `%{}`: a model keeps
-  its colour as long as it is among the first.
+  Every model with usage is shown individually, ordered by usage in the whole timeframe.
+  The models with the most usage have a colour of their own, and any beyond that share the
+  neutral colour while keeping their own bars, legend entries and table rows. `slots` are
+  those of the chart before, or `%{}`: a model keeps its colour as long as it is among the
+  first.
   """
   @spec build_models([map()], pos_integer() | nil, slots()) :: {t() | nil, slots()}
   def build_models(bars, bar_seconds, slots) do
     totals = bars |> Enum.flat_map(& &1.models) |> Summary.sum_by_key()
 
-    ranked =
-      for {model, %{usage: usage}} when usage > 0 <- totals, do: {model, usage}
+    ordered =
+      for({model, %{usage: usage}} when usage > 0 <- totals, do: {model, usage})
+      |> Enum.sort_by(fn {model, usage} -> {-usage, model} end)
+      |> Enum.map(&elem(&1, 0))
 
-    ranked = Enum.sort_by(ranked, fn {model, usage} -> {-usage, model} end)
-    {top, rest} = ranked |> Enum.map(&elem(&1, 0)) |> Enum.split(@model_slots)
+    top = Enum.take(ordered, @model_slots)
     slots = slots(slots, top)
     series = Map.new(slots, fn {slot, model} -> {model, "model-#{slot}"} end)
-    own = for model <- top, do: {series[model], model_label(model, totals)}
-    legend = own ++ other_models(rest, totals)
+    series_of = fn model -> if(model in top, do: series[model], else: "other") end
+    labels = Map.new(totals, fn {model, _} -> {model, model_label(model, totals)} end)
+    legend = for model <- ordered, do: {series_of.(model), labels[model]}
 
     bars =
       for bar <- bars do
-        by_series =
-          bar.models
-          |> Enum.map(fn {model, counts} ->
-            {if(model in top, do: series[model], else: "other"), counts}
-          end)
-          |> Summary.sum_by_key()
-
         rows =
-          for {name, label} <- legend,
-              counts = by_series[name],
-              do: {name, label, counts}
+          for model <- ordered,
+              counts = bar.models[model],
+              do: {series_of.(model), labels[model], counts}
 
         %{
           start: bar.start,
@@ -118,13 +114,6 @@ defmodule RexWeb.TokenUsage.Chart do
           series: for({name, _, %{usage: usage}} when usage > 0 <- rows, do: {name, usage})
         }
       end
-
-    by_series =
-      ranked
-      |> Enum.map(fn {model, usage} -> {Map.get(series, model, "other"), usage} end)
-      |> Enum.reduce(%{}, fn {name, usage}, sums ->
-        Map.update(sums, name, usage, &(&1 + usage))
-      end)
 
     models =
       totals
@@ -137,13 +126,13 @@ defmodule RexWeb.TokenUsage.Chart do
       |> Enum.map(fn {model, counts} ->
         %{
           model: model,
-          series: if(model in top, do: series[model], else: "other"),
-          label: model_label(model, totals),
+          series: series_of.(model),
+          label: labels[model],
           counts: counts
         }
       end)
 
-    {draw(bars, bar_seconds, legend, by_series, models), slots}
+    {draw(bars, bar_seconds, legend, models), slots}
   end
 
   # A model that comes new takes a free colour, or else that of one no longer drawn.
@@ -157,10 +146,6 @@ defmodule RexWeb.TokenUsage.Chart do
     end)
   end
 
-  defp other_models([], _totals), do: []
-  defp other_models([model], totals), do: [{"other", model_label(model, totals)}]
-  defp other_models(models, _totals), do: [{"other", "Other (#{length(models)} models)"}]
-
   # With the harness where the name alone doesn't tell.
   defp model_label({harness, name}, totals) do
     shared? = Enum.any?(totals, fn {{other, n}, _} -> n == name and other != harness end)
@@ -173,7 +158,7 @@ defmodule RexWeb.TokenUsage.Chart do
   end
 
   # Each bar has its `series` with their usage, from the bottom up.
-  defp draw(bars, bar_seconds, legend, totals, models) do
+  defp draw(bars, bar_seconds, legend, models) do
     case bars |> Enum.map(& &1.all.usage) |> Enum.max(fn -> 0 end) do
       0 ->
         nil
@@ -191,7 +176,6 @@ defmodule RexWeb.TokenUsage.Chart do
               do: %{value: n * step, y: round_px(@height - @height * n / steps)}
             ),
           legend: legend,
-          totals: totals,
           models: models,
           bars: place(bars, bar_seconds, step * steps)
         }
@@ -257,15 +241,16 @@ defmodule RexWeb.TokenUsage.Chart do
     gaps = @gap * (length(values) - 1)
     # A bar that is too low for its parts and gaps is drawn a bit higher.
     space = max(@height * Enum.sum(values) / top - gaps, @min_segment * length(values))
-    last = List.last(names)
+    last = length(names) - 1
 
     {segments, _bottom} =
       names
       |> Enum.zip(share(values, space))
-      |> Enum.map_reduce(@height, fn {name, height}, bottom ->
+      |> Enum.with_index()
+      |> Enum.map_reduce(@height, fn {{name, height}, index}, bottom ->
         y = bottom - height
 
-        {%{series: name, y: round_px(y), height: round_px(height), top?: name == last}, y - @gap}
+        {%{series: name, y: round_px(y), height: round_px(height), top?: index == last}, y - @gap}
       end)
 
     segments

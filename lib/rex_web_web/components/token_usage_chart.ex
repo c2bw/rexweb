@@ -104,14 +104,14 @@ defmodule RexWebWeb.TokenUsageChart do
     ~H"""
     <div inert={@inert} class={@inert && "opacity-35"}>
       <div data-usage-legend class="mb-2 flex flex-wrap gap-x-3.5 gap-y-1 rex-text-secondary">
-        <span :for={{series, label} <- @chart.legend} class="break-all">
+        <span :for={{series, label, total} <- legend_items(@chart)} class="break-all">
           <span class="rex-usage-mark" data-usage-series={series} aria-hidden="true" />{label}
           <span
-            :if={@chart.totals}
+            :if={total}
             class="font-semibold tabular-nums"
-            title={"#{Format.exact(@chart.totals[series])} tokens"}
+            title={"#{Format.exact(total)} tokens"}
           >
-            {Format.short(@chart.totals[series])}
+            {Format.short(total)}
           </span>
         </span>
         <span class="ml-auto rex-text-muted">Tokens per {@unit}</span>
@@ -174,6 +174,15 @@ defmodule RexWebWeb.TokenUsageChart do
       </div>
     </div>
     """
+  end
+
+  defp legend_items(%{models: models}) when is_list(models) do
+    for %{series: series, label: label, counts: %{usage: usage}} when usage > 0 <- models,
+        do: {series, label, usage}
+  end
+
+  defp legend_items(%{legend: legend}) do
+    for {series, label} <- legend, do: {series, label, nil}
   end
 
   attr :id, :string, required: true

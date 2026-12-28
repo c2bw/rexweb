@@ -490,19 +490,33 @@ defmodule RexWebWeb.TokenUsageDrawerTest do
       refute has_element?(view, "#token-usage-without-models")
     end
 
-    test "lists every model in the table, including those folded into Other in the chart", %{
+    test "shows every model individually in both chart and table without grouping into Other", %{
       conn: conn
     } do
       view = open(conn, [hd(@two)])
-      models = for {name, n} <- Enum.zip(~w(m1 m2 m3 m4 m5 m6 m7), 7..1//-1), do: {name, n * 10}
+      models = for i <- 1..17, do: {"m#{i}", (18 - i) * 10}
       answer(view, "1h", box: with_models("1h", models))
 
-      assert text(view, "#{@models} [data-usage-legend]") =~ "Other (2 models)"
+      legend = text(view, "#{@models} [data-usage-legend]")
+      refute legend =~ "Other"
+      assert legend =~ "m1 5.1k"
+      assert legend =~ "m15 900"
+      assert legend =~ "m16 600"
+      assert legend =~ "m17 300"
+
+      expected_series = for(i <- 1..15, do: "model-#{i}") ++ ["other", "other"]
+
+      assert attributes(
+               view,
+               "#{@models} [data-usage-legend] [data-usage-series]",
+               "data-usage-series"
+             ) == expected_series
 
       assert attributes(view, "#{@models_table} tbody [data-usage-series]", "data-usage-series") ==
-               ~w(model-1 model-2 model-3 model-4 model-5 other other)
+               expected_series
 
-      assert text(view, "#{@models_table} tbody") =~ "m6 600 600 0 0 m7 300 300 0 0"
+      assert text(view, "#{@models_table} tbody") =~
+               "m15 900 900 0 0 m16 600 600 0 0 m17 300 300 0 0"
     end
 
     test "keeps colours and stays while another timeframe loads, clearing old table numbers", %{

@@ -133,7 +133,6 @@ defmodule RexWeb.TokenUsageChartTest do
     {chart, slots} = build_models([[{"a", 1}, {"b", 9}], [{"a", 5}], [], [{"b", 0}]])
     assert slots == %{1 => {"claude", "b"}, 2 => {"claude", "a"}}
     assert chart.legend == [{"model-1", "b"}, {"model-2", "a"}]
-    assert chart.totals == %{"model-1" => 9, "model-2" => 6}
 
     assert chart.models == [
              %{
@@ -160,30 +159,25 @@ defmodule RexWeb.TokenUsageChartTest do
     assert {empty.segments, empty.rows, zero.segments, zero.rows} == {[], [], [], []}
   end
 
-  test "models beyond the first five are drawn together" do
-    seven = for {name, usage} <- Enum.zip(~w(a b c d e f g), 7..1//-1), do: {name, usage * 10}
-    {chart, _} = build_models([seven, [{"f", 5}]])
-    assert Enum.map(chart.legend, &elem(&1, 1)) == ~w(a b c d e) ++ ["Other (2 models)"]
-    assert chart.totals["other"] == 35
+  test "every model is shown individually without grouping into Other" do
+    seventeen =
+      for {index, usage} <- Enum.zip(1..17, 17..1//-1),
+          do: {"m#{index}", usage * 10}
 
-    assert Enum.map(chart.models, &{&1.series, &1.label, &1.counts.usage}) == [
-             {"model-1", "a", 70},
-             {"model-2", "b", 60},
-             {"model-3", "c", 50},
-             {"model-4", "d", 40},
-             {"model-5", "e", 30},
-             {"other", "f", 25},
-             {"other", "g", 10}
-           ]
+    {chart, _} = build_models([seventeen, [{"m16", 5}]])
+    assert Enum.map(chart.legend, &elem(&1, 1)) == for(i <- 1..17, do: "m#{i}")
+
+    assert Enum.map(chart.models, &{&1.series, &1.label, &1.counts.usage}) ==
+             for(i <- 1..15, do: {"model-#{i}", "m#{i}", (18 - i) * 10}) ++
+               [{"other", "m16", 25}, {"other", "m17", 10}]
 
     [first, second] = chart.bars
+    assert length(first.segments) == 17
+    assert Enum.count(first.segments, & &1.top?) == 1
+    assert List.last(first.segments).top?
     assert List.last(first.segments).series == "other"
-    assert {"other", "Other (2 models)", %{usage: 30, cache_read: 14}} = List.last(first.rows)
-    assert [%{series: "other"}] = second.segments
-
-    # One is drawn under its own name.
-    {chart, _} = build_models([Enum.take(seven, 6)])
-    assert List.last(chart.legend) == {"other", "f"}
+    assert {"other", "m17", %{usage: 10, cache_read: 7}} = List.last(first.rows)
+    assert [%{series: "other", top?: true}] = second.segments
   end
 
   test "a model keeps its colour, and a new one takes a free one" do
@@ -196,11 +190,11 @@ defmodule RexWeb.TokenUsageChartTest do
     {chart, slots} = build_models([[{"b", 1}]], slots)
     assert chart.legend == [{"model-2", "b"}]
 
-    six = for name <- ~w(f a b c d), do: {name, 1}
-    {chart, slots} = build_models([six], slots)
-    assert {"model-5", "f"} in chart.legend
-    assert {"model-2", "b"} in chart.legend
-    assert map_size(slots) == 5
+    fifteen = for i <- 1..15, do: {"m#{i}", 16 - i}
+    {chart, slots} = build_models([fifteen], slots)
+    assert {"model-6", "m1"} in chart.legend
+    assert {"model-1", "m11"} in chart.legend
+    assert map_size(slots) == 15
 
     assert build_models([], slots) == {nil, slots}
     assert build_models([[], [{"a", 0}]], slots) == {nil, slots}
