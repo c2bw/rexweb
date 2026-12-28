@@ -830,10 +830,11 @@ test("keeps a typed token_flow token only in its field", async ({ page }) => {
 });
 
 test("shows the token rate in the top bar and opens its drawer", async ({ page }) => {
+  let claude = { input: 151.2, output: 28.5 };
   const tokenFlow = createServer((request, response) => {
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify({
-      at: 1, rates: { claude: { input: 151.2, output: 28.5 }, codex: { input: 19.75, output: 3.5 } },
+      at: 1, rates: { claude, codex: { input: 19.75, output: 3.5 } },
       readers: { claude: { state: "ok" } }, store: { state: "ok" }, importing: false,
     }));
   });
@@ -875,14 +876,39 @@ test("shows the token rate in the top bar and opens its drawer", async ({ page }
     await expect(drawer).toHaveCount(0);
     await expect(button).toBeFocused();
 
-    for (const width of [640, 768, 1024]) {
-      await page.setViewportSize({ width, height: 800 });
-      await expect(button).toBeVisible();
-      const signOut = await page.getByTestId("logout-btn").boundingBox();
-      expect(signOut.x + signOut.width).toBeLessThanOrEqual(width);
-      const [logo, rate] = await Promise.all([page.locator("header img").boundingBox(), button.boundingBox()]);
-      expect(logo.x + logo.width).toBeLessThanOrEqual(rate.x);
+    claude = { input: 12_400, output: 12_400 };
+    await expect(button).toHaveText(/↑\s*12\.4k\s*↓\s*12\.4k/, { timeout: 15_000 });
+    // The backend of this test has no agents, so the pills are put in here, with the classes
+    // that the button gets beside them. A component test checks those.
+    const pillClasses = [
+      null,
+      ["hidden md:inline-flex", "hidden xl:inline"],
+      ["hidden min-[850px]:max-lg:inline-flex xl:inline-flex", "hidden xl:inline"],
+    ];
+    for (const [count, classes] of pillClasses.entries()) {
+      for (const width of [640, 768, 1024, 1280]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.evaluate(([count, classes]) => {
+          document.querySelector("#test-pills")?.remove();
+          if (!count) return;
+          const button = document.querySelector("#open-token-usage");
+          button.className = button.className.replace(/ hidden .*$/, " " + classes[0]);
+          button.lastElementChild.className = classes[1];
+          const pill = (text) => `<button class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium"><span class="size-1.5 rounded-full"></span>${text}</button>`;
+          button.insertAdjacentHTML("beforebegin",
+            `<div id="test-pills" class="hidden sm:flex items-center gap-1 mr-0.5">${["12 attention", "12 working"].slice(0, count).map(pill).join("")}</div>`);
+        }, [count, classes]);
+        const right = await page.getByTestId("logout-btn").evaluate((el) => el.getBoundingClientRect().right);
+        expect(right, `${count} pills at ${width}`).toBeLessThanOrEqual(width);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        if (count === 0) {
+          await expect(button).toBeVisible();
+          const [logo, rate] = await Promise.all([page.locator("header img").boundingBox(), button.boundingBox()]);
+          expect(logo.x + logo.width).toBeLessThanOrEqual(rate.x);
+        }
+      }
     }
+    await page.evaluate(() => document.querySelector("#test-pills").remove());
 
     await page.setViewportSize({ width: 639, height: 800 });
     await expect(button).toBeHidden();

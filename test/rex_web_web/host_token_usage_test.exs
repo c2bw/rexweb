@@ -278,6 +278,31 @@ defmodule RexWebWeb.HostTokenUsageTest do
       refute_token(view)
     end
 
+    test "does nothing while no form is open", %{view: view} do
+      save_host(@url)
+      edit(view)
+      # Another tab removes the host while this tab's save is on its way.
+      :ok = HostRegistry.remove_profile(@id)
+      refute has_element?(view, @form)
+      before = render(view)
+
+      host = %{
+        "id" => @id,
+        "name" => "Box",
+        "kind" => "local_unix",
+        "socket_path" => "/tmp/box.sock",
+        "token_flow_url" => @url,
+        "token_flow_token" => @token
+      }
+
+      for params <- [%{"host" => host}, %{"host" => host, "test_token_flow" => "true"}] do
+        render_hook(view, "save_host_profile", params)
+        assert {:error, _} = HostRegistry.fetch(@id)
+        assert render(view) == before
+        refute_token(view)
+      end
+    end
+
     test "a blank token keeps the saved one", %{view: view} do
       save_host(@url)
       edit(view)

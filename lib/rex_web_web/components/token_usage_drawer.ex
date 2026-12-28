@@ -46,6 +46,8 @@ defmodule RexWebWeb.TokenUsageDrawer do
   attr :open, :boolean, required: true
   attr :now, :any, required: true, doc: "see `RexWebWeb.WorkspaceLive.TokenUsageRate`"
 
+  attr :down?, :boolean, default: false, doc: "whether the service is down"
+
   def token_usage_drawer(assigns) do
     ~H"""
     <div
@@ -88,7 +90,15 @@ defmodule RexWebWeb.TokenUsageDrawer do
             </button>
           </div>
 
-          <section :if={@now} aria-labelledby="token-usage-now-heading" class="space-y-2">
+          <p :if={@down?} class="rex-card rounded-xl px-4 py-6 text-center">
+            Token usage isn't available right now.
+          </p>
+
+          <section
+            :if={@now && not @down?}
+            aria-labelledby="token-usage-now-heading"
+            class="space-y-2"
+          >
             <h3
               id="token-usage-now-heading"
               class="text-xs font-semibold uppercase tracking-wider rex-text-muted"
@@ -118,7 +128,7 @@ defmodule RexWebWeb.TokenUsageDrawer do
   defp number(:unknown, _direction), do: "–"
   defp number(now, direction), do: Map.fetch!(now, direction)
 
-  defp label(:unknown), do: "Token usage: no host answers. Open details."
+  defp label(:unknown), do: "Token usage: no rates yet. Open details."
 
   defp label(now),
     do: "Token usage: #{now.input} tokens per second in, #{now.output} out. Open details."

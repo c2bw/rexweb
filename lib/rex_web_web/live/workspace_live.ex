@@ -42,7 +42,12 @@ defmodule RexWebWeb.WorkspaceLive do
   @script_events ScriptHandlers.events()
   @host_events HostHandlers.events()
   # `render/1` derives nothing from these.
-  @token_usage_assigns [:token_usage_now, :token_usage_problems, :token_usage_form]
+  @token_usage_assigns [
+    :token_usage_now,
+    :token_usage_down?,
+    :token_usage_problems,
+    :token_usage_form
+  ]
 
   @impl true
   def mount(params, _session, socket) do
@@ -2743,7 +2748,11 @@ defmodule RexWebWeb.WorkspaceLive do
         server_version={@server_version}
       />
 
-      <.token_usage_drawer open={@active_panel == :token_usage} now={@token_usage_now} />
+      <.token_usage_drawer
+        open={@active_panel == :token_usage}
+        now={@token_usage_now}
+        down?={@token_usage_down?}
+      />
 
       <.forwards_and_transfers_modal
         open={@active_panel == :forwards}

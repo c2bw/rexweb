@@ -4,8 +4,9 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageRate do
 
   Assigns, which change only if something looks different:
 
-    * `:token_usage_now` - the present rates as text, `:unknown` if there are none, or `nil`
-      if no host has a token_flow
+    * `:token_usage_now` - the present rates as text, `:unknown` if there are none or the
+      service is down, or `nil` if no host has a token_flow
+    * `:token_usage_down?` - whether the service is down
     * `:token_usage_problems` - see `TokenUsageHandlers.problems/1`
 
   The snapshot itself is private to the socket, together with the only timer, which removes
@@ -21,7 +22,8 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageRate do
   @type now :: %{input: String.t(), output: String.t()} | :unknown | nil
 
   @doc "Before the first snapshot."
-  def init(socket), do: assign(socket, token_usage_now: nil, token_usage_problems: %{})
+  def init(socket),
+    do: assign(socket, token_usage_now: nil, token_usage_down?: false, token_usage_problems: %{})
 
   @doc "Follows the service from now on."
   def subscribe(socket) do
@@ -46,6 +48,7 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageRate do
     |> put_private(:token_usage, %{snapshot: snapshot, timer: start_timer(snapshot.expires_at)})
     |> assign(
       token_usage_now: now(snapshot),
+      token_usage_down?: snapshot.configured? == :unknown,
       token_usage_problems: TokenUsageHandlers.problems(snapshot)
     )
   end

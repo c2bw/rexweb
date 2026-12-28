@@ -42,7 +42,7 @@ defmodule RexWeb.TokenUsage.Service do
   @settings_topic "token_usage_settings"
   @ranges Usage.ranges()
   @call_timeout 5_000
-  @nothing %{configured?: false, rates: nil, expires_at: nil, hosts: []}
+  @unknown %{configured?: :unknown, rates: nil, expires_at: nil, hosts: []}
 
   @defaults [
     client: Client,
@@ -76,7 +76,7 @@ defmodule RexWeb.TokenUsage.Service do
 
   @typedoc "`expires_at` is the first of the `rates_until`, in milliseconds of monotonic time."
   @type snapshot :: %{
-          configured?: boolean(),
+          configured?: boolean() | :unknown,
           rates: Now.rate() | nil,
           expires_at: integer() | nil,
           hosts: [host()]
@@ -92,15 +92,15 @@ defmodule RexWeb.TokenUsage.Service do
   def topic, do: @topic
 
   @doc """
-  The present state of all configured hosts, without URLs and tokens. It is empty while the
-  service is down.
+  The present state of all configured hosts, without URLs and tokens. While the service is
+  down, `configured?` is `:unknown`, which isn't the same as no host.
 
   `rates` holds what was fetched in the last 30 seconds, also if the host fails now, and is
   `nil` if there is nothing so new.
   """
   @spec snapshot(GenServer.server()) :: snapshot()
   def snapshot(server \\ __MODULE__),
-    do: call(server, :snapshot, @call_timeout, @nothing)
+    do: call(server, :snapshot, @call_timeout, @unknown)
 
   @doc "The snapshot without the rates that are too old by now, for when no new one arrives."
   @spec expire(snapshot(), integer()) :: snapshot()
@@ -112,7 +112,7 @@ defmodule RexWeb.TokenUsage.Service do
           else: host
       end)
 
-    snapshot_of(hosts)
+    %{snapshot_of(hosts) | configured?: snapshot.configured?}
   end
 
   @doc """
@@ -230,6 +230,7 @@ defmodule RexWeb.TokenUsage.Service do
 
     state
     |> stop_overdue(now)
+    |> stop_unwatched(now)
     |> start_due(now)
     |> publish(now)
     |> send_to_watchers(now)
@@ -358,6 +359,21 @@ defmodule RexWeb.TokenUsage.Service do
 
     Enum.each(late, &answer_test(&1, {:error, :timeout}))
     %{state | tests: waiting}
+  end
+
+  # A range that nobody watches any more would keep its URL from one that somebody waits for.
+  defp stop_unwatched(state, now) do
+    waiting =
+      for {_, source, kind, fetch} <- wanted(state), kind != :now, fetch.due_at <= now do
+        source.settings.url
+      end
+
+    unwatched =
+      for {pid, %{test: nil, kind: kind, url: url}} <- state.jobs,
+          kind != :now and not watched?(state, kind) and url in waiting,
+          do: pid
+
+    Enum.reduce(unwatched, state, &(&2 |> stop_job(&1) |> elem(1)))
   end
 
   defp start_due(state, now) do
@@ -540,7 +556,12 @@ defmodule RexWeb.TokenUsage.Service do
 
       _ ->
         state = remove_watcher(state, pid, now)
-        state = if watched?(state, range), do: state, else: open_range(state, range, now)
+
+        state =
+          if watched?(state, range),
+            do: retry_failed(state, range, now),
+            else: open_range(state, range, now)
+
         put_in(state.watchers[pid], {range, Process.monitor(pid)})
     end
   end
@@ -568,9 +589,7 @@ defmodule RexWeb.TokenUsage.Service do
         fetch =
           case fetch.result do
             {:ok, _} when now - fetch.at >= state.config.max_cache_age_ms -> new_fetch(now)
-            # Somebody wants to see it now, so it isn't left waiting after failures.
-            {:error, _} -> %{fetch | due_at: now}
-            _ -> fetch
+            _ -> retry_if_failed(fetch, now)
           end
 
         {key, put_in(source.fetches[range], fetch)}
@@ -579,6 +598,19 @@ defmodule RexWeb.TokenUsage.Service do
     ranges = Map.put(state.ranges, range, %{unwatched_at: nil, sent_at: nil, changed?: false})
     %{state | sources: sources, ranges: ranges}
   end
+
+  defp retry_failed(state, range, now) do
+    sources =
+      Map.new(state.sources, fn {key, source} ->
+        {key, update_in(source.fetches[range], &retry_if_failed(&1, now))}
+      end)
+
+    %{state | sources: sources}
+  end
+
+  # Somebody has just opened it, so it isn't left waiting after failures.
+  defp retry_if_failed(%{result: {:error, _}} = fetch, now), do: %{fetch | due_at: now}
+  defp retry_if_failed(fetch, _now), do: fetch
 
   defp watched?(state, range), do: match?(%{^range => %{unwatched_at: nil}}, state.ranges)
 

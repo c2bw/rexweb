@@ -698,6 +698,65 @@ defmodule RexWeb.TokenUsageServiceTest do
       refute_receive {:asked, _, _, _, _}, 100
     end
 
+    test "asks at once for a second drawer on a range that failed", ctx do
+      add(ctx, "a", AskTest.url("a"))
+      service = start(ctx, client: AskTest, interval_ms: 60_000)
+      one = drawer(service, "1h")
+      answer("a", :now, now_reply())
+      answer("a", "1h", {:error, :unavailable})
+      assert_receive {^one, {:token_usage, "1h", %{"a" => %{result: {:error, _}}}}}, 3_000
+
+      two = drawer(service, "1h")
+      assert_receive {:asked, "a", "1h", pid, _}, 3_000
+      # A third one doesn't ask twice at once.
+      drawer(service, "1h")
+      refute_receive {:asked, _, _, _, _}, 100
+      send(pid, {:reply, usage_reply("1h")})
+
+      for drawer <- [one, two],
+          do:
+            assert_receive({^drawer, {:token_usage, "1h", %{"a" => %{result: {:ok, _}}}}}, 3_000)
+
+      # Good results are shared.
+      drawer(service, "1h")
+      refute_receive {:asked, _, _, _, _}, 100
+    end
+
+    test "stops a request that nobody waits for if another range does", ctx do
+      add(ctx, "a", AskTest.url("a"))
+      service = start(ctx, client: AskTest, interval_ms: 60_000)
+      :ok = Service.watch("1y", service)
+      answer("a", :now, now_reply())
+      assert_receive {:asked, "a", "1y", old, _}, 3_000
+      monitor = Process.monitor(old)
+
+      # Somebody may come back to it, and nothing else waits for this host.
+      :ok = Service.unwatch(service)
+      refute_receive {:DOWN, ^monitor, _, _, _}, 100
+
+      :ok = Service.watch("1h", service)
+      assert_receive {:DOWN, ^monitor, _, _, :killed}, 1_000
+      answer("a", "1h", usage_reply("1h"))
+      assert_receive {:token_usage, "1h", %{"a" => %{result: {:ok, _}}}}, 3_000
+
+      # It isn't taken for a failure.
+      :ok = Service.watch("1y", service)
+      assert_receive {:token_usage, "1y", %{"a" => %{result: :pending}}}, 3_000
+      answer("a", "1y", usage_reply("1y"))
+    end
+
+    test "never stops a request that another drawer waits for", ctx do
+      add(ctx, "a", AskTest.url("a"))
+      service = start(ctx, client: AskTest, interval_ms: 60_000)
+      drawer(service, "1y")
+      answer("a", :now, now_reply())
+      assert_receive {:asked, "a", "1y", pid, _}, 3_000
+      drawer(service, "1h")
+      refute_receive {:asked, _, _, _, _}, 100
+      send(pid, {:reply, usage_reply("1y")})
+      answer("a", "1h", usage_reply("1h"))
+    end
+
     test "gives the error of a host that fails after a success, and new numbers later", ctx do
       add(ctx, "a", AskTest.url("a"))
       service = start(ctx, client: AskTest, interval_ms: 100)
@@ -846,7 +905,10 @@ defmodule RexWeb.TokenUsageServiceTest do
   test "without the service nothing crashes" do
     down = :no_such_usage_service
     settings = %Settings{host_id: "a", url: "http://a", token: Secret.wrap("t"), source: :saved}
-    assert Service.snapshot(down) == %{configured?: false, rates: nil, expires_at: nil, hosts: []}
+    # Whether a host is configured can't be known then, which isn't the same as none.
+    unknown = %{configured?: :unknown, rates: nil, expires_at: nil, hosts: []}
+    assert Service.snapshot(down) == unknown
+    assert Service.expire(unknown) == unknown
     assert Service.watch("1h", down) == :ok
     assert Service.unwatch(down) == :ok
     assert Service.test(settings, down) == {:error, :service_down}
@@ -936,7 +998,7 @@ defmodule RexWeb.TokenUsageServiceCrashTest do
     :ok = Phoenix.PubSub.subscribe(RexWeb.PubSub, Service.topic())
     kill_until_off(Keeper, Service)
     assert children() == before
-    assert Service.snapshot().configured? == false
+    assert Service.snapshot().configured? == :unknown
     assert Service.watch("1h") == :ok
 
     flush()

@@ -126,6 +126,11 @@ defmodule RexWebWeb.WorkspaceLive.HostHandlers do
      |> assign(:host_form, to_form(params, as: :host))}
   end
 
+  # The form was closed while this was on its way, as after a removal in another tab. Saving
+  # would add the host again.
+  def handle_event("save_host_profile", _params, %{assigns: %{host_form_open: false}} = socket),
+    do: {:noreply, socket}
+
   # The Test button of the usage fields sends the form too.
   def handle_event("save_host_profile", %{"host" => params, "test_token_flow" => _}, socket)
       when is_map(params) do

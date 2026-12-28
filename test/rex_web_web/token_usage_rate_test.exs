@@ -9,7 +9,7 @@ defmodule RexWebWeb.TokenUsageRateTest do
   @ids ["rate-a", "rate-b", "rate-c"]
   @button "#open-token-usage"
   @drawer "#token-usage-drawer"
-  @no_answer "Token usage: no host answers. Open details."
+  @no_rates "Token usage: no rates yet. Open details."
 
   setup %{conn: conn} do
     password = "usage-rate-#{System.unique_integer([:positive])}"
@@ -140,7 +140,7 @@ defmodule RexWebWeb.TokenUsageRateTest do
       refute has_element?(view, @button)
       show(view, [host("rate-a", nil)])
       assert shown(view) == "↑ – ↓ – tok/s"
-      assert name(view) == @no_answer
+      assert name(view) == @no_rates
       send(view.pid, {:token_usage_snapshot, %{snapshot([]) | configured?: false}})
       refute has_element?(view, @button)
     end
@@ -156,6 +156,50 @@ defmodule RexWebWeb.TokenUsageRateTest do
       refute has_element?(view, "#{@button}[role], #{@button} [role]")
       # Directly left of "Custom scripts".
       assert has_element?(view, "#{@button} + #open-custom-scripts")
+    end
+  end
+
+  describe "beside the activity pills" do
+    # Both pills need the most space, so the button goes first where it is narrow.
+    test "the button and its unit show only where there is space" do
+      now = %{input: "12.4k", output: "12.4k"}
+
+      for {pills, button, unit} <- [
+            {0, "hidden sm:inline-flex", "hidden md:inline"},
+            {1, "hidden md:inline-flex", "hidden xl:inline"},
+            {2, "hidden min-[850px]:max-lg:inline-flex xl:inline-flex", "hidden xl:inline"}
+          ] do
+        html =
+          (&RexWebWeb.TokenUsageDrawer.token_usage_button/1)
+          |> render_component(now: now, pills: pills)
+          |> LazyHTML.from_fragment()
+
+        [classes] = html |> LazyHTML.query("button") |> LazyHTML.attribute("class")
+        assert String.ends_with?(classes, " " <> button)
+        assert classes |> String.split() |> Enum.count(&(&1 =~ "hidden")) == 1
+
+        assert html |> LazyHTML.query("button > span:last-child") |> LazyHTML.attribute("class") ==
+                 [unit]
+      end
+    end
+  end
+
+  describe "while the service is down" do
+    @unknown %{configured?: :unknown, rates: nil, expires_at: nil, hosts: []}
+
+    test "there are dashes, and nobody is told to add an address", %{conn: conn} do
+      view = open(conn)
+      send(view.pid, {:token_usage_snapshot, @unknown})
+      assert shown(view) == "↑ – ↓ – tok/s"
+      assert name(view) == @no_rates
+      view |> element(@button) |> render_click()
+      assert shown(view, @drawer) =~ "Token usage isn't available right now."
+      refute shown(view, @drawer) =~ "token_flow address"
+      refute has_element?(view, "#{@drawer} button[phx-value-panel='activity']")
+
+      # It is back, and has no host.
+      send(view.pid, :token_usage_started)
+      assert shown(view, @drawer) =~ "No host has a token_flow address yet."
     end
   end
 
