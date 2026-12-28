@@ -119,6 +119,10 @@ defmodule RexWeb.Actions.Dispatcher do
     {:ok, %{action_id: "workspace.forwards", ui_effect: {:open_panel, :forwards}}}
   end
 
+  defp execute(%Action{id: "workspace.token_usage"}, _args, _ctx, _ctrl, _mod) do
+    {:ok, %{action_id: "workspace.token_usage", ui_effect: {:open_panel, :token_usage}}}
+  end
+
   defp execute(%Action{id: "workspace.toggle_sidebar"}, _args, _ctx, _ctrl, _mod) do
     {:ok, %{action_id: "workspace.toggle_sidebar", ui_effect: :toggle_sidebar}}
   end

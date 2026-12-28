@@ -14,6 +14,8 @@ case System.fetch_env!("REXWEB_E2E_MODE") do
   "offline" ->
     {:ok, _} = RexWeb.BrowserBackend.start_link()
     Application.put_env(:rex_web, :rex_backend, RexWeb.BrowserBackend)
+    # Asks only the servers that a test starts itself.
+    Application.put_env(:rex_web, :token_usage_poll_enabled, true)
 
   "live" ->
     Application.put_env(:rex_web, :rex_backend, RexWeb.RexBackend.SDK)

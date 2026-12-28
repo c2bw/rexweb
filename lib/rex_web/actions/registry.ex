@@ -398,6 +398,14 @@ defmodule RexWeb.Actions.Registry do
         validate_args: &no_args/2
       },
       %Action{
+        id: "workspace.token_usage",
+        group: :workspace,
+        title: "Open Token Usage",
+        description: "See how many tokens the coding harnesses on your hosts use",
+        availability: fn _ctx -> :available end,
+        validate_args: &no_args/2
+      },
+      %Action{
         id: "workspace.toggle_sidebar",
         group: :workspace,
         title: "Toggle Sessions Sidebar",

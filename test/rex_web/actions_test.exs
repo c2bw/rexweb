@@ -116,6 +116,21 @@ defmodule RexWeb.ActionsTest do
              )
   end
 
+  test "opens the token usage drawer at any time" do
+    for ctx <- [sample_context(), sample_context(connection_status: :disconnected)] do
+      assert {:ok, %{ui_effect: {:open_panel, :token_usage}}} =
+               Dispatcher.dispatch("workspace.token_usage", %{"panel" => "forwards"}, ctx, self(),
+                 controller_mod: StubController
+               )
+
+      assert [%{title: "Open Token Usage", group: :workspace, available?: true}] =
+               for(
+                 %{id: "workspace.token_usage"} = entry <- Registry.list_for_palette(ctx),
+                 do: entry
+               )
+    end
+  end
+
   test "enforces server-side availability regardless of client payload" do
     disconnected = sample_context(connection_status: :disconnected)
 

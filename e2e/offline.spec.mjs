@@ -829,6 +829,77 @@ test("keeps a typed token_flow token only in its field", async ({ page }) => {
   }
 });
 
+test("shows the token rate in the top bar and opens its drawer", async ({ page }) => {
+  const tokenFlow = createServer((request, response) => {
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({
+      at: 1, rates: { claude: { input: 151.2, output: 28.5 }, codex: { input: 19.75, output: 3.5 } },
+      readers: { claude: { state: "ok" } }, store: { state: "ok" }, importing: false,
+    }));
+  });
+  await new Promise((done) => tokenFlow.listen(0, "127.0.0.1", done));
+  const button = page.getByRole("button", { name: "Token usage:" });
+  const drawer = page.getByRole("dialog", { name: "Token usage" });
+  const close = drawer.getByRole("button", { name: "Close", exact: true });
+
+  try {
+    await login(page);
+    await connected(page);
+    await expect(button).toHaveCount(0);
+
+    // Without a host the palette opens it, and it leads to the hosts.
+    await page.getByTestId("open-palette-btn").click();
+    await page.locator("#command-palette-dialog input").first().fill("token usage");
+    await page.getByText("Open Token Usage").click();
+    await expect(close).toBeFocused();
+    await drawer.getByRole("button", { name: "Open Hosts & Activity" }).click();
+    await expect(drawer).toHaveCount(0);
+
+    await page.getByTestId("toggle-add-host-btn").click();
+    const form = page.getByTestId("host-profile-form");
+    await form.getByLabel("Connection Kind").selectOption("local_unix");
+    await form.getByLabel("Host ID").fill("e2e-rate");
+    await form.getByLabel("Display Name").fill("Rate");
+    await form.getByLabel("token_flow URL").fill(`http://127.0.0.1:${tokenFlow.address().port}`);
+    await form.getByLabel("Access token").fill("e2e-token-0123456789-0123456789-0123456789");
+    await form.getByLabel("Access token").press("Enter");
+    await expect(form).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    await expect(button).toHaveAccessibleName("Token usage: 171 tokens per second in, 32 out. Open details.");
+    await expect(button).toHaveText(/↑\s*171\s*↓\s*32\s*tok\/s/);
+    await button.click();
+    await expect(drawer).toContainText("Now (last minute)");
+    await expect(close).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveCount(0);
+    await expect(button).toBeFocused();
+
+    for (const width of [640, 768, 1024]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect(button).toBeVisible();
+      const signOut = await page.getByTestId("logout-btn").boundingBox();
+      expect(signOut.x + signOut.width).toBeLessThanOrEqual(width);
+      const [logo, rate] = await Promise.all([page.locator("header img").boundingBox(), button.boundingBox()]);
+      expect(logo.x + logo.width).toBeLessThanOrEqual(rate.x);
+    }
+
+    await page.setViewportSize({ width: 639, height: 800 });
+    await expect(button).toBeHidden();
+    await expect(page.getByTestId(/^pane-status-/).first()).toHaveText("Connected");
+  } finally {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    page.once("dialog", (dialog) => dialog.accept());
+    if (!(await page.getByTestId("remove-host-e2e-rate").isVisible())) {
+      await page.keyboard.press("Escape");
+      await page.getByTestId("open-activity-btn").click({ timeout: 2000 }).catch(() => {});
+    }
+    await page.getByTestId("remove-host-e2e-rate").click({ timeout: 2000 }).catch(() => {});
+    await expect(button).toHaveCount(0);
+    tokenFlow.close();
+  }
+});
+
 test("interactive UI panels: hosts/activity drawer, forwards/downloads, and mobile toolbar", async ({ page }) => {
   await login(page);
   await connected(page);

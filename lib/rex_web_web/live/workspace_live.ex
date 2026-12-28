@@ -12,6 +12,7 @@ defmodule RexWebWeb.WorkspaceLive do
 
   import RexWebWeb.WorkspaceComponents
   import RexWebWeb.CommandPalette
+  import RexWebWeb.TokenUsageDrawer
   import RexWebWeb.WorkspacePanels
   import RexWebWeb.Icons
 
@@ -19,7 +20,6 @@ defmodule RexWebWeb.WorkspaceLive do
   alias RexWeb.Activity.Reducer, as: ActivityReducer
   alias RexWeb.Activity.Service, as: ActivityService
   alias RexWeb.Forwards.Manager, as: ForwardManager
-  alias RexWeb.TokenUsage.Service, as: TokenUsageService
   alias RexWeb.Transfers.Manager, as: TransferManager
 
   alias RexWeb.{
@@ -31,10 +31,18 @@ defmodule RexWebWeb.WorkspaceLive do
     WorkspaceController
   }
 
-  alias RexWebWeb.WorkspaceLive.{HostHandlers, PortDiscovery, ScriptHandlers, TokenUsageHandlers}
+  alias RexWebWeb.WorkspaceLive.{
+    HostHandlers,
+    PortDiscovery,
+    ScriptHandlers,
+    TokenUsageHandlers,
+    TokenUsageRate
+  }
 
   @script_events ScriptHandlers.events()
   @host_events HostHandlers.events()
+  # `render/1` derives nothing from these.
+  @token_usage_assigns [:token_usage_now, :token_usage_problems, :token_usage_form]
 
   @impl true
   def mount(params, _session, socket) do
@@ -116,7 +124,7 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:host_form_kind, "ssh")
       |> assign(:host_form, HostHandlers.blank_host_form())
       |> assign(:token_usage_form, TokenUsageHandlers.blank_form())
-      |> assign(:token_usage_problems, %{})
+      |> TokenUsageRate.init()
       |> assign(:host_test_results, %{})
       |> assign(:ssh_statuses, %{})
       |> put_page_title()
@@ -147,10 +155,8 @@ defmodule RexWebWeb.WorkspaceLive do
 
       Phoenix.PubSub.subscribe(RexWeb.PubSub, ActivityService.topic())
       :ok = HostRegistry.subscribe()
-      Phoenix.PubSub.subscribe(RexWeb.PubSub, TokenUsageService.topic())
-      problems = TokenUsageHandlers.problems(TokenUsageService.snapshot())
 
-      {:ok, socket |> assign(:controller, ctrl) |> assign(:token_usage_problems, problems)}
+      {:ok, socket |> assign(:controller, ctrl) |> TokenUsageRate.subscribe()}
     else
       {:ok, socket}
     end
@@ -350,12 +356,11 @@ defmodule RexWebWeb.WorkspaceLive do
      |> HostHandlers.close_removed_form()}
   end
 
-  def handle_info({:token_usage_snapshot, snapshot}, socket) do
-    {:noreply, assign(socket, :token_usage_problems, TokenUsageHandlers.problems(snapshot))}
-  end
+  def handle_info({:token_usage_snapshot, _snapshot} = message, socket),
+    do: TokenUsageRate.handle_info(message, socket)
 
-  # A snapshot follows.
-  def handle_info(:token_usage_started, socket), do: {:noreply, socket}
+  def handle_info(message, socket) when message in [:token_usage_started, :expire_token_usage],
+    do: TokenUsageRate.handle_info(message, socket)
 
   def handle_info({:global_activity_update, reducer}, socket) do
     reconcile_pane_statuses(socket.assigns, reducer)
@@ -1332,7 +1337,7 @@ defmodule RexWebWeb.WorkspaceLive do
 
   @impl true
   def handle_event("open_panel", %{"panel" => panel}, socket)
-      when panel in ["appearance", "activity", "forwards", "custom_scripts"] do
+      when panel in ["appearance", "activity", "forwards", "custom_scripts", "token_usage"] do
     {:noreply, open_panel(socket, String.to_existing_atom(panel))}
   end
 
@@ -1711,7 +1716,7 @@ defmodule RexWebWeb.WorkspaceLive do
       end
 
     assigns =
-      assign(assigns,
+      assign_derived(assigns,
         overlay_id: workspace_overlay(assigns),
         pane_statuses: pane_statuses,
         session_statuses: session_statuses,
@@ -1729,7 +1734,7 @@ defmodule RexWebWeb.WorkspaceLive do
     entries = if assigns.palette_open, do: palette_entries(assigns), else: []
 
     assigns =
-      assign(assigns,
+      assign_derived(assigns,
         palette_entries: entries,
         palette_selection: selected_palette_entry(entries, assigns.palette_selected_id)
       )
@@ -1849,6 +1854,10 @@ defmodule RexWebWeb.WorkspaceLive do
             </button>
           </div>
 
+          <.token_usage_button
+            now={@token_usage_now}
+            pills={Enum.count([@activity_counts.attention, @activity_counts.working], &(&1 > 0))}
+          />
           <button
             type="button"
             phx-click="open_panel"
@@ -2734,6 +2743,8 @@ defmodule RexWebWeb.WorkspaceLive do
         server_version={@server_version}
       />
 
+      <.token_usage_drawer open={@active_panel == :token_usage} now={@token_usage_now} />
+
       <.forwards_and_transfers_modal
         open={@active_panel == :forwards}
         forwards={@forwards}
@@ -2757,12 +2768,23 @@ defmodule RexWebWeb.WorkspaceLive do
     """
   end
 
+  # LiveView doesn't remember what `render/1` assigned, so it takes these for changed each
+  # time and sends the panes again. If only the token usage changed, they are as before.
+  defp assign_derived(assigns, derived) do
+    changed = assigns.__changed__
+
+    if changed && Enum.all?(Map.keys(changed), &(&1 in @token_usage_assigns)),
+      do: Map.merge(assigns, Map.new(derived)),
+      else: assign(assigns, derived)
+  end
+
   defp workspace_overlay(%{pending_confirm: confirm}) when not is_nil(confirm),
     do: "action-confirm-dialog"
 
   defp workspace_overlay(%{palette_open: true}), do: "command-palette-dialog"
   defp workspace_overlay(%{active_panel: :forwards}), do: "forwards-transfers-modal"
   defp workspace_overlay(%{active_panel: :activity}), do: "activity-hosts-drawer"
+  defp workspace_overlay(%{active_panel: :token_usage}), do: "token-usage-drawer"
   defp workspace_overlay(%{active_panel: :appearance}), do: "appearance-settings-modal"
   defp workspace_overlay(%{active_panel: :custom_scripts}), do: "custom-scripts-modal"
   defp workspace_overlay(%{keymap_open: true}), do: "workspace-keymap-dialog"
