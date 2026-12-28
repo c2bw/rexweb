@@ -27,6 +27,11 @@ defmodule RexWebWeb.TokenUsageFields do
             value={@form.url}
             readonly={from_file?(@form)}
             placeholder="http://build.lan:4100"
+            inputmode="url"
+            autocomplete="off"
+            data-1p-ignore
+            data-lpignore="true"
+            data-bwignore
             aria-describedby="host-token-flow-url-error host-token-flow-url-warning"
             data-testid="host-input-token-flow-url"
             class="rex-input w-full rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
@@ -48,15 +53,21 @@ defmodule RexWebWeb.TokenUsageFields do
       <div :if={not from_file?(@form)} class="space-y-1">
         <label class="block space-y-1">
           <span class="text-[10px] rex-text-muted">
-            Access token {if token_kept?(@form), do: "(saved — leave blank to keep)"}
+            Access token {if TokenUsageHandlers.token_kept?(@form),
+              do: "(saved — leave blank to keep)"}
           </span>
-          <%!-- An update would empty the field while the operator types in another one. --%>
+          <%!-- An update would empty the field while the operator types in another one.
+          Browsers and password managers would fill in the operator's password, as they ignore
+          autocomplete="off" here. --%>
           <span id={token_id(@form) <> "-keep"} phx-update="ignore" class="block">
             <input
               type="password"
               id={token_id(@form)}
               name="host[token_flow_token]"
-              autocomplete="off"
+              autocomplete="new-password"
+              data-1p-ignore
+              data-lpignore="true"
+              data-bwignore
               aria-describedby="host-token-flow-token-note"
               phx-mounted={@form.errors[:token] && JS.focus()}
               data-testid="host-input-token-flow-token"
@@ -110,10 +121,6 @@ defmodule RexWebWeb.TokenUsageFields do
   end
 
   defp from_file?(form), do: match?(%{saved: %{source: :file}}, form)
-
-  # A saved token is only kept for its address.
-  defp token_kept?(%{saved: %{token: :saved, url: url}, url: url}), do: true
-  defp token_kept?(_form), do: false
 
   defp token_id(form), do: "host-input-token-flow-token-#{form.token_field}"
   defp running?(form), do: match?({:running, _}, form.test)

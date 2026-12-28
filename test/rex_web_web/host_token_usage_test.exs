@@ -123,7 +123,16 @@ defmodule RexWebWeb.HostTokenUsageTest do
         change(view, %{kind: kind}, "kind")
         assert has_element?(view, "label", "token_flow URL")
         assert has_element?(view, "#{@url_field}[placeholder='http://build.lan:4100']")
-        assert has_element?(view, "#{@token_field}[type='password'][autocomplete='off']")
+        assert has_element?(view, "#{@token_field}[type='password'][autocomplete='new-password']")
+
+        # Else a password manager could fill in the operator's password as the token.
+        for field <- [@url_field, @token_field] do
+          assert has_element?(
+                   view,
+                   field <> "[data-1p-ignore][data-lpignore='true'][data-bwignore]"
+                 )
+        end
+
         assert has_element?(view, @test_button)
         refute has_element?(view, @remove_field)
       end
@@ -295,7 +304,8 @@ defmodule RexWebWeb.HostTokenUsageTest do
             {%{token_flow_url: "", token_flow_token: @token}, "Enter the token_flow URL.",
              "Enter the token again."},
             {%{token_flow_token: "too-short-secret"}, "",
-             "The token must have 32 to 512 characters, without spaces."},
+             "The token must have 32 to 512 characters, without spaces. " <>
+               "Enter it again, or leave this blank to keep the old one."},
             {%{token_flow_url: "http://other.lan"}, "",
              "Enter the token again, because the address changed."}
           ] do
@@ -345,7 +355,7 @@ defmodule RexWebWeb.HostTokenUsageTest do
                "The saved token can't be read any more, probably because SECRET_KEY_BASE " <>
                  "changed. Enter it again."
 
-      refute render(view) =~ "leave blank to keep)</"
+      refute render(view) =~ "saved — leave blank to keep"
       assert test_settings(view, %{}) == ""
       save(view, %{name: "Renamed"})
       assert {:ok, %{name: "Renamed"}} = HostRegistry.fetch(@id)
@@ -371,6 +381,57 @@ defmodule RexWebWeb.HostTokenUsageTest do
       save(view, %{token_flow_url: @url, token_flow_token: @token})
       assert usage() == nil
       assert {:ok, %{name: "Other"}} = HostRegistry.fetch(@id)
+
+      assert shown(view, "[data-testid='hosts-panel-error']") ==
+               "This host was changed or removed meanwhile. Nothing was saved. Open it again."
+    end
+
+    test "a typed replacement that wasn't saved is explained", %{view: view} do
+      save_host(@url)
+
+      note =
+        "The new token was not saved. Enter it again, or leave this blank to keep the old one."
+
+      edit(view)
+      save(view, %{socket_path: "relative", token_flow_token: @token})
+      assert shown(view, @token_note) == note
+
+      edit(view)
+      change(view, %{kind: "bridge", token_flow_token: @token}, "kind")
+      assert shown(view, @token_note) == note
+
+      # The old one can't be kept for another address.
+      change(view, %{token_flow_url: "http://other.lan"}, "token_flow_url")
+      assert shown(view, @token_note) == "Enter the token again."
+    end
+
+    test "settings removed meanwhile aren't blamed on the address", %{view: view} do
+      for submit <- [&start_test/2, &save(&1, Map.put(&2, :token_flow_url, @url <> "/"))] do
+        save_host(@url)
+        edit(view)
+        :ok = HostRegistry.put_token_usage(@id, %{remove?: true})
+        submit.(view, %{})
+        assert shown(view, @token_note) == "Enter the access token."
+        refute render(view) =~ "saved — leave blank to keep"
+        refute has_element?(view, @remove_field)
+      end
+    end
+
+    test "other host fields that aren't text are ignored", %{view: view} do
+      save_host()
+      map = %{"x" => "1"}
+
+      for field <- ~w(id name kind socket_path ssh_host expected_host_id use_ssh_agent) do
+        for event <- ["change_host_form_kind", "save_host_profile"] do
+          add(view)
+          render_hook(view, event, %{"host" => %{"kind" => "local_unix", field => map}})
+          assert has_element?(view, @form)
+        end
+      end
+
+      edit(view)
+      render_hook(view, "save_host_profile", %{"host" => %{"name" => map, "kind" => map}})
+      assert {:ok, %{name: "Box", kind: :local_unix}} = HostRegistry.fetch(@id)
     end
 
     test "malformed fields are errors", %{view: view} do
@@ -424,6 +485,11 @@ defmodule RexWebWeb.HostTokenUsageTest do
         FakeTokenFlow.reply(fake, :now, FakeTokenFlow.now(readers: readers, rates: %{}))
         assert test_settings(view, typed(fake)) == expected
       end
+
+      FakeTokenFlow.reply(fake, :now, FakeTokenFlow.now(store: failing))
+
+      assert test_settings(view, typed(fake)) ==
+               "✓ Claude, Codex · AGY not found · but it can't store new counts"
     end
 
     test "sends a saved token only to its saved URL", %{view: view, fake: fake} do
@@ -533,6 +599,35 @@ defmodule RexWebWeb.HostTokenUsageTest do
       end
     end
 
+    test "ends with the form when the host is removed", %{view: view, fake: fake} do
+      FakeTokenFlow.reply(fake, :now, :hang)
+
+      for remove <- [
+            fn -> render_hook(view, "remove_host_profile", %{"host_id" => @id}) end,
+            # As another tab does it.
+            fn -> HostRegistry.remove_profile(@id) end
+          ] do
+        save_host(FakeTokenFlow.url(fake), @token)
+        edit(view)
+        start_test(view, %{})
+        wait_until(fn -> FakeTokenFlow.connections(fake) == 1 end)
+
+        # Another host is none of its business.
+        HostRegistry.put_profile(%{id: "usage-other", name: "Other", kind: :local_unix})
+        render_hook(view, "remove_host_profile", %{"host_id" => "usage-other"})
+        assert has_element?(view, @form)
+
+        remove.()
+        refute has_element?(view, @form)
+        assert assigns(view).token_usage_form.test == nil
+        assert assigns(view).host_form_editing_id == nil
+        wait_until(fn -> FakeTokenFlow.connections(fake) == 0 end)
+      end
+
+      assert shown(view, "[data-testid='hosts-panel-error']") ==
+               "Host '#{@id}' was removed, so its form was closed."
+    end
+
     test "keeps the result when another field changes", %{view: view, fake: fake} do
       add(view)
       assert test_settings(view, typed(fake)) =~ "✓"
@@ -554,6 +649,11 @@ defmodule RexWebWeb.HostTokenUsageTest do
     assert TokenUsageHandlers.failure_text(:too_large) in texts
   end
 
+  # The next event of the form ends the LiveView.
+  defp break_form(view) do
+    :sys.replace_state(view.pid, &put_in(&1.socket.assigns.token_usage_form, %{}))
+  end
+
   describe "a crash" do
     setup do
       Process.flag(:trap_exit, true)
@@ -564,16 +664,15 @@ defmodule RexWebWeb.HostTokenUsageTest do
     for level <- [:warning, :debug], event <- ["change_host_form_kind", "save_host_profile"] do
       test "during #{event} logs no token at level #{level}", %{view: view} do
         add(view)
-        change(view, %{kind: "local_unix"}, "kind")
+        break_form(view)
         Logger.configure(level: unquote(level))
         monitor = Process.monitor(view.pid)
 
-        # As the browser sends it. A map as socket path can't be drawn.
+        # As the browser sends it.
         value =
           URI.encode_query([
             {"host[id]", "x"},
             {"host[kind]", "local_unix"},
-            {"host[socket_path][x]", "1"},
             {"host[token_flow_url]", "nonsense"},
             {"host[token_flow_token]", @token}
           ])
@@ -613,6 +712,8 @@ defmodule RexWebWeb.HostTokenUsageTest do
           {:pending, nil},
           {{:ok, %{now | readers: %{"agy" => {:failing, "x"}, "pi" => :not_found}}},
            "Token usage: AGY can't be read"},
+          {{:ok, %{now | store: {:failing, "full"}}},
+           "Token usage: token_flow can't store new counts"},
           {{:ok, now}, nil}
         ] do
       snapshot = %{

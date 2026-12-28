@@ -110,15 +110,8 @@ defmodule RexWebWeb.WorkspaceLive.HostHandlers do
     end
   end
 
-  def handle_event("close_host_form", _params, socket) do
-    {:noreply,
-     socket
-     |> assign(:host_form_open, false)
-     |> assign(:host_form_editing_id, nil)
-     |> assign(:host_form_editing_revision, nil)
-     |> TokenUsageHandlers.reset()
-     |> assign(:panel_error, nil)}
-  end
+  def handle_event("close_host_form", _params, socket),
+    do: {:noreply, socket |> close_form() |> assign(:panel_error, nil)}
 
   def handle_event("change_host_form_kind", %{"host" => params} = event, socket)
       when is_map(params) do
@@ -195,10 +188,7 @@ defmodule RexWebWeb.WorkspaceLive.HostHandlers do
        socket
        |> assign(:hosts, HostRegistry.list_public())
        |> assign(:ssh_statuses, safe_ssh_statuses())
-       |> assign(:host_form_open, false)
-       |> assign(:host_form_editing_id, nil)
-       |> assign(:host_form_editing_revision, nil)
-       |> TokenUsageHandlers.reset()
+       |> close_form()
        |> assign(:panel_error, nil)
        |> assign(:host_test_results, Map.delete(socket.assigns.host_test_results, profile.id))
        |> assign(:panel_notice, "Saved host '#{profile.name}'.")}
@@ -207,9 +197,16 @@ defmodule RexWebWeb.WorkspaceLive.HostHandlers do
         {usage_error?, socket} = TokenUsageHandlers.save_failed(socket, usage, reason)
 
         error =
-          if usage_error?,
-            do: "Nothing was saved. Check the token usage fields.",
-            else: format_host_error(reason)
+          cond do
+            usage_error? ->
+              "Nothing was saved. Check the token usage fields."
+
+            reason == :host_reconfigured ->
+              "This host was changed or removed meanwhile. Nothing was saved. Open it again."
+
+            true ->
+              format_host_error(reason)
+          end
 
         {:noreply,
          socket
@@ -223,6 +220,9 @@ defmodule RexWebWeb.WorkspaceLive.HostHandlers do
       when is_binary(host_id) do
     case HostRegistry.remove_profile(host_id) do
       :ok ->
+        socket =
+          if socket.assigns.host_form_editing_id == host_id, do: close_form(socket), else: socket
+
         {:noreply,
          socket
          |> assign(:hosts, HostRegistry.list_public())
@@ -384,6 +384,34 @@ defmodule RexWebWeb.WorkspaceLive.HostHandlers do
   end
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  @doc "Closes the form if its host is gone from `:hosts`, as after a removal in another tab."
+  def close_removed_form(socket) do
+    id = socket.assigns.host_form_editing_id
+
+    if is_nil(id) or Enum.any?(socket.assigns.hosts, &(&1.id == id)) do
+      socket
+    else
+      socket = close_form(socket)
+
+      # The other panels show the same assign.
+      if socket.assigns.active_panel == :activity do
+        socket
+        |> assign(:panel_error, "Host '#{id}' was removed, so its form was closed.")
+        |> assign(:panel_notice, nil)
+      else
+        socket
+      end
+    end
+  end
+
+  defp close_form(socket) do
+    socket
+    |> assign(:host_form_open, false)
+    |> assign(:host_form_editing_id, nil)
+    |> assign(:host_form_editing_revision, nil)
+    |> TokenUsageHandlers.reset()
+  end
 
   def handle_async({:test_host_connection, host_id}, {:ok, outcome}, socket) do
     result =

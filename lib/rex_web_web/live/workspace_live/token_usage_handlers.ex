@@ -53,7 +53,10 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageHandlers do
 
   defp new_token_field, do: System.unique_integer([:positive])
 
-  @doc "Separates the usage fields from those of the host, and wraps the token."
+  @doc """
+  Separates the usage fields from those of the host, and wraps the token. Fields of the host
+  that aren't text are dropped.
+  """
   @spec split(map()) :: {typed(), map()}
   def split(params) do
     # Also those that LiveView adds, such as `_unused_token_flow_token`.
@@ -65,7 +68,8 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageHandlers do
       remove?: usage["token_flow_remove"] == "true"
     }
 
-    {typed, host}
+    # A form only has text. Anything else could not be drawn again.
+    {typed, Map.filter(host, fn {_, value} -> is_binary(value) end)}
   end
 
   defp wrap(nil), do: nil
@@ -124,12 +128,19 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageHandlers do
 
   @doc "Empties the token after a failed save. Says whether the usage fields were the reason."
   def save_failed(socket, typed, reason) do
-    form = socket.assigns.token_usage_form
-    errors = errors(form, reason)
-    form = %{keep_typed(form, typed) | errors: errors, test: nil}
+    form = socket.assigns.token_usage_form |> keep_typed(typed) |> put_errors(socket, reason)
     form = if typed.token, do: empty_token(form), else: form
-    {errors != %{}, socket |> stop_test() |> assign(:token_usage_form, form)}
+    {form.errors != %{}, socket |> stop_test() |> assign(:token_usage_form, form)}
   end
+
+  # What is saved can have changed since the form was opened, and the words depend on it.
+  defp put_errors(form, socket, :token_required) do
+    host_id = socket.assigns.host_form_editing_id
+    form = %{form | saved: host_id && HostRegistry.token_usage_public(host_id)}
+    %{form | errors: errors(form, :token_required), test: nil}
+  end
+
+  defp put_errors(form, _socket, reason), do: %{form | errors: errors(form, reason), test: nil}
 
   defp errors(_form, :invalid_token_flow_url),
     do: %{url: "Enter an address such as http://build.lan:4100."}
@@ -152,10 +163,24 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageHandlers do
   defp errors(_form, _reason), do: %{}
 
   @doc "What to say at the token field, or `nil`."
-  def token_note(%{errors: %{token: error}}), do: error
-  def token_note(%{enter_again?: true}), do: "Enter the token again."
-  def token_note(%{saved: %{token: :unreadable}}), do: @unreadable
-  def token_note(_form), do: nil
+  def token_note(form) do
+    # A blank field would keep the old token, which nobody may miss.
+    keeps_old? = form.enter_again? and token_kept?(form)
+    again = "Enter it again, or leave this blank to keep the old one."
+
+    case form do
+      %{errors: %{token: error}} when keeps_old? -> error <> " " <> again
+      %{errors: %{token: error}} -> error
+      _ when keeps_old? -> "The new token was not saved. " <> again
+      %{enter_again?: true} -> "Enter the token again."
+      %{saved: %{token: :unreadable}} -> @unreadable
+      _ -> nil
+    end
+  end
+
+  @doc "Whether a blank token field keeps the saved token, which it does only for its address."
+  def token_kept?(%{saved: %{token: :saved, url: url}, url: url}), do: true
+  def token_kept?(_form), do: false
 
   ## Testing
 
@@ -174,7 +199,7 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageHandlers do
         |> start_async({:test_token_usage, ref}, fn -> Service.test(settings) end)
 
       {:error, reason} ->
-        assign(socket, :token_usage_form, %{form | errors: errors(form, reason), test: nil})
+        assign(socket, :token_usage_form, put_errors(form, socket, reason))
     end
   end
 
@@ -227,7 +252,7 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageHandlers do
     end
   end
 
-  defp test_result({:ok, {:ok, readers}}, _url), do: {:ok, "✓ " <> readers_text(readers)}
+  defp test_result({:ok, {:ok, answer}}, _url), do: {:ok, "✓ " <> answer_text(answer)}
 
   defp test_result({:ok, {:error, :unreachable}}, url) do
     text = failure_text(:unreachable)
@@ -251,7 +276,7 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageHandlers do
   ## Wording
 
   # Such as "Claude, Codex · AGY not found".
-  defp readers_text(readers) do
+  defp answer_text(%{readers: readers, store: store}) do
     order = Summary.order_harnesses(Map.keys(readers))
     working = for harness <- order, readers[harness] == :ok, do: Summary.harness_name(harness)
     working = if working == [], do: "Connected", else: Enum.join(working, ", ")
@@ -261,7 +286,8 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageHandlers do
           readers[harness] == :not_found,
           do: "#{Summary.harness_name(harness)} not found"
 
-    Enum.join([working | failing_readers(readers)] ++ missing, " · ")
+    store = if store_failing?(store), do: ["but it can't store new counts"], else: []
+    Enum.join([working | failing_readers(readers)] ++ missing ++ store, " · ")
   end
 
   defp failing_readers(readers) do
@@ -269,6 +295,8 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageHandlers do
         match?({:failing, _}, readers[harness]),
         do: "#{Summary.harness_name(harness)} can't be read"
   end
+
+  defp store_failing?(store), do: match?({:failing, _}, store)
 
   @doc "Why token_flow gave no numbers, in plain words."
   @spec failure_text(Summary.reason() | :service_down) :: String.t()
@@ -298,8 +326,9 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageHandlers do
 
   defp problem({:error, reason}), do: failure_text(reason)
 
-  defp problem({:ok, %Now{readers: readers}}) do
-    failing = failing_readers(readers)
+  defp problem({:ok, %Now{readers: readers, store: store}}) do
+    store = if store_failing?(store), do: ["token_flow can't store new counts"], else: []
+    failing = failing_readers(readers) ++ store
     if failing != [], do: Enum.join(failing, " · ")
   end
 

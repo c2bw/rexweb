@@ -772,7 +772,8 @@ defmodule RexWeb.TokenUsageServiceTest do
       service = start(ctx, interval_ms: nil)
       settings = FakeTokenFlow.settings(fake)
 
-      assert {:ok, %{"claude" => :ok, "codex" => :ok, "agy" => :not_found}} ==
+      assert {:ok,
+              %{store: :ok, readers: %{"claude" => :ok, "codex" => :ok, "agy" => :not_found}}} ==
                Service.test(settings, service)
 
       wrong = %{settings | token: Secret.wrap(String.duplicate("x", 32))}

@@ -346,7 +346,8 @@ defmodule RexWebWeb.WorkspaceLive do
     {:noreply,
      socket
      |> assign(:hosts, HostRegistry.list_public())
-     |> assign(:ssh_statuses, HostHandlers.safe_ssh_statuses())}
+     |> assign(:ssh_statuses, HostHandlers.safe_ssh_statuses())
+     |> HostHandlers.close_removed_form()}
   end
 
   def handle_info({:token_usage_snapshot, snapshot}, socket) do
