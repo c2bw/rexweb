@@ -3,7 +3,7 @@ defmodule RexWeb.TokenUsageSettingsTest do
 
   import ExUnit.CaptureLog
 
-  alias RexWeb.{HostProfile, HostRegistry, Store}
+  alias RexWeb.{Config, HostProfile, HostRegistry, Store}
   alias RexWeb.TokenUsage.{Secret, Settings}
 
   @token "first-token-0123456789abcdefghijklmnop"
@@ -147,6 +147,47 @@ defmodule RexWeb.TokenUsageSettingsTest do
 
       GenServer.stop(registry)
       assert HostRegistry.token_usage_public(ctx.id, start(ctx)) == nil
+    end
+
+    test "malformed settings are an error and change nothing", ctx do
+      {registry, _} = with_host(ctx)
+      :ok = HostRegistry.put_token_usage(ctx.id, usage(@url, @token), registry)
+      flush_settings_changed()
+
+      for bad <- [
+            %{},
+            %{token: @other_token},
+            %{remove?: false},
+            %{"url" => ""},
+            %{"url" => "https://b", "token" => @other_token},
+            %{"remove?" => true},
+            %{:url => @url, "token" => @other_token},
+            usage(@url, nil, "true"),
+            usage("", nil, "true"),
+            usage(@url, nil, nil),
+            [],
+            false,
+            "x"
+          ] do
+        assert {:error, :invalid_token_usage} =
+                 HostRegistry.put_token_usage(ctx.id, bad, registry)
+
+        assert {:error, :invalid_token_usage} =
+                 HostRegistry.save_host(host(ctx.id, %{name: "New"}), nil, bad, registry)
+      end
+
+      refute_received :token_usage_settings_changed
+      assert tokens(registry) == %{ctx.id => @token}
+      assert {:ok, %{name: "Host"}} = HostRegistry.fetch(ctx.id, registry)
+    end
+
+    test "only the URL is needed, and remove? alone is enough", ctx do
+      {registry, _} = with_host(ctx)
+      :ok = HostRegistry.put_token_usage(ctx.id, usage(@url, @token), registry)
+      assert :ok = HostRegistry.put_token_usage(ctx.id, %{url: @url}, registry)
+      assert tokens(registry) == %{ctx.id => @token}
+      assert :ok = HostRegistry.put_token_usage(ctx.id, %{remove?: true}, registry)
+      assert HostRegistry.token_usage_public(ctx.id, registry) == nil
     end
 
     test "an unknown host has no settings", ctx do
@@ -329,6 +370,70 @@ defmodule RexWeb.TokenUsageSettingsTest do
       {:ok, _} = HostRegistry.put_profile(host(ctx.id), registry)
       GenServer.stop(registry)
       assert HostRegistry.token_usage_public(ctx.id, start(ctx)) == nil
+    end
+
+    test "a host new in the config file never inherits settings of the former local host", ctx do
+      registry = start(ctx, no_local_host?: false)
+      :ok = HostRegistry.put_token_usage("local", usage(@url, @token), registry)
+      {:ok, _} = HostRegistry.put_profile(host(ctx.id), registry)
+      GenServer.stop(registry)
+
+      # "local" is only there while there is no other host.
+      registry = start(ctx, no_local_host?: false)
+      assert {:error, :unknown_host} = HostRegistry.fetch("local", registry)
+      GenServer.stop(registry)
+      assert saved_rows(ctx) == []
+
+      entry = %{"id" => "local", "kind" => "local_unix"}
+      registry = start(ctx, declarative_hosts: [entry])
+      assert {:ok, _} = HostRegistry.fetch("local", registry)
+      assert HostRegistry.token_usage_public("local", registry) == nil
+    end
+
+    test "a host first declared at this start inherits nothing, now or later", ctx do
+      {:ok, store} = Store.open(ctx.db_path)
+      sealed = Secret.seal(Secret.wrap(@token), Secret.derive_key(Config.secret_key_base()), "a")
+      :ok = Store.put_token_usage(store, "a", @url, sealed)
+      :ok = Store.close(store)
+
+      for _ <- 1..2 do
+        registry = start(ctx, declarative_hosts: [%{"id" => "a", "kind" => "local_unix"}])
+        assert {:ok, _} = HostRegistry.fetch("a", registry)
+        assert HostRegistry.token_usage_public("a", registry) == nil
+        GenServer.stop(registry)
+      end
+    end
+
+    test "settings of a saved host that can't be read now are kept", ctx do
+      {registry, _} = with_host(ctx)
+      :ok = HostRegistry.put_token_usage(ctx.id, usage(@url, @token), registry)
+      GenServer.stop(registry)
+      set_kind(ctx, "from_the_future")
+
+      log =
+        capture_log(fn ->
+          registry = start(ctx)
+          assert HostRegistry.token_usage_public(ctx.id, registry) == nil
+          GenServer.stop(registry)
+        end)
+
+      assert log =~ "Skipping invalid persisted host profile"
+      set_kind(ctx, "local_unix")
+      assert tokens(start(ctx)) == %{ctx.id => @token}
+    end
+
+    defp set_kind(ctx, kind) do
+      {:ok, conn} = Exqlite.Sqlite3.open(ctx.db_path)
+      sql = "UPDATE host_profiles SET kind = '#{kind}' WHERE id = '#{ctx.id}'"
+      :ok = Exqlite.Sqlite3.execute(conn, sql)
+      :ok = Exqlite.Sqlite3.close(conn)
+    end
+
+    defp saved_rows(ctx) do
+      {:ok, store} = Store.open(ctx.db_path)
+      {:ok, rows} = Store.list_token_usage(store)
+      :ok = Store.close(store)
+      rows
     end
 
     test "disabling and enabling is announced, and disabled hosts are not listed", ctx do
@@ -626,8 +731,16 @@ defmodule RexWeb.TokenUsageSettingsTest do
 
         assert {:error, :token_not_allowed_in_profile} = HostProfile.new(entry)
 
-        assert {:error, :token_not_allowed_in_profile} =
+        assert {:error, {:invalid_token_usage, ctx.id, :token_not_allowed_in_profile}} ==
                  HostRegistry.validate_declarative_config([entry])
+      end
+
+      # An id that is none could be anything, so it is not repeated.
+      for id <- [nil, 1, "Not An Id"] do
+        assert {:error, {:invalid_token_usage, nil, :token_not_allowed_in_profile}} =
+                 HostRegistry.validate_declarative_config([
+                   %{"id" => id, "token_flow_token" => @token}
+                 ])
       end
     end
   end

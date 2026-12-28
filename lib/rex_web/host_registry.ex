@@ -22,7 +22,7 @@ defmodule RexWeb.HostRegistry do
   require Logger
 
   alias RexWeb.{Config, HostProfile, Store}
-  alias RexWeb.TokenUsage.{Secret, Settings}
+  alias RexWeb.TokenUsage.{Secret, Settings, SettingsStore}
 
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -133,7 +133,7 @@ defmodule RexWeb.HostRegistry do
   def save_host(attrs, expected_revision, usage_attrs, server \\ __MODULE__) do
     # Checked here, so that a crash report of the registry can't show what was typed.
     with {:ok, profile} <- HostProfile.new(attrs) do
-      usage = if usage_attrs, do: Settings.cast(usage_attrs)
+      usage = unless is_nil(usage_attrs), do: Settings.cast(usage_attrs)
       GenServer.call(server, {:save_host, profile, expected_revision, usage})
     end
   end
@@ -143,7 +143,8 @@ defmodule RexWeb.HostRegistry do
 
   A blank token keeps the saved one as long as the URL stays the same, otherwise the
   answer is `{:error, :token_required}`. A blank URL or `remove?: true` deletes the
-  settings. Settings from the hosts config file give `{:error, :token_usage_from_file}`.
+  settings, while a missing `:url` or an unknown key gives `{:error, :invalid_token_usage}`.
+  Settings from the hosts config file give `{:error, :token_usage_from_file}`.
   The token is a string or a `RexWeb.TokenUsage.Secret`.
   """
   @spec put_token_usage(String.t(), map(), GenServer.server()) :: :ok | {:error, atom()}
@@ -242,20 +243,26 @@ defmodule RexWeb.HostRegistry do
       opts |> Keyword.get_lazy(:secret_key_base, &Config.secret_key_base/0) |> Secret.derive_key()
 
     with {:ok, store} <- maybe_open_store(db_path),
-         {:ok, persisted_profiles, persisted_default, persisted_prefs} <-
+         {:ok, persisted_profiles, persisted_ids, persisted_default, persisted_prefs} <-
            load_from_store(store),
-         {:ok, saved_usage} <- load_token_usage(store, usage_key),
+         {:ok, saved_usage} <- SettingsStore.load(store, usage_key),
          {:ok, %{profiles: decl_profiles, default_host: decl_default}} <-
            validate_declarative_config(declarative_raw),
-         {:ok, file_usage} <- read_file_token_usage(declarative_raw, decl_profiles),
-         {:ok, explicit_profiles} <- parse_explicit_profiles(Keyword.get(opts, :profiles)) do
-      profiles =
-        persisted_profiles
-        |> merge_profiles(decl_profiles)
-        |> merge_profiles(explicit_profiles)
-        |> maybe_seed_local(no_local_host?, Keyword.has_key?(opts, :profiles))
-        |> Map.new(fn {id, profile} -> {id, revise(profile)} end)
-
+         {:ok, file_usage} <-
+           SettingsStore.read_config(declared_hosts(declarative_raw), decl_profiles),
+         {:ok, explicit_profiles} <- parse_explicit_profiles(Keyword.get(opts, :profiles)),
+         configured =
+           persisted_profiles
+           |> merge_profiles(decl_profiles)
+           |> merge_profiles(explicit_profiles),
+         profiles =
+           configured
+           |> maybe_seed_local(no_local_host?, Keyword.has_key?(opts, :profiles))
+           |> Map.new(fn {id, profile} -> {id, revise(profile)} end),
+         # The seeded local host is never persisted, but its settings are.
+         known_ids =
+           if(configured == %{}, do: persisted_ids ++ Map.keys(profiles), else: persisted_ids),
+         {:ok, saved_usage} <- drop_orphaned_usage(store, saved_usage, known_ids) do
       persist_declarative(store, decl_profiles)
 
       default_host_id =
@@ -387,7 +394,7 @@ defmodule RexWeb.HostRegistry do
          :ok <-
            in_transaction(state.store, fn store ->
              with :ok <- Store.upsert_host_profile(store, HostProfile.to_storage_map(profile)),
-                  do: write_usage(store, state.usage_key, id, change)
+                  do: SettingsStore.write(store, state.usage_key, id, change)
            end) do
       next_profiles = Map.put(state.profiles, id, profile)
 
@@ -449,7 +456,11 @@ defmodule RexWeb.HostRegistry do
   def handle_call({:put_token_usage, host_id, usage}, _from, state) do
     with {:ok, _profile} <- fetch_profile(state, host_id),
          {:ok, change} <- usage_change(state, host_id, usage),
-         :ok <- in_transaction(state.store, &write_usage(&1, state.usage_key, host_id, change)) do
+         :ok <-
+           in_transaction(
+             state.store,
+             &SettingsStore.write(&1, state.usage_key, host_id, change)
+           ) do
       next = apply_usage(state, host_id, change)
       notify_usage_change(state, next, host_id)
       {:reply, :ok, next}
@@ -504,32 +515,8 @@ defmodule RexWeb.HostRegistry do
   # Settings from the config file cover saved ones for as long as the file sets them.
   defp usage_settings(state, host_id), do: state.file_usage[host_id] || state.saved_usage[host_id]
 
-  # Compares checked input with the current settings and says what to write.
-  defp usage_change(_state, _host_id, nil), do: {:ok, :keep}
-
-  defp usage_change(state, host_id, _usage) when is_map_key(state.file_usage, host_id),
-    do: {:error, :token_usage_from_file}
-
-  defp usage_change(_state, _host_id, {:error, reason}), do: {:error, reason}
-  defp usage_change(_state, _host_id, {:ok, :remove}), do: {:ok, :delete}
-
-  defp usage_change(state, host_id, {:ok, %{url: url, token: nil}}) do
-    case state.saved_usage[host_id] do
-      %Settings{url: ^url, token: %Secret{}} -> {:ok, :keep}
-      _ -> {:error, :token_required}
-    end
-  end
-
-  defp usage_change(_state, host_id, {:ok, %{url: url, token: token}}),
-    do: {:ok, {:put, %Settings{host_id: host_id, url: url, token: token, source: :saved}}}
-
-  defp write_usage(_store, _key, _host_id, :keep), do: :ok
-  defp write_usage(store, _key, host_id, :delete), do: Store.delete_token_usage(store, host_id)
-  defp write_usage(_store, nil, _host_id, {:put, _}), do: {:error, :secret_key_base_missing}
-
-  defp write_usage(store, key, host_id, {:put, settings}) do
-    Store.put_token_usage(store, host_id, settings.url, Secret.seal(settings.token, key, host_id))
-  end
+  defp usage_change(%{file_usage: file, saved_usage: saved}, host_id, usage),
+    do: SettingsStore.change(host_id, file[host_id], saved[host_id], usage)
 
   defp apply_usage(state, _host_id, :keep), do: state
 
@@ -552,7 +539,7 @@ defmodule RexWeb.HostRegistry do
   defp maybe_open_store(nil), do: {:ok, nil}
   defp maybe_open_store(path), do: Store.open(path)
 
-  defp load_from_store(nil), do: {:ok, %{}, nil, %{}}
+  defp load_from_store(nil), do: {:ok, %{}, [], nil, %{}}
 
   defp load_from_store(store) do
     with {:ok, raw_profiles} <- Store.list_host_profiles(store),
@@ -573,39 +560,30 @@ defmodule RexWeb.HostRegistry do
           end
         end)
 
-      {:ok, profiles, default_id, prefs}
+      {:ok, profiles, Enum.map(raw_profiles, & &1["id"]), default_id, prefs}
     end
   end
 
-  defp load_token_usage(nil, _key), do: {:ok, %{}}
+  # A host that is new at this start must not take over settings left under its id. This
+  # comes before new hosts are persisted, as they would count as known at the next start.
+  defp drop_orphaned_usage(store, saved_usage, known_ids) do
+    {known, orphaned} = Map.split(saved_usage, known_ids)
 
-  defp load_token_usage(store, key) do
-    with {:ok, rows} <- Store.list_token_usage(store) do
-      {:ok,
-       Map.new(rows, fn {host_id, url, sealed} ->
-         token =
-           case Secret.open(sealed, key, host_id) do
-             {:ok, token} -> token
-             :error -> nil
-           end
-
-         {host_id, %Settings{host_id: host_id, url: url, token: token, source: :saved}}
-       end)}
-    end
-  end
-
-  # `profiles` are the checked entries of the config, in the same order.
-  defp read_file_token_usage(raw, profiles) do
-    raw
-    |> declared_hosts()
-    |> Enum.zip(profiles)
-    |> Enum.reduce_while({:ok, %{}}, fn {attrs, %{id: id}}, {:ok, acc} ->
-      case Settings.from_config(id, attrs) do
-        {:ok, nil} -> {:cont, {:ok, acc}}
-        {:ok, settings} -> {:cont, {:ok, Map.put(acc, id, settings)}}
-        {:error, reason} -> {:halt, {:error, {:invalid_token_usage, id, reason}}}
+    deleted =
+      if orphaned == %{} do
+        :ok
+      else
+        in_transaction(store, fn store ->
+          Enum.reduce_while(orphaned, :ok, fn {host_id, _}, :ok ->
+            case SettingsStore.write(store, nil, host_id, :delete) do
+              :ok -> {:cont, :ok}
+              error -> {:halt, error}
+            end
+          end)
+        end)
       end
-    end)
+
+    with :ok <- deleted, do: {:ok, known}
   end
 
   defp declared_hosts(nil), do: []
@@ -630,6 +608,10 @@ defmodule RexWeb.HostRegistry do
         else
           validate_profile_list(rest, [profile | acc], MapSet.put(seen, id))
         end
+
+      {:error, :token_not_allowed_in_profile = reason} ->
+        id = Map.get(attrs, "id") || Map.get(attrs, :id)
+        {:error, {:invalid_token_usage, if(HostProfile.valid_id?(id), do: id), reason}}
 
       {:error, reason} ->
         {:error, reason}

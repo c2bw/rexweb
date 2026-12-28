@@ -98,7 +98,7 @@ defmodule RexWeb.HostProfile do
     use_ssh_agent = parse_bool(attrs, :use_ssh_agent, :use_ssh_agent, false)
 
     cond do
-      not (is_binary(id) and Regex.match?(@id_pattern, id)) ->
+      not valid_id?(id) ->
         {:error, :invalid_host_id}
 
       not (is_binary(name) and byte_size(String.trim(name)) in 1..64) ->
@@ -253,6 +253,9 @@ defmodule RexWeb.HostProfile do
   end
 
   def valid_known_hosts_path?(_), do: false
+
+  @doc false
+  def valid_id?(id), do: is_binary(id) and Regex.match?(@id_pattern, id)
 
   @doc false
   def valid_abs_path?(path) when is_binary(path) do

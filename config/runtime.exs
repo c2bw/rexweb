@@ -50,30 +50,31 @@ if System.get_env("REXWEB_NO_LOCAL_HOST") in ["1", "true", "TRUE", "yes"] do
   config :rex_web, :no_local_host, true
 end
 
+# The input can hold a token that doesn't belong there, so an error says only where it is.
+decode_hosts! = fn json, source ->
+  case Jason.decode(json) do
+    {:ok, decoded} ->
+      decoded
+
+    {:error, %{position: position}} ->
+      raise "#{source} contains invalid JSON at position #{position}"
+  end
+end
+
 cond do
   hosts_file = System.get_env("REXWEB_HOSTS_CONFIG") ->
     case File.read(hosts_file) do
       {:ok, raw} ->
-        case Jason.decode(raw) do
-          {:ok, decoded} ->
-            config :rex_web, :declarative_hosts, decoded
-
-          {:error, reason} ->
-            raise "REXWEB_HOSTS_CONFIG (#{hosts_file}) contains invalid JSON: #{inspect(reason)}"
-        end
+        config :rex_web,
+               :declarative_hosts,
+               decode_hosts!.(raw, "REXWEB_HOSTS_CONFIG (#{hosts_file})")
 
       {:error, reason} ->
         raise "Failed to read REXWEB_HOSTS_CONFIG (#{hosts_file}): #{inspect(reason)}"
     end
 
   hosts_json = System.get_env("REXWEB_HOSTS_JSON") ->
-    case Jason.decode(hosts_json) do
-      {:ok, decoded} ->
-        config :rex_web, :declarative_hosts, decoded
-
-      {:error, reason} ->
-        raise "REXWEB_HOSTS_JSON contains invalid JSON: #{inspect(reason)}"
-    end
+    config :rex_web, :declarative_hosts, decode_hosts!.(hosts_json, "REXWEB_HOSTS_JSON")
 
   true ->
     :ok

@@ -28,15 +28,26 @@ defmodule RexWeb.TokenUsage.Settings do
   @type change :: :remove | %{url: String.t(), token: Secret.t() | nil}
 
   @doc """
-  Checks typed settings, without comparing them to saved ones. A blank URL removes the
-  settings, and a blank token is `nil`. The result holds the token only as a `Secret`.
-  """
-  @spec cast(map()) :: {:ok, change()} | {:error, atom()}
-  def cast(%{remove?: true}), do: {:ok, :remove}
+  Checks typed settings, without comparing them to saved ones: a map with `:url`,
+  `:token` and the boolean `:remove?`, of which only `:url` is required.
 
+  A blank URL or `remove?: true` removes the settings, and a blank token is `nil`. A
+  missing URL or an unknown key is an error, so that a mistake never removes anything.
+  The result holds the token only as a `Secret`.
+  """
+  @spec cast(term()) :: {:ok, change()} | {:error, atom()}
   def cast(attrs) when is_map(attrs) do
-    with {:ok, url} <- cast_url(Map.get(attrs, :url)),
-         {:ok, token} <- cast_token(Map.get(attrs, :token)) do
+    case {Map.keys(attrs) -- [:url, :token, :remove?], Map.get(attrs, :remove?, false), attrs} do
+      {[], true, _} -> {:ok, :remove}
+      {[], false, %{url: url}} -> cast_change(url, Map.get(attrs, :token))
+      _ -> {:error, :invalid_token_usage}
+    end
+  end
+
+  def cast(_), do: {:error, :invalid_token_usage}
+
+  defp cast_change(url, token) do
+    with {:ok, url} <- cast_url(url), {:ok, token} <- cast_token(token) do
       {:ok, if(url, do: %{url: url, token: token}, else: :remove)}
     end
   end
