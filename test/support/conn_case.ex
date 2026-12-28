@@ -34,4 +34,23 @@ defmodule RexWebWeb.ConnCase do
   setup _tags do
     {:ok, conn: Phoenix.ConnTest.build_conn()}
   end
+
+  @doc """
+  Makes the token usage service send now what it holds back.
+
+  It sends at most one snapshot per second. So the change of a host, also one that an earlier
+  test removed, can arrive up to a second later and replace a snapshot that a test has made up.
+  Call this before such a snapshot is sent.
+  """
+  def flush_token_usage do
+    service = RexWeb.TokenUsage.Service
+
+    :sys.replace_state(service, fn state ->
+      %{state | published_at: state.published_at - state.config.broadcast_ms}
+    end)
+
+    send(service, :tick)
+    %{snapshot: %{hosts: hosts}, published: %{hosts: hosts}} = :sys.get_state(service)
+    :ok
+  end
 end

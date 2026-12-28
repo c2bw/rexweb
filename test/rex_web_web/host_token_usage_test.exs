@@ -725,6 +725,7 @@ defmodule RexWebWeb.HostTokenUsageTest do
 
   test "the host list shows a state only if something is wrong", %{view: view} do
     save_host(@url)
+    flush_token_usage()
     render_hook(view, "open_panel", %{"panel" => "activity"})
     problem = "[data-testid='token-usage-problem-#{@id}']"
     refute has_element?(view, problem)

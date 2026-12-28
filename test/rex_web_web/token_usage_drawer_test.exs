@@ -26,6 +26,8 @@ defmodule RexWebWeb.TokenUsageDrawerTest do
       HostRegistry.put_preference(@preference, nil)
     end)
 
+    flush_token_usage()
+
     conn =
       %{conn | host: "127.0.0.1"}
       |> post("/login", %{"username" => "operator", "password" => password})

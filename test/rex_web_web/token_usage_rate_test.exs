@@ -21,6 +21,8 @@ defmodule RexWebWeb.TokenUsageRateTest do
       Enum.each(@ids, &HostRegistry.remove_profile/1)
     end)
 
+    flush_token_usage()
+
     conn =
       %{conn | host: "127.0.0.1"}
       |> post("/login", %{"username" => "operator", "password" => password})
