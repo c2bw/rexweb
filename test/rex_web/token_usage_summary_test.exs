@@ -90,19 +90,88 @@ defmodule RexWeb.TokenUsageSummaryTest do
         do: assert(Enum.map(part.harnesses, &elem(&1, 0)) == ~w(claude codex))
   end
 
+  # Thirty bars of this many seconds, the newest of which starts at `newest`.
+  defp until(newest, bar) do
+    usage = usage(Enum.to_list((newest - 29 * bar)..newest//bar), %{"claude" => 1})
+    {:ok, %{usage | bar_seconds: bar, to: newest + bar}}
+  end
+
+  defp hosts(newest, bar \\ 10) do
+    for {newest, i} <- Enum.with_index(newest, 1),
+        into: %{},
+        do: {"h#{i}", host("H#{i}", until(newest, bar))}
+  end
+
+  defp starts(summary), do: Enum.map(summary.bars, & &1.start)
+  defp clocks(summary), do: for(%{kind: :clock_differs, host: host} <- summary.notes, do: host)
+
   test "bars are united by their start, with one more than the range has at most" do
-    starts = &Enum.to_list(&1..(&1 + 290)//10)
-    one = &{:ok, usage(starts.(&1), %{"claude" => 1})}
-    by_host = %{"a" => host("A", one.(10)), "b" => host("B", one.(0))}
-    bars = Summary.combine(by_host, :all).bars
+    bars = Summary.combine(hosts([300, 290]), :all).bars
     assert Enum.map(bars, & &1.start) == Enum.to_list(0..300//10)
     assert Enum.map(bars, & &1.all.usage) == [12] ++ List.duplicate(24, 29) ++ [12]
 
-    by_host = Map.put(by_host, "c", host("C", one.(100_000)))
-    bars = Summary.combine(by_host, :all).bars
-    assert length(bars) == 31
-    assert bars == Enum.sort_by(bars, & &1.start)
-    assert List.last(bars).start == 100_290
+    for newest <- [[290, 300, 300], [300, 290, 290]],
+        do: assert(starts(Summary.combine(hosts(newest), :all)) == Enum.to_list(0..300//10))
+  end
+
+  test "a host with another clock doesn't push out the bars of the others" do
+    others = Enum.to_list(100_000..100_290//10)
+
+    for wrong <- [0, 99_000, 101_000, 10_000_000], place <- 0..2 do
+      newest = List.insert_at([100_290, 100_290], place, wrong)
+      summary = Summary.combine(hosts(newest), :all)
+      assert {wrong, others -- starts(summary)} == {wrong, []}
+      assert length(summary.bars) <= 31
+      assert clocks(summary) == ["H#{place + 1}"]
+      # Its tokens are counted all the same.
+      assert summary.totals.all.usage == 3 * 30 * 12
+      assert summary.complete?
+    end
+
+    # Far apart but close enough for no note, which is where short bars are.
+    summary = Summary.combine(hosts([100_290, 100_290, 100_390]), :all)
+    assert others -- starts(summary) == []
+    assert clocks(summary) == []
+  end
+
+  test "a clock is worth a note from more than one bar and two minutes" do
+    for {bar, apart, noted?} <- [
+          {10, 110, false},
+          {10, 120, true},
+          {60, 120, true},
+          {120, 120, false},
+          {120, 240, true},
+          {3_600, 3_600, false},
+          {3_600, 7_200, true}
+        ] do
+      start = 100 * 3_600
+      summary = Summary.combine(hosts([start, start, start + apart], bar), :all)
+      assert {bar, apart, clocks(summary)} == {bar, apart, if(noted?, do: ["H3"], else: [])}
+    end
+
+    # With two hosts, or as many on each side, nobody knows who is wrong.
+    two = hosts([10_000, 20_000])
+    assert clocks(Summary.combine(two, :all)) == ["H1", "H2"]
+    assert length(Summary.combine(two, :all).bars) <= 31
+    assert clocks(Summary.combine(hosts([0, 0, 9_000, 9_000]), :all)) == ~w(H1 H2 H3 H4)
+
+    # Alone there is nothing to compare with.
+    assert clocks(Summary.combine(two, "h1")) == []
+    assert clocks(Summary.combine(hosts([10_000]), :all)) == []
+  end
+
+  test "a host with other bars than most doesn't change the chart" do
+    others = hosts([100_290, 100_290])
+    single = usage([0], %{"claude" => 1}, bar_seconds: 1_000_000, to: 1_000_000)
+    odd = usage([100_203, 100_213], %{"claude" => 1})
+    empty = usage([0], %{}, bars: [])
+
+    for {usage, id} <- [{single, "a"}, {single, "z"}, {odd, "a"}, {empty, "a"}] do
+      by_host = Map.put(others, id, host("Odd", {:ok, usage}))
+      summary = Summary.combine(by_host, :all)
+      assert starts(summary) == Enum.to_list(100_000..100_290//10)
+      assert summary.bar_seconds == 10
+    end
   end
 
   test "without an answer there are no numbers, not zero" do
@@ -115,13 +184,22 @@ defmodule RexWeb.TokenUsageSummaryTest do
       assert Summary.rate(by_host) == nil
     end
 
-    assert %{totals: nil, rates: nil, bars: [], notes: []} = Summary.combine(%{}, :all)
-    assert %{totals: nil, rates: nil, bars: [], notes: []} = Summary.combine(%{}, "gone")
+    nothing = Summary.combine(%{}, :all)
+    assert %{totals: nil, rates: nil, bars: [], notes: [], complete?: true} = nothing
 
     # An idle host does have a rate, and it is zero.
     idle = %{"a" => host("A", {:ok, usage([0], %{})}, rates: %{})}
     assert %{totals: %{all: %{usage: 0}}, rates: %{all: rate}} = Summary.combine(idle, :all)
     assert rate == %{input: 0.0, output: 0.0}
+  end
+
+  test "a host that is gone has no numbers, and they are not complete" do
+    by_host = %{"a" => host("A", {:ok, usage([0], %{"claude" => 1})})}
+
+    for by_host <- [by_host, %{}] do
+      summary = Summary.combine(by_host, "gone")
+      assert %{totals: nil, rates: nil, bars: [], notes: [], complete?: false} = summary
+    end
   end
 
   test "notes say what is missing, as data" do

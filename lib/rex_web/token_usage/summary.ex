@@ -11,6 +11,8 @@ defmodule RexWeb.TokenUsage.Summary do
   alias RexWeb.TokenUsage.{Counts, Now, Reply, Usage}
 
   @known_harnesses ~w(claude codex agy pi)
+  # Seconds. Hosts are asked at different times, so short bars differ anyway.
+  @min_clock_difference 120
   @no_counts %{new_input: 0, output: 0, cache_read: 0, usage: 0}
   @no_rate %{input: 0.0, output: 0.0}
 
@@ -38,6 +40,7 @@ defmodule RexWeb.TokenUsage.Summary do
           | %{kind: :reader_failing, host: String.t(), harness: String.t(), reason: String.t()}
           | %{kind: :store_failing, host: String.t(), reason: String.t()}
           | %{kind: :importing, host: String.t()}
+          | %{kind: :clock_differs, host: String.t()}
 
   @type t :: %{
           totals: per_harness(counts()) | nil,
@@ -55,7 +58,13 @@ defmodule RexWeb.TokenUsage.Summary do
 
   `totals` is `nil` when no host answered, and `rates` when none has a present rate, so
   that neither looks like zero. `complete?` is false when the numbers of a host are
-  missing. `host` in a note is the host's name.
+  missing, also when there is no host with this id (any more). `host` in a note is the
+  host's name.
+
+  The chart shows the time that most hosts are in. Bars of a host whose clock is far from
+  that are left out, but `totals` has them. If its newest bar is more than one bar and at
+  least two minutes away from those of most others, it gets a note. With two hosts both do,
+  as nobody knows which is right.
   """
   @spec combine(by_host(Usage.t()), :all | String.t()) :: t()
   def combine(by_host, which) do
@@ -67,14 +76,15 @@ defmodule RexWeb.TokenUsage.Summary do
     usages = for %{result: {:ok, usage}} <- counted, do: usage
     rates = present_rates(groups)
     harnesses = harnesses(usages, rates)
+    chart = chart(usages)
 
     %{
       totals: unless(usages == [], do: usages |> Enum.map(& &1.totals) |> sum_counts(harnesses)),
-      bars: bars(usages, harnesses),
-      bar_seconds: usages |> Enum.map(& &1.bar_seconds) |> Enum.max(fn -> nil end),
+      bars: if(chart, do: bars(chart, harnesses), else: []),
+      bar_seconds: chart && chart.bar_seconds,
       rates: sum_rates(rates, harnesses),
-      notes: groups |> Enum.concat() |> Enum.flat_map(&notes(&1, &1 in counted)),
-      complete?: length(counted) == length(groups)
+      notes: groups |> Enum.concat() |> Enum.flat_map(&notes(&1, &1 in counted, chart)),
+      complete?: length(counted) == length(groups) and (which == :all or groups != [])
     }
   end
 
@@ -120,20 +130,55 @@ defmodule RexWeb.TokenUsage.Summary do
     |> Enum.sort_by(&{Enum.find_index(@known_harnesses, fn known -> known == &1 end), &1})
   end
 
-  # The clocks of hosts can differ by a bar, so there can be one more than each host has.
-  defp bars([], _harnesses), do: []
+  # The usages that the chart is made of, and its first and last start. Clocks can differ by
+  # a bar, so there can be one more than each host has.
+  defp chart(usages) do
+    with [_ | _] = usages <- Enum.reject(usages, &(&1.bars == [])) do
+      shape = &{&1.bar_seconds, Usage.bar_count(&1)}
+      {{bar, count}, _} = usages |> Enum.frequencies_by(shape) |> Enum.max_by(&elem(&1, 1))
+      usages = Enum.filter(usages, &(&1.bar_seconds == bar))
+      newest = usages |> Enum.map(&newest/1) |> Enum.sort()
 
-  defp bars(usages, harnesses) do
-    count = usages |> Enum.map(&Usage.bar_count/1) |> Enum.max()
+      # A single host can't move the one in the middle away from the majority. If that has
+      # the newer of two starts that most have, the chart begins a bar earlier.
+      middle = Enum.at(newest, div(length(newest) - 1, 2))
+      fitting = fn last -> Enum.count(newest, &(&1 in last..(last + bar))) end
+      last = Enum.max_by([middle, middle - bar], fitting)
 
-    usages
+      %{
+        usages: usages,
+        bar_seconds: bar,
+        newest: newest,
+        first: last - (count - 1) * bar,
+        last: last + bar
+      }
+    else
+      [] -> nil
+    end
+  end
+
+  defp newest(usage), do: List.last(usage.bars).start
+
+  defp bars(%{first: first, last: last, bar_seconds: bar} = chart, harnesses) do
+    chart.usages
     |> Enum.flat_map(& &1.bars)
+    |> Enum.filter(&(&1.start in first..last//bar))
     |> Enum.group_by(& &1.start, & &1.harnesses)
     |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.take(-(count + 1))
     |> Enum.map(fn {start, counts} ->
       counts |> sum_counts(harnesses) |> Map.put(:start, start)
     end)
+  end
+
+  # Whether it is away from more of the others than it is close to.
+  defp clock_differs?(%{bar_seconds: bar} = chart, usage) do
+    away =
+      Enum.count(chart.newest, fn other ->
+        distance = abs(other - newest(usage))
+        distance > bar and distance >= @min_clock_difference
+      end)
+
+    usage in chart.usages and away > length(chart.newest) - 1 - away
   end
 
   defp sum_counts(maps, harnesses) do
@@ -167,7 +212,7 @@ defmodule RexWeb.TokenUsage.Summary do
 
   defp add(a, b), do: Map.merge(a, b, fn _key, x, y -> x + y end)
 
-  defp notes(%{result: {:ok, usage}, name: name}, true) do
+  defp notes(%{result: {:ok, usage}, name: name}, true, chart) do
     readers =
       for {harness, {:failing, reason}} <- Enum.sort(usage.readers),
           do: %{kind: :reader_failing, host: name, harness: harness, reason: reason}
@@ -177,13 +222,20 @@ defmodule RexWeb.TokenUsage.Summary do
            do: [%{kind: :store_failing, host: name, reason: reason}],
            else: (_ -> [])
 
-    readers ++ store ++ if(usage.importing?, do: [%{kind: :importing, host: name}], else: [])
+    importing = if usage.importing?, do: [%{kind: :importing, host: name}], else: []
+
+    clock =
+      if usage.bars != [] and clock_differs?(chart, usage),
+        do: [%{kind: :clock_differs, host: name}],
+        else: []
+
+    readers ++ store ++ importing ++ clock
   end
 
   # The same token_flow as one that is counted, so it would only repeat its notes.
-  defp notes(%{result: {:ok, _}}, false), do: []
-  defp notes(%{result: :pending} = entry, _), do: [no_answer(entry, :pending)]
-  defp notes(%{result: {:error, reason}} = entry, _), do: [no_answer(entry, reason)]
+  defp notes(%{result: {:ok, _}}, false, _chart), do: []
+  defp notes(%{result: :pending} = entry, _, _), do: [no_answer(entry, :pending)]
+  defp notes(%{result: {:error, reason}} = entry, _, _), do: [no_answer(entry, reason)]
 
   defp no_answer(entry, reason), do: %{kind: :no_answer, host: entry.name, reason: reason}
 end

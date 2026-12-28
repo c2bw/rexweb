@@ -12,19 +12,23 @@ defmodule RexWeb.TokenUsage.Service do
 
     * `:token_usage_started` - the service has (re)started and knows no watchers, so an
       open drawer calls `watch/1` again
-    * `{:token_usage_snapshot, snapshot}` - something visible changed, at most once a second
+    * `{:token_usage_snapshot, snapshot}` - something visible changed, at most once a second,
+      or the rates stayed the same but would soon expire
 
   To watchers: `{:token_usage, range, by_host}`, see `RexWeb.TokenUsage.Summary`.
 
-  ## Fairness
+  After a crash nothing may arrive for a while. So that a viewer doesn't show old rates, it
+  sets a timer for `snapshot.expires_at` (unless that is `nil`), and replaces that timer with
+  each new snapshot. When it fires, the viewer shows `expire/2` of its snapshot instead, and
+  sets a timer for the new `expires_at`:
 
-  At most four requests run at once. Hosts that didn't answer quickly the last time share
-  all places but one, so that one is always left for quick hosts. When several wait for a
-  place, hosts that answer come before new ones, and those before failing ones.
+      ms = max(snapshot.expires_at - System.monotonic_time(:millisecond), 0)
+      Process.send_after(self(), :expire_token_usage, ms)
+
+  The times are only valid on this node, and never go to the browser.
 
   A host is what the operator configured, a source is a URL with a token. Hosts with the
-  same URL and token share a source. While `/v1/now` of a source fails, its usage isn't
-  asked for, and watchers get that error.
+  same URL and token share a source. `RexWeb.TokenUsage.Scheduler` chooses whom to ask next.
   """
 
   use GenServer
@@ -32,14 +36,13 @@ defmodule RexWeb.TokenUsage.Service do
   require Logger
 
   alias RexWeb.HostRegistry
-  alias RexWeb.TokenUsage.{Client, Now, Reply, Secret, Settings, Summary, Usage}
+  alias RexWeb.TokenUsage.{Client, Now, Reply, Scheduler, Secret, Settings, Summary, Usage}
 
   @topic "token_usage"
   @settings_topic "token_usage_settings"
   @ranges Usage.ranges()
-  @max_requests 4
-  @max_slow_requests 3
   @call_timeout 5_000
+  @nothing %{configured?: false, rates: nil, expires_at: nil, hosts: []}
 
   @defaults [
     client: Client,
@@ -66,9 +69,18 @@ defmodule RexWeb.TokenUsage.Service do
           id: String.t(),
           name: String.t(),
           state: :pending | {:ok, Now.t()} | {:error, Summary.reason()},
-          rates: Reply.by_harness(Now.rate()) | nil
+          rates: Reply.by_harness(Now.rate()) | nil,
+          rates_until: integer() | nil,
+          same_as: String.t() | nil
         }
-  @type snapshot :: %{configured?: boolean(), rates: Now.rate() | nil, hosts: [host()]}
+
+  @typedoc "`expires_at` is the first of the `rates_until`, in milliseconds of monotonic time."
+  @type snapshot :: %{
+          configured?: boolean(),
+          rates: Now.rate() | nil,
+          expires_at: integer() | nil,
+          hosts: [host()]
+        }
 
   @doc "The defaults of the options are in the source. `:name` is this module by default."
   def start_link(opts \\ []) do
@@ -88,7 +100,20 @@ defmodule RexWeb.TokenUsage.Service do
   """
   @spec snapshot(GenServer.server()) :: snapshot()
   def snapshot(server \\ __MODULE__),
-    do: call(server, :snapshot, @call_timeout, %{configured?: false, rates: nil, hosts: []})
+    do: call(server, :snapshot, @call_timeout, @nothing)
+
+  @doc "The snapshot without the rates that are too old by now, for when no new one arrives."
+  @spec expire(snapshot(), integer()) :: snapshot()
+  def expire(snapshot, now \\ now_ms()) do
+    hosts =
+      Enum.map(snapshot.hosts, fn host ->
+        if host.rates_until && host.rates_until <= now,
+          do: %{host | rates: nil, rates_until: nil},
+          else: host
+      end)
+
+    snapshot_of(hosts)
+  end
 
   @doc """
   Sends the usage of this range to the calling process, now and after each change, until
@@ -140,7 +165,7 @@ defmodule RexWeb.TokenUsage.Service do
       tests: [],
       watchers: %{},
       ranges: %{},
-      seen: nil,
+      snapshot: nil,
       published: nil,
       published_at: nil,
       timer: nil
@@ -193,7 +218,7 @@ defmodule RexWeb.TokenUsage.Service do
   def handle_info(:token_usage_settings_changed, state),
     do: {:noreply, state |> read_settings() |> advance()}
 
-  def handle_info(:tick, state), do: {:noreply, advance(%{state | timer: nil})}
+  def handle_info(:tick, state), do: {:noreply, advance(state)}
   # Late answers of requests that were stopped, and the ends of linked processes.
   def handle_info(_message, state), do: {:noreply, state}
 
@@ -210,6 +235,7 @@ defmodule RexWeb.TokenUsage.Service do
     |> set_timer(now)
   end
 
+  # There is only ever one timer. A tick that was already on its way does no harm.
   defp set_timer(state, now) do
     if state.timer, do: Process.cancel_timer(state.timer)
 
@@ -228,7 +254,7 @@ defmodule RexWeb.TokenUsage.Service do
       for(test <- state.tests, do: test.since + config.test_wait_ms),
       for({_, _, _, fetch} <- wanted(state), do: fetch.due_at),
       for({_, %{rates: {_, at}}} <- state.sources, do: at + config.max_rate_age_ms),
-      if(state.seen != state.published, do: state.published_at + config.broadcast_ms, else: []),
+      publish_at(state) || [],
       for({_, range} <- state.ranges) do
         cond do
           range.unwatched_at -> range.unwatched_at + config.drop_cache_ms
@@ -339,65 +365,24 @@ defmodule RexWeb.TokenUsage.Service do
     end
   end
 
-  defp next_request(state, _now) when map_size(state.jobs) >= @max_requests, do: nil
-
   defp next_request(state, now) do
-    running = MapSet.new(state.jobs, fn {_, job} -> {job.url, job.kind} end)
-
-    slow = Enum.count(state.jobs, fn {_, job} -> job.slow? or slow?(state, job, now) end)
-
-    (test_requests(state) ++ due_requests(state, now))
-    |> Enum.reject(fn request ->
-      MapSet.member?(running, {request.settings.url, request.kind}) or
-        (request.slow? and slow >= @max_slow_requests)
-    end)
-    |> Enum.min_by(& &1.order, fn -> nil end)
-  end
-
-  defp test_requests(state) do
-    for test <- state.tests do
+    Scheduler.next(
       %{
-        settings: test.settings,
-        kind: :now,
-        source: nil,
-        test: test,
-        slow?: true,
-        order: {0, test.since}
-      }
-    end
+        sources: asked_sources(state),
+        watched: watched(state),
+        tests: state.tests,
+        running: Map.values(state.jobs),
+        slow_ms: state.config.slow_ms,
+        head_start_ms: state.config.max_interval_ms
+      },
+      now
+    )
   end
 
-  defp due_requests(state, now) do
-    for {key, source, kind, fetch} <- wanted(state), fetch.due_at <= now do
-      %{
-        settings: source.settings,
-        kind: kind,
-        source: key,
-        test: nil,
-        slow?: source.quick? != true,
-        order: {1, fetch.due_at + handicap(state, source, fetch)}
-      }
-    end
-  end
+  defp wanted(state), do: Scheduler.wanted(asked_sources(state), watched(state))
 
-  # A head start in time instead of fixed ranks, so that everyone gets a turn at last.
-  defp handicap(%{config: config}, source, fetch) do
-    cond do
-      failing?(source) or fetch.failures > 0 -> 2 * config.max_interval_ms
-      source.fetches.now.result == :pending -> config.max_interval_ms
-      true -> 0
-    end
-  end
-
-  # What is asked for again and again, whether it is due or not.
-  defp wanted(%{config: %{interval_ms: nil}}), do: []
-
-  defp wanted(state) do
-    for {key, source} <- state.sources,
-        {kind, fetch} <- source.fetches,
-        kind == :now or (watched?(state, kind) and not failing?(source)),
-        do: {key, source, kind, fetch}
-  end
+  defp asked_sources(%{config: %{interval_ms: nil}}), do: %{}
+  defp asked_sources(state), do: state.sources
 
   defp start(%{config: config} = state, request, now) do
     service = self()
@@ -448,8 +433,6 @@ defmodule RexWeb.TokenUsage.Service do
       {:crashed, Atom.to_string(kind)}
   end
 
-  defp slow?(state, job, now), do: now - job.started_at >= state.config.slow_ms
-
   defp stop_job(state, pid) do
     {job, jobs} = Map.pop!(state.jobs, pid)
     Process.demonitor(job.monitor, [:flush])
@@ -466,7 +449,7 @@ defmodule RexWeb.TokenUsage.Service do
       answer_test(job.test, with({:ok, now} <- result, do: {:ok, now.readers}))
       state
     else
-      quick? = result != {:error, :timeout} and not slow?(state, job, now)
+      quick? = result != {:error, :timeout} and now - job.started_at < state.config.slow_ms
       source = %{state.sources[job.source] | quick?: quick?}
       source = record(state.config, source, job, result, now)
       state = put_in(state.sources[job.source], source)
@@ -497,7 +480,11 @@ defmodule RexWeb.TokenUsage.Service do
     # The first retry comes at the usual time. If it came later, one missed reply could
     # already take a host's last rate out of the sum.
     wait = config.interval_ms * Integer.pow(2, failures |> Kernel.-(1) |> max(0) |> min(20))
-    due_at = job.started_at + min(wait, max(config.max_interval_ms, config.interval_ms))
+    # After a slow success the wait starts at its end. Else the rates of a slow host would be
+    # overdue all the time, and its usage would never get a turn.
+    slow_success? = failures == 0 and not source.quick?
+    since = if slow_success?, do: now, else: job.started_at
+    due_at = since + min(wait, max(config.max_interval_ms, config.interval_ms))
     fetch = %{result: result, at: now, due_at: due_at, failures: failures}
     recovered? = job.kind == :now and failures == 0 and failing?(source)
     source = put_in(source.fetches[job.kind], fetch)
@@ -571,8 +558,15 @@ defmodule RexWeb.TokenUsage.Service do
     sources =
       Map.new(state.sources, fn {key, source} ->
         fetch = source.fetches[range] || new_fetch(now)
-        old? = match?({:ok, _}, fetch.result) and now - fetch.at >= state.config.max_cache_age_ms
-        fetch = if old?, do: new_fetch(now), else: fetch
+
+        fetch =
+          case fetch.result do
+            {:ok, _} when now - fetch.at >= state.config.max_cache_age_ms -> new_fetch(now)
+            # Somebody wants to see it now, so it isn't left waiting after failures.
+            {:error, _} -> %{fetch | due_at: now}
+            _ -> fetch
+          end
+
         {key, put_in(source.fetches[range], fetch)}
       end)
 
@@ -581,6 +575,8 @@ defmodule RexWeb.TokenUsage.Service do
   end
 
   defp watched?(state, range), do: match?(%{^range => %{unwatched_at: nil}}, state.ranges)
+
+  defp watched(state), do: for({range, %{unwatched_at: nil}} <- state.ranges, do: range)
 
   defp mark_changed(state, range) do
     if watched?(state, range), do: put_in(state.ranges[range].changed?, true), else: state
@@ -630,64 +626,98 @@ defmodule RexWeb.TokenUsage.Service do
   end
 
   defp entry(state, host, result, now) do
-    %{name: host.name, same_as: host.same_as, result: result, rates: rates(state, host, now)}
+    {rates, _until} = rates(state, host, now)
+    %{name: host.name, same_as: host.same_as, result: result, rates: rates}
   end
 
+  # With the time from which they are too old.
   defp rates(state, host, now) do
+    max_age = state.config.max_rate_age_ms
+
     case state.sources[host.source] do
-      %{rates: {rates, at}} when now - at < state.config.max_rate_age_ms -> rates
-      _ -> nil
+      %{rates: {rates, at}} when now - at < max_age -> {rates, at + max_age}
+      _ -> {nil, nil}
     end
   end
 
   defp build_snapshot(state, now) do
-    entries =
-      Map.new(state.hosts, fn host ->
+    hosts =
+      for host <- state.hosts do
         source = state.sources[host.source]
         result = if source, do: source.fetches.now.result, else: {:error, :token_unreadable}
-        {host.id, entry(state, host, result, now)}
-      end)
+        {rates, until} = rates(state, host, now)
 
-    hosts =
-      for %{id: id} <- state.hosts do
-        entry = entries[id]
-        %{id: id, name: entry.name, state: entry.result, rates: entry.rates}
+        %{
+          id: host.id,
+          name: host.name,
+          state: result,
+          rates: rates,
+          rates_until: until,
+          same_as: host.same_as
+        }
       end
 
-    %{configured?: hosts != [], rates: Summary.rate(entries), hosts: hosts}
+    snapshot_of(hosts)
   end
 
-  # `seen` is the newest state, and `published` the one that subscribers have.
+  defp snapshot_of(hosts) do
+    entries =
+      Map.new(
+        hosts,
+        &{&1.id, &1 |> Map.take([:name, :rates, :same_as]) |> Map.put(:result, &1.state)}
+      )
+
+    %{
+      configured?: hosts != [],
+      rates: Summary.rate(entries),
+      expires_at:
+        hosts |> Enum.map(& &1.rates_until) |> Enum.reject(&is_nil/1) |> Enum.min(fn -> nil end),
+      hosts: hosts
+    }
+  end
+
   defp publish(state, now) do
-    snapshot = build_snapshot(state, now)
-    visible = visible(snapshot)
+    before = state.snapshot
+    state = %{state | snapshot: build_snapshot(state, now)}
 
     # Watchers get the rates and failures of hosts too.
     state =
-      if visible == state.seen,
+      if before && visible(before) == visible(state.snapshot),
         do: state,
         else: Enum.reduce(Map.keys(state.ranges), state, &mark_changed(&2, &1))
 
-    state = %{state | seen: visible}
+    at = if state.published, do: publish_at(state), else: now
 
-    may_publish? =
-      is_nil(state.published_at) or now - state.published_at >= state.config.broadcast_ms
-
-    if visible != state.published and may_publish? do
-      broadcast(state, {:token_usage_snapshot, snapshot})
-      %{state | published: visible, published_at: now}
+    if at && at <= now do
+      broadcast(state, {:token_usage_snapshot, state.snapshot})
+      %{state | published: state.snapshot, published_at: now}
     else
       state
     end
   end
 
-  # The time of the host is different in every answer, but isn't shown.
+  # When subscribers need the newest snapshot, or `nil` if theirs is good enough: at once
+  # after a visible change, and for the same rates when half of their time is over.
+  defp publish_at(%{snapshot: snapshot, published: published, config: config} = state) do
+    earliest = state.published_at + config.broadcast_ms
+
+    if visible(snapshot) == visible(published) do
+      renewed =
+        for {%{rates_until: new}, %{rates_until: old}} when new > old <-
+              Enum.zip(snapshot.hosts, published.hosts),
+            do: old - div(config.max_rate_age_ms, 2)
+
+      if renewed != [], do: max(Enum.min(renewed), earliest)
+    else
+      earliest
+    end
+  end
+
+  # Without the times, which are different after every answer but aren't shown.
   defp visible(snapshot) do
-    update_in(snapshot.hosts, fn hosts ->
-      Enum.map(hosts, fn
-        %{state: {:ok, now}} = host -> %{host | state: {:ok, %{now | at: 0}}}
-        host -> host
-      end)
+    Enum.map(snapshot.hosts, fn
+      %{state: {:ok, now}} = host -> %{host | state: {:ok, %{now | at: 0}}, rates_until: nil}
+      host -> %{host | rates_until: nil}
     end)
   end
 

@@ -74,9 +74,27 @@ defmodule RexWeb.TokenUsageServiceTest do
   end
 
   defp answer(name, kind, reply) do
-    assert_receive {:asked, ^name, ^kind, pid, at}, 2_000
+    assert_receive {:asked, ^name, ^kind, pid, at}, 3_000
     send(pid, {:reply, reply})
     at
+  end
+
+  # Answers this request, and all others well until it comes.
+  defp answer_next(name, kind, reply) do
+    assert_receive {:asked, asked_name, asked_kind, pid, _}, 3_000
+
+    cond do
+      {asked_name, asked_kind} == {name, kind} ->
+        send(pid, {:reply, reply})
+
+      asked_kind == :now ->
+        send(pid, {:reply, now_reply()})
+        answer_next(name, kind, reply)
+
+      true ->
+        send(pid, {:reply, usage_reply(asked_kind)})
+        answer_next(name, kind, reply)
+    end
   end
 
   defp count(fake, path) do
@@ -105,7 +123,7 @@ defmodule RexWeb.TokenUsageServiceTest do
         forward(test)
       end)
 
-    assert_receive {:watching, ^pid}, 1_000
+    assert_receive {:watching, ^pid}, 3_000
     pid
   end
 
@@ -123,7 +141,7 @@ defmodule RexWeb.TokenUsageServiceTest do
   defp close(drawer) do
     ref = Process.monitor(drawer)
     send(drawer, :close)
-    assert_receive {:DOWN, ^ref, :process, ^drawer, _}, 1_000
+    assert_receive {:DOWN, ^ref, :process, ^drawer, _}, 3_000
   end
 
   describe "present rates" do
@@ -131,7 +149,7 @@ defmodule RexWeb.TokenUsageServiceTest do
       a = add_fake(ctx, "a")
       add_fake(ctx, "b")
       service = start(ctx)
-      assert_receive :token_usage_started
+      assert_receive :token_usage_started, 3_000
 
       wait_until(fn -> match?(%{"a" => {:ok, _}, "b" => {:ok, _}}, states(service)) end)
       snapshot = Service.snapshot(service)
@@ -144,14 +162,14 @@ defmodule RexWeb.TokenUsageServiceTest do
       refute shown =~ "127.0.0.1"
 
       wait_until(fn -> count(a, "/v1/now") >= 3 end)
-      assert_receive {:token_usage_snapshot, %{configured?: true, hosts: [_, _]}}
+      assert_receive {:token_usage_snapshot, %{configured?: true, hosts: [_, _]}}, 3_000
     end
 
     test "nothing is configured", ctx do
       service = start(ctx)
-      empty = %{configured?: false, rates: nil, hosts: []}
+      empty = %{configured?: false, rates: nil, expires_at: nil, hosts: []}
       assert Service.snapshot(service) == empty
-      assert_receive {:token_usage_snapshot, ^empty}
+      assert_receive {:token_usage_snapshot, ^empty}, 3_000
     end
 
     test "a slow host delays no other, and is never asked twice at once", ctx do
@@ -163,8 +181,31 @@ defmodule RexWeb.TokenUsageServiceTest do
 
       wait_until(fn -> count(fast, "/v1/now") >= 5 and count(fast, "/v1/usage") >= 5 end)
       assert count(slow, "/v1/now") == 1
-      assert count(slow, "/v1/usage") == 1
+      # Its usage would take another place.
+      assert count(slow, "/v1/usage") == 0
       assert %{"slow" => :pending, "fast" => {:ok, _}} = states(service)
+    end
+
+    test "a host has one request at a time, so that a dead one takes one place", ctx do
+      add(ctx, "a", AskTest.url("a"))
+      service = start(ctx, client: AskTest, interval_ms: 1_000)
+      :ok = Service.watch("1h", service)
+      answer("a", :now, now_reply())
+      # The next request for rates is due before the end of this, but waits.
+      assert_receive {:asked, "a", "1h", usage, _}, 3_000
+      refute_receive {:asked, _, _, _, _}, 1_200
+      send(usage, {:reply, {:error, :timeout}})
+      answer("a", :now, now_reply())
+    end
+
+    test "a host that always takes longer than the interval still gets its usage asked", ctx do
+      add(ctx, "a", AskTest.url("a"))
+      service = start(ctx, client: AskTest, interval_ms: 300, slow_ms: 100)
+      :ok = Service.watch("1h", service)
+      assert_receive {:asked, "a", :now, pid, _}, 3_000
+      refute_receive {:asked, _, _, _, _}, 400
+      send(pid, {:reply, now_reply()})
+      answer("a", "1h", usage_reply("1h"))
     end
 
     test "after failures it asks less often, and as usual after a success", ctx do
@@ -221,9 +262,9 @@ defmodule RexWeb.TokenUsageServiceTest do
     test "is only announced when something visible changed, and not too often", ctx do
       add(ctx, "a", AskTest.url("a"))
       start(ctx, client: AskTest, interval_ms: 10, broadcast_ms: 200)
-      assert_receive {:token_usage_snapshot, %{hosts: [%{state: :pending}]}}
+      assert_receive {:token_usage_snapshot, %{hosts: [%{state: :pending}]}}, 3_000
       for _ <- 1..5, do: answer("a", :now, now_reply())
-      assert_receive {:token_usage_snapshot, %{hosts: [%{state: {:ok, _}}]}}, 1_000
+      assert_receive {:token_usage_snapshot, %{hosts: [%{state: {:ok, _}}]}}, 3_000
 
       {:ok, reply} = now_reply()
       for i <- 1..5, do: answer("a", :now, {:ok, %{reply | at: i}})
@@ -235,6 +276,47 @@ defmodule RexWeb.TokenUsageServiceTest do
       wait_until(fn -> last_snapshot(nil) == 20.0 end)
       elapsed = System.monotonic_time(:millisecond) - started
       assert Process.get(:snapshots) <= div(elapsed, 200) + 1
+    end
+
+    test "that stay the same are sent again before they expire", ctx do
+      add(ctx, "a", AskTest.url("a"))
+      start(ctx, client: AskTest, interval_ms: 100, max_rate_age_ms: 2_000)
+      assert_receive {:token_usage_snapshot, %{expires_at: nil}}, 3_000
+      for _ <- 1..4, do: answer("a", :now, now_reply())
+      assert_receive {:token_usage_snapshot, %{expires_at: first, hosts: [host]}}, 3_000
+      assert host.rates_until == first
+      assert_in_delta first, System.monotonic_time(:millisecond), 2_000
+
+      # Nothing changes until half of the time is over, and nobody answers any more.
+      assert_receive {:token_usage_snapshot, %{expires_at: second} = snapshot}, 3_000
+      assert second > first
+      assert snapshot.hosts == [%{host | rates_until: second, state: hd(snapshot.hosts).state}]
+      assert snapshot.rates == %{input: 1.0, output: 2.0}
+    end
+
+    test "expire on their own in a snapshot, each host at its time" do
+      host = fn id, rate, until, same_as ->
+        rates = rate && %{"claude" => %{input: rate, output: rate}}
+        %{id: id, name: id, state: :pending, rates: rates, rates_until: until, same_as: same_as}
+      end
+
+      hosts = [host.("a", 1.0, 100, nil), host.("b", 2.0, 200, nil), host.("c", 2.0, 300, "b")]
+      hosts = hosts ++ [host.("d", nil, nil, nil)]
+      sum = &%{input: &1, output: &1}
+      snapshot = %{configured?: true, rates: sum.(3.0), expires_at: 100, hosts: hosts}
+
+      assert Service.expire(snapshot, 99) == snapshot
+      later = Service.expire(snapshot, 100)
+      assert %{rates: %{input: 2.0}, expires_at: 200, configured?: true} = later
+      assert [%{id: "a", rates: nil, rates_until: nil}, %{rates: %{}} | _] = later.hosts
+      # The host with the same URL still has one.
+      assert %{rates: %{input: 2.0}, expires_at: 300} = Service.expire(later, 250)
+      assert %{rates: nil, expires_at: nil} = Service.expire(later, 300)
+
+      # By the clock, for the caller's convenience.
+      past = System.monotonic_time(:millisecond) - 1
+      hosts = [host.("a", 1.0, past, nil)]
+      assert %{rates: nil} = Service.expire(%{snapshot | hosts: hosts, expires_at: past})
     end
 
     defp last_snapshot(rate) do
@@ -258,7 +340,7 @@ defmodule RexWeb.TokenUsageServiceTest do
       wait_until(fn -> match?(%{"a" => {:ok, _}, "b" => {:ok, _}}, states(service)) end)
       assert_in_delta Service.snapshot(service).rates.output, 32.0, 0.001
 
-      assert_receive {:token_usage, "1h", %{"a" => %{result: {:ok, usage}}} = by_host}, 1_000
+      assert_receive {:token_usage, "1h", %{"a" => %{result: {:ok, usage}}} = by_host}, 3_000
       assert %{same_as: nil} = by_host["a"]
       assert %{same_as: "a", result: {:ok, ^usage}} = by_host["b"]
       assert Summary.combine(by_host, :all).totals == Summary.combine(by_host, "a").totals
@@ -271,7 +353,7 @@ defmodule RexWeb.TokenUsageServiceTest do
       add(ctx, "b", url, String.duplicate("b", 32))
       service = start(ctx, client: AskTest, interval_ms: 60_000)
 
-      assert_receive {:asked, "a", :now, first, _}
+      assert_receive {:asked, "a", :now, first, _}, 3_000
       refute_receive {:asked, _, _, _, _}, 100
       send(first, {:reply, now_reply()})
       answer("a", :now, now_reply())
@@ -281,61 +363,84 @@ defmodule RexWeb.TokenUsageServiceTest do
   end
 
   describe "at most four requests" do
-    test "run at once, and dead hosts leave room for live ones", ctx do
-      for i <- 1..12, do: add(ctx, "dead#{i}", AskTest.url("dead#{i}"))
-      for i <- 1..3, do: add(ctx, "live#{i}", AskTest.url("live#{i}"))
-      opts = [client: AskTest, client_timeout_ms: 150, grace_ms: 0, slow_ms: 100]
-      service = start(ctx, opts)
-      :ok = Service.watch("1h", service)
+    # Nothing here depends on how fast this machine is: a host is slow after `:timeout`, or
+    # always with `slow_ms: 0`, and a failing one is far behind the others.
+    defp start_with(ctx, names, slow_ms) do
+      add_all(ctx, names)
+      times = [interval_ms: 100, max_interval_ms: 60_000, client_timeout_ms: 60_000]
+      start(ctx, [client: AskTest, slow_ms: slow_ms] ++ times)
+    end
 
-      # Dead ones never answer. In the first round nobody knows which those are.
-      serve(1_500, %{})
-      seen = serve(1_500, %{})
-      assert Process.get(:most_running) == 4
+    defp add_all(ctx, names), do: for(name <- names, do: add(ctx, name, AskTest.url(name)))
+    defp names(kind, count), do: for(i <- 1..count, do: "#{kind}#{i}")
 
-      for i <- 1..3, kind <- [:now, "1h"] do
-        # One every 60 ms would be 25.
-        assert Map.get(seen, {"live#{i}", kind}, 0) >= 12, inspect(seen)
+    defp next_asked do
+      assert_receive {:asked, name, :now, pid, _}, 5_000
+      {name, pid}
+    end
+
+    # Answers this many requests, and returns the names in the order of asking.
+    defp serve(count, reply) do
+      for _ <- 1..count do
+        {name, pid} = next_asked()
+        send(pid, {:reply, reply})
+        name
       end
-
-      # They still get their turn.
-      assert Enum.any?(seen, fn {{name, _}, _} -> name =~ "dead" end)
     end
 
-    test "go to hosts that answer before those that fail, however slow they are", ctx do
-      for i <- 1..12, do: add(ctx, "dead#{i}", AskTest.url("dead#{i}"))
-      for i <- 1..3, do: add(ctx, "live#{i}", AskTest.url("live#{i}"))
+    # Answers live hosts until this many requests to dead ones wait.
+    defp hold_dead(0), do: []
+
+    defp hold_dead(count) do
+      case next_asked() do
+        {"dead" <> _, pid} ->
+          [pid | hold_dead(count - 1)]
+
+        {_, pid} ->
+          send(pid, {:reply, now_reply()})
+          hold_dead(count)
+      end
+    end
+
+    test "run at once, and dead hosts leave one place for quick ones", ctx do
+      live = names("live", 3)
+      start_with(ctx, live, 60_000)
+      assert Enum.sort(serve(3, now_reply())) == live
+
+      add_all(ctx, names("dead", 12))
+      held = hold_dead(3)
+      # More dead ones are due all the time, but only live ones are asked.
+      assert Enum.uniq(Enum.sort(serve(9, now_reply()))) == live
+
+      # With a live one held too, all four places are taken.
+      {"live" <> _, _} = next_asked()
+      refute_receive {:asked, _, _, _, _}, 200
+      assert Enum.all?(held, &Process.alive?/1)
+    end
+
+    test "go to hosts that answer, then to new ones, and last to those that fail", ctx do
+      dead = names("dead", 12)
+      live = names("live", 3)
       # Every host counts as slow, so none has a place that is left for quick ones.
-      start(ctx, client: AskTest, client_timeout_ms: 150, grace_ms: 0, slow_ms: 0)
-      serve(1_500, %{})
-      seen = serve(1_500, %{})
+      start_with(ctx, dead, 0)
+      first = for _ <- 1..3, do: next_asked()
+      refute_receive {:asked, _, _, _, _}, 100
+      for {_, pid} <- first, do: send(pid, {:reply, {:error, :timeout}})
+      asked = Enum.map(first, &elem(&1, 0)) ++ serve(9, {:error, :timeout})
+      assert Enum.sort(asked) == Enum.sort(dead)
 
-      # Taking turns with the dead ones would give each about 3.
-      for i <- 1..3, do: assert(Map.get(seen, {"live#{i}", :now}, 0) >= 8, inspect(seen))
-      assert Enum.any?(seen, fn {{name, _}, _} -> name =~ "dead" end)
+      [one | _] = hold_dead(3)
+      add_all(ctx, live)
+      refute_receive {:asked, _, _, _, _}, 100
+      send(one, {:reply, {:error, :timeout}})
+      assert Enum.sort(serve(3, now_reply())) == live
+
+      [one] = hold_dead(1)
+      # Everybody is due after this.
+      Process.sleep(150)
+      send(one, {:reply, {:error, :timeout}})
+      assert Enum.sort(serve(3, now_reply())) == live
     end
-
-    # Answers the live hosts for this time, and counts the requests of each kind.
-    defp serve(ms, seen) when ms > 0 do
-      started = System.monotonic_time(:millisecond)
-
-      seen =
-        receive do
-          {:asked, name, kind, pid, _} ->
-            running = [pid | Process.get(:running, [])] |> Enum.filter(&Process.alive?/1)
-            Process.put(:running, running)
-            Process.put(:most_running, max(Process.get(:most_running, 0), length(running)))
-            reply = if kind == :now, do: now_reply(), else: usage_reply(kind)
-            if name =~ "live", do: send(pid, {:reply, reply})
-            Map.update(seen, {name, kind}, 1, &(&1 + 1))
-        after
-          ms -> seen
-        end
-
-      serve(ms - (System.monotonic_time(:millisecond) - started), seen)
-    end
-
-    defp serve(_, seen), do: seen
   end
 
   describe "a request that goes wrong" do
@@ -359,7 +464,7 @@ defmodule RexWeb.TokenUsageServiceTest do
             wait_until(fn -> match?({:ok, _}, states(service)["a"]) end)
           end
 
-          assert_receive {:asked, "a", :now, pid, _}, 1_000
+          assert_receive {:asked, "a", :now, pid, _}, 3_000
           Process.exit(pid, :kill)
           wait_until(fn -> states(service)["a"] == {:error, :unavailable} end)
           assert Process.alive?(service)
@@ -376,9 +481,9 @@ defmodule RexWeb.TokenUsageServiceTest do
     test "by hanging beyond the client's deadline is killed", ctx do
       add(ctx, "a", AskTest.url("a"))
       service = start(ctx, client: AskTest, client_timeout_ms: 50, grace_ms: 50)
-      assert_receive {:asked, "a", :now, pid, _}, 1_000
+      assert_receive {:asked, "a", :now, pid, _}, 3_000
       ref = Process.monitor(pid)
-      assert_receive {:DOWN, ^ref, _, _, :killed}, 1_000
+      assert_receive {:DOWN, ^ref, _, _, :killed}, 3_000
       wait_until(fn -> states(service)["a"] == {:error, :timeout} end)
       answer("a", :now, now_reply())
     end
@@ -386,10 +491,10 @@ defmodule RexWeb.TokenUsageServiceTest do
     test "ends with the service", ctx do
       add(ctx, "a", AskTest.url("a"))
       start(ctx, client: AskTest)
-      assert_receive {:asked, "a", :now, pid, _}, 1_000
+      assert_receive {:asked, "a", :now, pid, _}, 3_000
       ref = Process.monitor(pid)
       stop_supervised!(Service)
-      assert_receive {:DOWN, ^ref, _, _, _}, 1_000
+      assert_receive {:DOWN, ^ref, _, _, _}, 3_000
     end
   end
 
@@ -397,10 +502,10 @@ defmodule RexWeb.TokenUsageServiceTest do
     test "are used at once, and an answer to the old ones is dropped", ctx do
       add(ctx, "a", AskTest.url("old"))
       service = start(ctx, client: AskTest, interval_ms: 60_000)
-      assert_receive {:asked, "old", :now, old, _}, 1_000
+      assert_receive {:asked, "old", :now, old, _}, 3_000
 
       add(ctx, "a", AskTest.url("new"))
-      assert_receive {:asked, "new", :now, new, _}, 1_000
+      assert_receive {:asked, "new", :now, new, _}, 3_000
       send(old, {:reply, now_reply()})
       # Even an answer that was already on its way.
       send(service, {:answer, old, now_reply()})
@@ -418,12 +523,22 @@ defmodule RexWeb.TokenUsageServiceTest do
       # A new name asks for nothing.
       profile = %{id: "a", name: "Renamed", kind: :local_unix}
       {:ok, _} = HostRegistry.put_profile(profile, ctx.registry)
-      assert_receive {:token_usage_snapshot, %{hosts: [%{name: "Renamed", state: {:ok, _}}]}}
+
+      assert_receive {:token_usage_snapshot, %{hosts: [%{name: "Renamed", state: {:ok, _}}]}},
+                     3_000
+
       refute_received {:asked, _, _, _, _}
 
       :ok = HostRegistry.put_token_usage("a", %{remove?: true}, ctx.registry)
-      assert Service.snapshot(service) == %{configured?: false, rates: nil, hosts: []}
-      assert_receive {:token_usage_snapshot, %{configured?: false}}
+
+      assert Service.snapshot(service) == %{
+               configured?: false,
+               rates: nil,
+               expires_at: nil,
+               hosts: []
+             }
+
+      assert_receive {:token_usage_snapshot, %{configured?: false}}, 3_000
     end
 
     test "end the waiting after failures, also when another host has them already", ctx do
@@ -440,14 +555,11 @@ defmodule RexWeb.TokenUsageServiceTest do
       add(ctx, "a", AskTest.url("a"))
       service = start(ctx, client: AskTest, interval_ms: 60_000)
       :ok = Service.watch("1h", service)
-      assert_receive {:token_usage, "1h", %{"a" => %{result: :pending}}}
-      # Else these two would take the places of "b".
-      answer("a", :now, now_reply())
-      answer("a", "1h", usage_reply("1h"))
+      assert_receive {:token_usage, "1h", %{"a" => %{result: :pending}}}, 3_000
       add(ctx, "b", AskTest.url("b"))
-      assert_receive {:token_usage, "1h", %{"b" => %{name: "Host b", result: :pending}}}, 1_000
-      answer("b", "1h", usage_reply("1h"))
-      assert_receive {:token_usage, "1h", %{"b" => %{result: {:ok, _}}}}, 1_000
+      assert_receive {:token_usage, "1h", %{"b" => %{name: "Host b", result: :pending}}}, 3_000
+      answer_next("b", "1h", usage_reply("1h"))
+      assert_receive {:token_usage, "1h", %{"b" => %{result: {:ok, _}}}}, 3_000
     end
 
     test "a host with an unreadable token is configured", ctx do
@@ -463,9 +575,9 @@ defmodule RexWeb.TokenUsageServiceTest do
 
       service = start(%{ctx | registry: registry}, client: AskTest)
       assert %{configured?: true, rates: nil, hosts: [host]} = Service.snapshot(service)
-      assert host == %{id: "a", name: "Host a", state: {:error, :token_unreadable}, rates: nil}
+      assert %{id: "a", name: "Host a", state: {:error, :token_unreadable}, rates: nil} = host
       :ok = Service.watch("1h", service)
-      assert_receive {:token_usage, "1h", %{"a" => %{result: {:error, :token_unreadable}}}}
+      assert_receive {:token_usage, "1h", %{"a" => %{result: {:error, :token_unreadable}}}}, 3_000
       refute_receive {:asked, _, _, _, _}, 100
 
       add(%{registry: registry}, "a", AskTest.url("a"))
@@ -503,12 +615,13 @@ defmodule RexWeb.TokenUsageServiceTest do
       add(ctx, "a", AskTest.url("a"))
       service = start(ctx, client: AskTest)
       :ok = Service.watch("1h", service)
+      answer("a", :now, now_reply())
       answer("a", "1h", usage_reply("1h"))
-      assert_receive {:token_usage, "1h", %{"a" => %{result: {:ok, _}}}}, 1_000
+      assert_receive {:token_usage, "1h", %{"a" => %{result: {:ok, _}}}}, 3_000
 
       :ok = Service.watch("7d", service)
-      for _ <- 1..2, do: answer("a", "7d", usage_reply("7d"))
-      assert_receive {:token_usage, "7d", %{"a" => %{result: {:ok, _}}}}, 1_000
+      for _ <- 1..2, do: answer_next("a", "7d", usage_reply("7d"))
+      assert_receive {:token_usage, "7d", %{"a" => %{result: {:ok, _}}}}, 3_000
       :ok = Service.unwatch(service)
       :ok = Service.unwatch(service)
       flush()
@@ -534,20 +647,21 @@ defmodule RexWeb.TokenUsageServiceTest do
         start(ctx,
           client: AskTest,
           interval_ms: 60_000,
-          max_cache_age_ms: 200,
-          drop_cache_ms: 400
+          max_cache_age_ms: 600,
+          drop_cache_ms: 1_000
         )
 
       :ok = Service.watch("1h", service)
+      answer("a", :now, now_reply())
       answer("a", "1h", usage_reply("1h"))
-      assert_receive {:token_usage, "1h", %{"a" => %{result: {:ok, _}}}}, 1_000
+      assert_receive {:token_usage, "1h", %{"a" => %{result: {:ok, _}}}}, 3_000
       :ok = Service.unwatch(service)
       flush()
 
       :ok = Service.watch("1h", service)
       assert_received {:token_usage, "1h", %{"a" => %{result: {:ok, _}}}}
       :ok = Service.unwatch(service)
-      Process.sleep(250)
+      Process.sleep(650)
       :ok = Service.watch("1h", service)
       assert_received {:token_usage, "1h", %{"a" => %{result: :pending}}}
       answer("a", "1h", usage_reply("1h"))
@@ -565,28 +679,46 @@ defmodule RexWeb.TokenUsageServiceTest do
           do: range
     end
 
+    test "asks at once for a range that failed before, but never twice at once", ctx do
+      add(ctx, "a", AskTest.url("a"))
+      service = start(ctx, client: AskTest, interval_ms: 60_000)
+      :ok = Service.watch("1h", service)
+      answer("a", :now, now_reply())
+      answer("a", "1h", {:error, :unavailable})
+      assert_receive {:token_usage, "1h", %{"a" => %{result: {:error, :unavailable}}}}, 3_000
+
+      :ok = Service.unwatch(service)
+      :ok = Service.watch("1h", service)
+      assert_receive {:asked, "a", "1h", pid, _}, 3_000
+      :ok = Service.unwatch(service)
+      :ok = Service.watch("1h", service)
+      refute_receive {:asked, _, _, _, _}, 100
+      send(pid, {:reply, usage_reply("1h")})
+      assert_receive {:token_usage, "1h", %{"a" => %{result: {:ok, _}}}}, 3_000
+      refute_receive {:asked, _, _, _, _}, 100
+    end
+
     test "gives the error of a host that fails after a success, and new numbers later", ctx do
       add(ctx, "a", AskTest.url("a"))
       service = start(ctx, client: AskTest, interval_ms: 100)
       :ok = Service.watch("1h", service)
       answer("a", :now, now_reply())
       answer("a", "1h", usage_reply("1h"))
-      assert_receive {:token_usage, "1h", %{"a" => %{result: {:ok, _}}}}, 1_000
+      assert_receive {:token_usage, "1h", %{"a" => %{result: {:ok, _}}}}, 3_000
 
-      answer("a", "1h", {:error, :unavailable})
-      assert_receive {:token_usage, "1h", %{"a" => %{result: {:error, :unavailable}}}}, 1_000
+      answer_next("a", "1h", {:error, :unavailable})
+      assert_receive {:token_usage, "1h", %{"a" => %{result: {:error, :unavailable}}}}, 3_000
 
       # Now the whole host fails, so its usage isn't asked for.
-      answer("a", :now, {:error, :unreachable})
-      assert_receive {:token_usage, "1h", %{"a" => %{result: {:error, :unreachable}}}}, 1_000
-      flush_asked("1h")
+      answer_next("a", :now, {:error, :unreachable})
+      assert_receive {:token_usage, "1h", %{"a" => %{result: {:error, :unreachable}}}}, 3_000
       :ok = Service.watch("7d", service)
-      assert_receive {:token_usage, "7d", %{"a" => %{result: {:error, :unreachable}}}}
+      assert_receive {:token_usage, "7d", %{"a" => %{result: {:error, :unreachable}}}}, 3_000
       refute_receive {:asked, "a", "7d", _, _}, 50
 
       answer("a", :now, now_reply())
-      answer("a", "7d", usage_reply("7d"))
-      assert_receive {:token_usage, "7d", %{"a" => %{result: {:ok, _}}}}, 1_000
+      answer_next("a", "7d", usage_reply("7d"))
+      assert_receive {:token_usage, "7d", %{"a" => %{result: {:ok, _}}}}, 3_000
     end
 
     test "never shows the numbers from before an outage again", ctx do
@@ -595,23 +727,19 @@ defmodule RexWeb.TokenUsageServiceTest do
       :ok = Service.watch("1h", service)
       answer("a", :now, now_reply())
       answer("a", "1h", usage_reply("1h"))
-      # Hangs until the host is known to be down.
-      assert_receive {:asked, "a", "1h", pid, _}, 1_000
-      answer("a", :now, {:error, :unreachable})
-      wait_until(fn -> states(service)["a"] == {:error, :unreachable} end)
-      send(pid, {:reply, usage_reply("1h")})
-      wait_until(fn -> map_size(:sys.get_state(service).jobs) == 0 end)
-      flush()
+      answer_next("a", :now, {:error, :unreachable})
+      assert_receive {:token_usage, "1h", %{"a" => %{result: {:error, :unreachable}}}}, 3_000
+      flush_usage()
 
       answer("a", :now, now_reply())
-      assert_receive {:token_usage, "1h", %{"a" => %{result: :pending}}}, 1_000
+      assert_receive {:token_usage, "1h", %{"a" => %{result: :pending}}}, 3_000
       answer("a", "1h", usage_reply("1h"))
-      assert_receive {:token_usage, "1h", %{"a" => %{result: {:ok, _}}}}, 1_000
+      assert_receive {:token_usage, "1h", %{"a" => %{result: {:ok, _}}}}, 3_000
     end
 
-    defp flush_asked(kind) do
+    defp flush_usage do
       receive do
-        {:asked, _, ^kind, _, _} -> flush_asked(kind)
+        {:token_usage, _, _} -> flush_usage()
       after
         0 -> :ok
       end
@@ -624,7 +752,7 @@ defmodule RexWeb.TokenUsageServiceTest do
 
       # In any order, as only four requests run at once.
       for _ <- 1..40 do
-        assert_receive {:asked, _, kind, pid, _}, 1_000
+        assert_receive {:asked, _, kind, pid, _}, 3_000
         send(pid, {:reply, if(kind == :now, do: now_reply(), else: usage_reply(kind))})
       end
 
@@ -656,7 +784,7 @@ defmodule RexWeb.TokenUsageServiceTest do
     test "waits for its turn, but not forever, and ends with its caller", ctx do
       add(ctx, "a", AskTest.url("a"))
       service = start(ctx, client: AskTest, test_wait_ms: 100)
-      assert_receive {:asked, "a", :now, pid, _}, 1_000
+      assert_receive {:asked, "a", :now, pid, _}, 3_000
 
       settings = %Settings{
         host_id: "a",
@@ -670,10 +798,36 @@ defmodule RexWeb.TokenUsageServiceTest do
 
       other = %{settings | url: AskTest.url("b")}
       caller = spawn(fn -> Service.test(other, service) end)
-      assert_receive {:asked, "b", :now, request, _}, 1_000
+      assert_receive {:asked, "b", :now, request, _}, 3_000
       ref = Process.monitor(request)
       Process.exit(caller, :kill)
-      assert_receive {:DOWN, ^ref, _, _, :killed}, 1_000
+      assert_receive {:DOWN, ^ref, _, _, :killed}, 3_000
+    end
+  end
+
+  test "a late tick doesn't add another timer", ctx do
+    add(ctx, "a", AskTest.url("a"))
+
+    service =
+      start(ctx, client: AskTest, client_timeout_ms: 300, grace_ms: 0, interval_ms: 60_000)
+
+    assert_receive {:asked, "a", :now, _, _}, 3_000
+    for _ <- 1..20, do: send(service, :tick)
+    :sys.get_state(service)
+    :erlang.trace(service, true, [:receive])
+    # Every timer is set for the same moment, when the request is stopped.
+    wait_until(fn -> states(service)["a"] == {:error, :timeout} end)
+    Process.sleep(50)
+    :erlang.trace(service, false, [:receive])
+    assert ticks(service, 0) in 1..2
+  end
+
+  defp ticks(service, count) do
+    receive do
+      {:trace, ^service, :receive, :tick} -> ticks(service, count + 1)
+      {:trace, ^service, :receive, _} -> ticks(service, count)
+    after
+      0 -> count
     end
   end
 
@@ -682,7 +836,7 @@ defmodule RexWeb.TokenUsageServiceTest do
     config = [name: nil, registry: ctx.registry, topic: ctx.topic]
     service = start_supervised!({Service, config})
     :ok = Service.watch("1h", service)
-    assert_receive {:token_usage, "1h", %{"a" => %{result: :pending}}}
+    assert_receive {:token_usage, "1h", %{"a" => %{result: :pending}}}, 3_000
     Process.sleep(100)
     assert FakeTokenFlow.requests(fake) == []
     assert %{configured?: true, hosts: [%{state: :pending}]} = Service.snapshot(service)
@@ -691,7 +845,7 @@ defmodule RexWeb.TokenUsageServiceTest do
   test "without the service nothing crashes" do
     down = :no_such_usage_service
     settings = %Settings{host_id: "a", url: "http://a", token: Secret.wrap("t"), source: :saved}
-    assert Service.snapshot(down) == %{configured?: false, rates: nil, hosts: []}
+    assert Service.snapshot(down) == %{configured?: false, rates: nil, expires_at: nil, hosts: []}
     assert Service.watch("1h", down) == :ok
     assert Service.unwatch(down) == :ok
     assert Service.test(settings, down) == {:error, :unavailable}
@@ -708,7 +862,7 @@ defmodule RexWeb.TokenUsageServiceTest do
     }
 
     task = Task.async(fn -> Service.test(settings, service) end)
-    assert_receive {:asked, "a", :now, _, _}, 1_000
+    assert_receive {:asked, "a", :now, _, _}, 3_000
 
     capture_log(fn ->
       Process.exit(service, :kill)
@@ -734,12 +888,12 @@ defmodule RexWeb.TokenUsageServiceCrashTest do
   # Not async, because it kills the service of the application.
   use ExUnit.Case, async: false
 
-  alias RexWeb.TokenUsage.Service
+  alias RexWeb.TokenUsage.{Keeper, Service}
 
   setup do
     on_exit(fn ->
-      # It is off after too many crashes.
-      Supervisor.restart_child(RexWeb.Supervisor, RexWeb.TokenUsage)
+      # Instead of waiting for the end of its pause.
+      if Process.whereis(Service) == nil, do: send(Process.whereis(Keeper), :start)
       wait_for_service(nil)
     end)
   end
@@ -752,14 +906,12 @@ defmodule RexWeb.TokenUsageServiceCrashTest do
     end
   end
 
-  defp others do
-    for {id, pid, _, _} <- Supervisor.which_children(RexWeb.Supervisor),
-        id != RexWeb.TokenUsage,
-        do: {id, pid}
+  defp children do
+    for {id, pid, _, _} <- Supervisor.which_children(RexWeb.Supervisor), do: {id, pid}
   end
 
   test "a crash restarts only the service, and drawers are told" do
-    before = others()
+    before = children()
 
     assert {RexWeb.TerminalSupervisor, terminals} =
              List.keyfind(before, RexWeb.TerminalSupervisor, 0)
@@ -770,35 +922,91 @@ defmodule RexWeb.TokenUsageServiceCrashTest do
 
     service = wait_for_service(nil)
     Process.exit(service, :kill)
-    assert_receive :token_usage_started, 1_000
+    assert_receive :token_usage_started, 3_000
     assert wait_for_service(service) != service
     assert %{hosts: _} = Service.snapshot()
-    assert others() == before
+    assert children() == before
     assert Agent.get(terminal, & &1) == :open
     DynamicSupervisor.terminate_child(terminals, terminal)
   end
 
-  test "crashes without end switch off only the usage" do
-    before = others()
-
-    kill_until_off()
-    assert others() == before
-    assert Service.snapshot() == %{configured?: false, rates: nil, hosts: []}
+  test "crashes without end switch off only the usage, and only for a while" do
+    before = children()
+    :ok = Phoenix.PubSub.subscribe(RexWeb.PubSub, Service.topic())
+    kill_until_off(Keeper, Service)
+    assert children() == before
+    assert Service.snapshot().configured? == false
     assert Service.watch("1h") == :ok
+
+    flush()
+    send(Process.whereis(Keeper), :start)
+    assert_receive :token_usage_started, 3_000
+    service = wait_for_service(nil)
+    # Only one, however often it is asked to start.
+    send(Process.whereis(Keeper), :start)
+    :sys.get_state(Keeper)
+    assert Process.whereis(Service) == service
+    assert children() == before
   end
 
-  defp kill_until_off(tries \\ 500) do
-    case List.keyfind(Supervisor.which_children(RexWeb.Supervisor), RexWeb.TokenUsage, 0) do
-      {_, :undefined, _, _} ->
+  test "it comes back by itself, as often as needed, and ends with its keeper" do
+    name = :token_usage_keeper_test
+    topic = "token_usage_keeper_test"
+    :ok = Phoenix.PubSub.subscribe(RexWeb.PubSub, topic)
+    service = {Service, name: name, topic: topic}
+    keeper = start_supervised!({Keeper, name: nil, service: service, pause_ms: 100})
+    assert_receive :token_usage_started, 3_000
+
+    for _ <- 1..2 do
+      kill_until_off(keeper, name)
+      flush()
+      assert_receive :token_usage_started, 3_000
+    end
+
+    ref = Process.monitor(name)
+    stop_supervised!(Keeper)
+    assert_receive {:DOWN, ^ref, _, _, _}, 3_000
+  end
+
+  test "a service that can't start is tried again, and stops nobody" do
+    Process.register(self(), :token_usage_taken)
+    service = {Service, name: :token_usage_taken}
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      keeper = start_supervised!({Keeper, name: nil, service: service, pause_ms: 50})
+      assert :sys.get_state(keeper).supervisor == nil
+      Process.unregister(:token_usage_taken)
+      assert is_pid(wait_until_registered(:token_usage_taken))
+    end)
+  end
+
+  defp wait_until_registered(name, tries \\ 200) do
+    case Process.whereis(name) do
+      nil when tries > 0 -> Process.sleep(10) && wait_until_registered(name, tries - 1)
+      pid -> pid
+    end
+  end
+
+  defp flush do
+    receive do
+      _ -> flush()
+    after
+      0 -> :ok
+    end
+  end
+
+  defp kill_until_off(keeper, service, tries \\ 500) do
+    cond do
+      :sys.get_state(keeper).supervisor == nil ->
         :ok
 
-      _ when tries == 0 ->
+      tries == 0 ->
         flunk("the supervisor of the service still runs")
 
-      _ ->
-        if pid = Process.whereis(Service), do: Process.exit(pid, :kill)
-        Process.sleep(10)
-        kill_until_off(tries - 1)
+      true ->
+        if pid = Process.whereis(service), do: Process.exit(pid, :kill)
+        Process.sleep(5)
+        kill_until_off(keeper, service, tries - 1)
     end
   end
 end
