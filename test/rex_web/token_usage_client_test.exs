@@ -479,22 +479,45 @@ defmodule RexWeb.TokenUsageClientTest do
 
       {:ok, silent} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false])
       {:ok, port} = :inet.port(silent)
-      settings = %{ctx.settings | url: "https://127.0.0.1:#{port}"}
-      {ms, result} = timed(fn -> now(settings, timeout: @short) end)
-      assert result == {:error, :timeout}
-      assert ms < @short + 1_000
-
-      # The server has the start of the handshake, and then sees the connection close.
-      assert {:ok, peer} = :gen_tcp.accept(silent, 1_000)
-      assert {:ok, <<22, _::binary>>} = :gen_tcp.recv(peer, 0, 1_000)
-      assert :closed = drain(peer)
+      handshake_timeout(%{ctx.settings | url: "https://127.0.0.1:#{port}"}, silent, @short)
     end
 
-    # A TLS alert can come before the end.
-    defp drain(peer) do
+    # The server gets the start of the handshake, never answers, and sees the connection
+    # close. On a busy machine the deadline can pass before anything was sent. That has to end
+    # the same way, but proves nothing about a handshake, so there is another try with more time.
+    defp handshake_timeout(settings, silent, timeout) do
+      {ms, result} = timed(fn -> now(settings, timeout: timeout) end)
+      assert result == {:error, :timeout}
+      assert ms < timeout + 1_000
+
+      if received(silent) == "" do
+        assert timeout < 8_000, "the handshake never started"
+        handshake_timeout(settings, silent, 2 * timeout)
+      end
+    end
+
+    # What came until the connection closed. A TLS alert can come before the end.
+    defp received(silent) do
+      # The client is done, so if it connected at all, it is in the queue.
+      case :gen_tcp.accept(silent, 0) do
+        {:ok, peer} ->
+          received = drain(peer, "")
+          assert received == "" or match?(<<22, _::binary>>, received)
+          received
+
+        {:error, :timeout} ->
+          ""
+      end
+    end
+
+    defp drain(peer, received) do
       case :gen_tcp.recv(peer, 0, 1_000) do
-        {:ok, _} -> drain(peer)
-        {:error, reason} -> reason
+        {:ok, data} ->
+          drain(peer, received <> data)
+
+        {:error, reason} ->
+          assert reason == :closed
+          received
       end
     end
   end

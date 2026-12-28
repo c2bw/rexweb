@@ -192,6 +192,8 @@ RUN update-ca-certificates
 USER 10001:10001
 ```
 
+Build it with a tag of its own, such as `docker build --pull -t rexweb:private-ca .`, set `REXWEB_IMAGE=rexweb:private-ca` in the `.env` file next to `compose.yml`, and run `docker compose up -d`.
+
 ## Health & Readiness Probes
 
 - **`GET /healthz`** (`200 OK`): Application liveness (used by Docker `HEALTHCHECK`).
