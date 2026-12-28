@@ -9,7 +9,8 @@ import Config
 
 config :rex_web,
   generators: [timestamp_type: :utc_datetime],
-  activity_poll_enabled: true
+  activity_poll_enabled: true,
+  token_usage_poll_enabled: true
 
 # Configures the endpoint
 config :rex_web, RexWebWeb.Endpoint,

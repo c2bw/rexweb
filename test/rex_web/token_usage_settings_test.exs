@@ -1,5 +1,7 @@
 defmodule RexWeb.TokenUsageSettingsTest do
-  use ExUnit.Case, async: true
+  # Not async, because announcements go to a topic that all registries share, and some
+  # tests say that there is none.
+  use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
 
@@ -18,7 +20,7 @@ defmodule RexWeb.TokenUsageSettingsTest do
     :ok = Phoenix.PubSub.subscribe(RexWeb.PubSub, "token_usage_settings")
     :ok = HostRegistry.subscribe()
 
-    # Other async tests may use the global topics, so each test has its own host id.
+    # The registry of the application uses these topics too, so each test has its own host id.
     id = "usage-#{System.unique_integer([:positive])}"
     %{dir: dir, db_path: Path.join(dir, "rexweb.db"), id: id}
   end
@@ -306,6 +308,9 @@ defmodule RexWeb.TokenUsageSettingsTest do
 
       assert HostRegistry.list_token_usage(registry) == []
 
+      assert [%{id: ctx.id, name: "Host", url: @url, token: :unreadable}] ==
+               HostRegistry.token_usage_hosts(registry)
+
       assert {:error, :token_required} =
                HostRegistry.put_token_usage(ctx.id, usage(@url), registry)
 
@@ -439,6 +444,21 @@ defmodule RexWeb.TokenUsageSettingsTest do
       rows
     end
 
+    test "a new name is announced, but only of a host with settings", ctx do
+      {registry, _} = with_host(ctx)
+      flush_settings_changed()
+      {:ok, _} = HostRegistry.put_profile(host(ctx.id, %{name: "Second"}), registry)
+      refute_received :token_usage_settings_changed
+
+      :ok = HostRegistry.put_token_usage(ctx.id, usage(@url, @token), registry)
+      flush_settings_changed()
+      {:ok, _} = HostRegistry.put_profile(host(ctx.id, %{name: "Third"}), registry)
+      assert_received :token_usage_settings_changed
+
+      assert [%{id: ctx.id, name: "Third", url: @url, token: :saved}] ==
+               HostRegistry.token_usage_hosts(registry)
+    end
+
     test "disabling and enabling is announced, and disabled hosts are not listed", ctx do
       {registry, _} = with_host(ctx)
       :ok = HostRegistry.put_token_usage(ctx.id, usage(@url, @token), registry)
@@ -447,6 +467,7 @@ defmodule RexWeb.TokenUsageSettingsTest do
       {:ok, _} = HostRegistry.put_profile(host(ctx.id, %{enabled?: false}), registry)
       assert_received :token_usage_settings_changed
       assert HostRegistry.list_token_usage(registry) == []
+      assert HostRegistry.token_usage_hosts(registry) == []
       assert %{token: :saved} = HostRegistry.token_usage_public(ctx.id, registry)
 
       {:ok, _} = HostRegistry.put_profile(host(ctx.id, %{enabled?: true}), registry)

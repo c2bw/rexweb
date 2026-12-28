@@ -31,6 +31,11 @@ defmodule RexWeb.TokenUsage.Usage do
   @spec ranges() :: [String.t()]
   def ranges, do: @ranges
 
+  @doc "The number of bars that fit in the range, whether or not all of them were sent."
+  @spec bar_count(t()) :: pos_integer()
+  def bar_count(%__MODULE__{} = usage),
+    do: min(ceil((usage.to - usage.from) / usage.bar_seconds), @max_bars)
+
   @doc "Checks the decoded JSON of `/v1/usage` for the range that was asked for."
   @spec cast(term(), String.t()) :: {:ok, t()} | :error
   def cast(

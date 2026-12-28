@@ -13,8 +13,9 @@ defmodule RexWeb.HostRegistry do
   - Rejects invalid declarative or dynamic configurations without silent fallback.
   - Never exposes raw socket paths, mounted key paths, or credentials to browser views.
   - Keeps each host's token_flow URL and token apart from its profile, so changing them
-    never interrupts a connection. Changes are announced as `:token_usage_settings_changed`
-    on the topic `"token_usage_settings"`. Tokens are held only as `RexWeb.TokenUsage.Secret`.
+    never interrupts a connection. Changes of these, or of the name of such a host, are
+    announced as `:token_usage_settings_changed` on the topic `"token_usage_settings"`.
+    Tokens are held only as `RexWeb.TokenUsage.Secret`.
   """
 
   use GenServer
@@ -171,6 +172,18 @@ defmodule RexWeb.HostRegistry do
   @spec list_token_usage(GenServer.server()) :: [Settings.t()]
   def list_token_usage(server \\ __MODULE__) do
     GenServer.call(server, :list_token_usage)
+  end
+
+  @doc """
+  All enabled hosts with usage settings, without the token, in the order of their ids. For
+  use on the server only. Other than `list_token_usage/1` this includes hosts whose token
+  can't be decrypted, with `token: :unreadable`.
+  """
+  @spec token_usage_hosts(GenServer.server()) :: [
+          %{id: String.t(), name: String.t(), url: String.t(), token: :saved | :unreadable}
+        ]
+  def token_usage_hosts(server \\ __MODULE__) do
+    GenServer.call(server, :token_usage_hosts)
   end
 
   @spec remove_profile(String.t(), GenServer.server()) :: :ok | {:error, atom()}
@@ -473,8 +486,7 @@ defmodule RexWeb.HostRegistry do
   def handle_call({:token_usage_public, host_id}, _from, state) do
     public =
       with %Settings{} = settings <- usage_settings(state, host_id) do
-        token = if settings.token, do: :saved, else: :unreadable
-        %{url: settings.url, token: token, source: settings.source}
+        %{url: settings.url, token: token_state(settings), source: settings.source}
       end
 
     {:reply, public, state}
@@ -485,6 +497,15 @@ defmodule RexWeb.HostRegistry do
       for {id, %HostProfile{enabled?: true}} <- Enum.sort(state.profiles),
           %Settings{token: %Secret{}} = settings <- [usage_settings(state, id)],
           do: settings
+
+    {:reply, list, state}
+  end
+
+  def handle_call(:token_usage_hosts, _from, state) do
+    list =
+      for {id, %HostProfile{enabled?: true} = profile} <- Enum.sort(state.profiles),
+          %Settings{} = settings <- [usage_settings(state, id)],
+          do: %{id: id, name: profile.name, url: settings.url, token: token_state(settings)}
 
     {:reply, list, state}
   end
@@ -515,6 +536,8 @@ defmodule RexWeb.HostRegistry do
 
   # Settings from the config file cover saved ones for as long as the file sets them.
   defp usage_settings(state, host_id), do: state.file_usage[host_id] || state.saved_usage[host_id]
+
+  defp token_state(%Settings{token: token}), do: if(token, do: :saved, else: :unreadable)
 
   defp usage_change(%{file_usage: file, saved_usage: saved}, host_id, usage),
     do: SettingsStore.change(host_id, file[host_id], saved[host_id], usage)
@@ -745,8 +768,11 @@ defmodule RexWeb.HostRegistry do
     end
   end
 
+  # The name too, because it is shown next to the usage.
   defp usage_view(state, host_id) do
-    if settings = usage_settings(state, host_id),
-      do: {settings, state.profiles[host_id].enabled?}
+    if settings = usage_settings(state, host_id) do
+      profile = state.profiles[host_id]
+      {settings, profile.enabled?, profile.name}
+    end
   end
 end

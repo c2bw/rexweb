@@ -15,11 +15,22 @@ defmodule RexWeb.Application do
       RexWeb.Transfers.Manager,
       RexWeb.Forwards.Manager,
       RexWeb.TerminalSupervisor,
-      RexWebWeb.Endpoint
+      RexWebWeb.Endpoint,
+      # Last, because after a crash the supervisor restarts everything that comes later, and
+      # usage must never take terminals or the web server down.
+      token_usage()
     ]
 
     opts = [strategy: :rest_for_one, name: RexWeb.Supervisor]
     Supervisor.start_link(children, opts)
+  end
+
+  # With a supervisor of its own, because too many crashes in a row end the supervisor
+  # above. Here they end only this one, and as it is transient, usage then stays off.
+  defp token_usage do
+    children = [RexWeb.TokenUsage.Service]
+    start = {Supervisor, :start_link, [children, [strategy: :one_for_one]]}
+    %{id: RexWeb.TokenUsage, start: start, type: :supervisor, restart: :transient}
   end
 
   @impl true
