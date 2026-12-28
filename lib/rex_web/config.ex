@@ -44,6 +44,11 @@ defmodule RexWeb.Config do
     end
   end
 
+  @doc "Read from the configuration, as the endpoint starts after the host registry."
+  def secret_key_base do
+    :rex_web |> Application.get_env(RexWebWeb.Endpoint, []) |> Keyword.get(:secret_key_base)
+  end
+
   def no_local_host? do
     Application.get_env(:rex_web, :no_local_host, false) == true
   end

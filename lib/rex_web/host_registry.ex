@@ -12,6 +12,9 @@ defmodule RexWeb.HostRegistry do
     when `db_path` / `REXWEB_DATA_DIR` is configured.
   - Rejects invalid declarative or dynamic configurations without silent fallback.
   - Never exposes raw socket paths, mounted key paths, or credentials to browser views.
+  - Keeps each host's token_flow URL and token apart from its profile, so changing them
+    never interrupts a connection. Changes are announced as `:token_usage_settings_changed`
+    on the topic `"token_usage_settings"`. Tokens are held only as `RexWeb.TokenUsage.Secret`.
   """
 
   use GenServer
@@ -19,6 +22,7 @@ defmodule RexWeb.HostRegistry do
   require Logger
 
   alias RexWeb.{Config, HostProfile, Store}
+  alias RexWeb.TokenUsage.{Secret, Settings}
 
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -108,12 +112,63 @@ defmodule RexWeb.HostRegistry do
 
   @doc false
   def put_profile_if_current(attrs, revision, server \\ __MODULE__) do
-    GenServer.call(server, {:put_profile, attrs, revision})
+    save_host(attrs, revision, nil, server)
   end
 
   @spec put_profile(map(), GenServer.server()) :: {:ok, HostProfile.t()} | {:error, atom()}
   def put_profile(attrs, server \\ __MODULE__) when is_map(attrs) do
-    GenServer.call(server, {:put_profile, attrs, nil})
+    save_host(attrs, nil, nil, server)
+  end
+
+  @doc """
+  Checks and saves a host profile together with its usage settings: either both are saved
+  or nothing is.
+
+  `usage_attrs` is the map that `put_token_usage/3` takes, or `nil` to leave the usage
+  settings as they are. With an `expected_revision`, a profile that changed since then
+  gives `{:error, :host_reconfigured}`.
+  """
+  @spec save_host(map(), integer() | nil, map() | nil, GenServer.server()) ::
+          {:ok, HostProfile.t()} | {:error, atom()}
+  def save_host(attrs, expected_revision, usage_attrs, server \\ __MODULE__) do
+    # Checked here, so that a crash report of the registry can't show what was typed.
+    with {:ok, profile} <- HostProfile.new(attrs) do
+      usage = if usage_attrs, do: Settings.cast(usage_attrs)
+      GenServer.call(server, {:save_host, profile, expected_revision, usage})
+    end
+  end
+
+  @doc """
+  Saves, changes or removes the usage settings of a host.
+
+  A blank token keeps the saved one as long as the URL stays the same, otherwise the
+  answer is `{:error, :token_required}`. A blank URL or `remove?: true` deletes the
+  settings. Settings from the hosts config file give `{:error, :token_usage_from_file}`.
+  The token is a string or a `RexWeb.TokenUsage.Secret`.
+  """
+  @spec put_token_usage(String.t(), map(), GenServer.server()) :: :ok | {:error, atom()}
+  def put_token_usage(host_id, attrs, server \\ __MODULE__) when is_binary(host_id) do
+    GenServer.call(server, {:put_token_usage, host_id, Settings.cast(attrs)})
+  end
+
+  @doc """
+  The usage settings of a host for the browser, without the token, or `nil` if it has none.
+  `token` is `:unreadable` if the saved one can't be decrypted, as after a change of
+  `SECRET_KEY_BASE`.
+  """
+  @spec token_usage_public(String.t(), GenServer.server()) ::
+          %{url: String.t(), token: :saved | :unreadable, source: :saved | :file} | nil
+  def token_usage_public(host_id, server \\ __MODULE__) when is_binary(host_id) do
+    GenServer.call(server, {:token_usage_public, host_id})
+  end
+
+  @doc """
+  The usage settings of all enabled hosts, with their tokens, for use on the server only.
+  Hosts whose token can't be decrypted are left out.
+  """
+  @spec list_token_usage(GenServer.server()) :: [Settings.t()]
+  def list_token_usage(server \\ __MODULE__) do
+    GenServer.call(server, :list_token_usage)
   end
 
   @spec remove_profile(String.t(), GenServer.server()) :: :ok | {:error, atom()}
@@ -152,7 +207,7 @@ defmodule RexWeb.HostRegistry do
   end
 
   def validate_declarative_config(map) when is_map(map) do
-    raw_hosts = Map.get(map, "hosts") || Map.get(map, :hosts)
+    raw_hosts = declared_hosts(map)
     default_host = Map.get(map, "default_host") || Map.get(map, :default_host)
 
     cond do
@@ -183,11 +238,16 @@ defmodule RexWeb.HostRegistry do
     declarative_raw =
       Keyword.get_lazy(opts, :declarative_hosts, fn -> Config.declarative_hosts() end)
 
+    usage_key =
+      opts |> Keyword.get_lazy(:secret_key_base, &Config.secret_key_base/0) |> Secret.derive_key()
+
     with {:ok, store} <- maybe_open_store(db_path),
          {:ok, persisted_profiles, persisted_default, persisted_prefs} <-
            load_from_store(store),
+         {:ok, saved_usage} <- load_token_usage(store, usage_key),
          {:ok, %{profiles: decl_profiles, default_host: decl_default}} <-
            validate_declarative_config(declarative_raw),
+         {:ok, file_usage} <- read_file_token_usage(declarative_raw, decl_profiles),
          {:ok, explicit_profiles} <- parse_explicit_profiles(Keyword.get(opts, :profiles)) do
       profiles =
         persisted_profiles
@@ -218,7 +278,10 @@ defmodule RexWeb.HostRegistry do
          profiles: profiles,
          default_host_id: default_host_id,
          store: store,
-         preferences: persisted_prefs
+         preferences: persisted_prefs,
+         usage_key: usage_key,
+         saved_usage: Map.take(saved_usage, Map.keys(profiles)),
+         file_usage: file_usage
        }}
     else
       {:error, reason} ->
@@ -274,10 +337,7 @@ defmodule RexWeb.HostRegistry do
   end
 
   def handle_call({:fetch, host_id}, _from, state) do
-    case Map.get(state.profiles, host_id) do
-      %HostProfile{} = profile -> {:reply, {:ok, profile}, state}
-      nil -> {:reply, {:error, :unknown_host}, state}
-    end
+    {:reply, fetch_profile(state, host_id), state}
   end
 
   def handle_call({:approve_ssh_key, host_id, revision, key_info}, _from, state) do
@@ -315,39 +375,43 @@ defmodule RexWeb.HostRegistry do
     end
   end
 
-  def handle_call({:put_profile, attrs, expected_revision}, _from, state) do
-    with {:ok, profile} <- HostProfile.new(attrs),
-         previous = Map.get(state.profiles, profile.id),
-         :ok <- check_revision(previous, expected_revision) do
-      profile = retain_or_revise(profile, previous)
+  def handle_call({:save_host, profile, expected_revision, usage}, _from, state) do
+    id = profile.id
+    previous = Map.get(state.profiles, id)
 
-      case persist_profile(state.store, profile) do
-        :ok ->
-          next_profiles = Map.put(state.profiles, profile.id, profile)
+    with :ok <- check_revision(previous, expected_revision),
+         {:ok, change} <- usage_change(state, id, usage),
+         # A new host must not take over settings left in the database under its id.
+         change = if(is_nil(previous) and change == :keep, do: :delete, else: change),
+         profile = retain_or_revise(profile, previous),
+         :ok <-
+           in_transaction(state.store, fn store ->
+             with :ok <- Store.upsert_host_profile(store, HostProfile.to_storage_map(profile)),
+                  do: write_usage(store, state.usage_key, id, change)
+           end) do
+      next_profiles = Map.put(state.profiles, id, profile)
 
-          next_default =
-            cond do
-              is_nil(state.default_host_id) and profile.enabled? ->
-                _ = persist_default(state.store, profile.id)
-                profile.id
+      next_default =
+        cond do
+          is_nil(state.default_host_id) and profile.enabled? ->
+            _ = persist_default(state.store, id)
+            id
 
-              state.default_host_id == profile.id and not profile.enabled? ->
-                fallback = first_enabled_id(next_profiles)
-                _ = persist_default(state.store, fallback)
-                fallback
+          state.default_host_id == id and not profile.enabled? ->
+            fallback = first_enabled_id(next_profiles)
+            _ = persist_default(state.store, fallback)
+            fallback
 
-              true ->
-                state.default_host_id
-            end
+          true ->
+            state.default_host_id
+        end
 
-          if previous && previous.revision != profile.revision, do: notify_change(previous)
+      next =
+        apply_usage(%{state | profiles: next_profiles, default_host_id: next_default}, id, change)
 
-          {:reply, {:ok, profile},
-           %{state | profiles: next_profiles, default_host_id: next_default}}
-
-        {:error, reason} ->
-          {:reply, {:error, reason}, state}
-      end
+      if previous && previous.revision != profile.revision, do: notify_change(previous)
+      notify_usage_change(state, next, id)
+      {:reply, {:ok, profile}, next}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -358,14 +422,59 @@ defmodule RexWeb.HostRegistry do
   end
 
   def handle_call({:remove_profile, host_id}, _from, state) do
-    case delete_persisted_profile(state.store, host_id) do
+    removed =
+      in_transaction(state.store, fn store ->
+        with :ok <- Store.delete_host_profile(store, host_id),
+             do: Store.delete_token_usage(store, host_id)
+      end)
+
+    case removed do
       :ok ->
+        next = %{
+          state
+          | profiles: Map.delete(state.profiles, host_id),
+            saved_usage: Map.delete(state.saved_usage, host_id),
+            file_usage: Map.delete(state.file_usage, host_id)
+        }
+
         if profile = state.profiles[host_id], do: notify_change(profile)
-        {:reply, :ok, %{state | profiles: Map.delete(state.profiles, host_id)}}
+        notify_usage_change(state, next, host_id)
+        {:reply, :ok, next}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
     end
+  end
+
+  def handle_call({:put_token_usage, host_id, usage}, _from, state) do
+    with {:ok, _profile} <- fetch_profile(state, host_id),
+         {:ok, change} <- usage_change(state, host_id, usage),
+         :ok <- in_transaction(state.store, &write_usage(&1, state.usage_key, host_id, change)) do
+      next = apply_usage(state, host_id, change)
+      notify_usage_change(state, next, host_id)
+      {:reply, :ok, next}
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  def handle_call({:token_usage_public, host_id}, _from, state) do
+    public =
+      with %Settings{} = settings <- usage_settings(state, host_id) do
+        token = if settings.token, do: :saved, else: :unreadable
+        %{url: settings.url, token: token, source: settings.source}
+      end
+
+    {:reply, public, state}
+  end
+
+  def handle_call(:list_token_usage, _from, state) do
+    list =
+      for {id, %HostProfile{enabled?: true}} <- Enum.sort(state.profiles),
+          %Settings{token: %Secret{}} = settings <- [usage_settings(state, id)],
+          do: settings
+
+    {:reply, list, state}
   end
 
   def handle_call({:get_preference, key}, _from, state) do
@@ -384,6 +493,54 @@ defmodule RexWeb.HostRegistry do
   end
 
   # --- Helpers ---
+
+  defp fetch_profile(state, host_id) do
+    case state.profiles[host_id] do
+      %HostProfile{} = profile -> {:ok, profile}
+      nil -> {:error, :unknown_host}
+    end
+  end
+
+  # Settings from the config file cover saved ones for as long as the file sets them.
+  defp usage_settings(state, host_id), do: state.file_usage[host_id] || state.saved_usage[host_id]
+
+  # Compares checked input with the current settings and says what to write.
+  defp usage_change(_state, _host_id, nil), do: {:ok, :keep}
+
+  defp usage_change(state, host_id, _usage) when is_map_key(state.file_usage, host_id),
+    do: {:error, :token_usage_from_file}
+
+  defp usage_change(_state, _host_id, {:error, reason}), do: {:error, reason}
+  defp usage_change(_state, _host_id, {:ok, :remove}), do: {:ok, :delete}
+
+  defp usage_change(state, host_id, {:ok, %{url: url, token: nil}}) do
+    case state.saved_usage[host_id] do
+      %Settings{url: ^url, token: %Secret{}} -> {:ok, :keep}
+      _ -> {:error, :token_required}
+    end
+  end
+
+  defp usage_change(_state, host_id, {:ok, %{url: url, token: token}}),
+    do: {:ok, {:put, %Settings{host_id: host_id, url: url, token: token, source: :saved}}}
+
+  defp write_usage(_store, _key, _host_id, :keep), do: :ok
+  defp write_usage(store, _key, host_id, :delete), do: Store.delete_token_usage(store, host_id)
+  defp write_usage(_store, nil, _host_id, {:put, _}), do: {:error, :secret_key_base_missing}
+
+  defp write_usage(store, key, host_id, {:put, settings}) do
+    Store.put_token_usage(store, host_id, settings.url, Secret.seal(settings.token, key, host_id))
+  end
+
+  defp apply_usage(state, _host_id, :keep), do: state
+
+  defp apply_usage(state, host_id, :delete),
+    do: %{state | saved_usage: Map.delete(state.saved_usage, host_id)}
+
+  defp apply_usage(state, host_id, {:put, settings}),
+    do: %{state | saved_usage: Map.put(state.saved_usage, host_id, settings)}
+
+  defp in_transaction(nil, _fun), do: :ok
+  defp in_transaction(store, fun), do: Store.transaction(store, fn -> fun.(store) end)
 
   defp write_preference(state, key, value) do
     case persist_preference(state.store, key, value) do
@@ -419,6 +576,41 @@ defmodule RexWeb.HostRegistry do
       {:ok, profiles, default_id, prefs}
     end
   end
+
+  defp load_token_usage(nil, _key), do: {:ok, %{}}
+
+  defp load_token_usage(store, key) do
+    with {:ok, rows} <- Store.list_token_usage(store) do
+      {:ok,
+       Map.new(rows, fn {host_id, url, sealed} ->
+         token =
+           case Secret.open(sealed, key, host_id) do
+             {:ok, token} -> token
+             :error -> nil
+           end
+
+         {host_id, %Settings{host_id: host_id, url: url, token: token, source: :saved}}
+       end)}
+    end
+  end
+
+  # `profiles` are the checked entries of the config, in the same order.
+  defp read_file_token_usage(raw, profiles) do
+    raw
+    |> declared_hosts()
+    |> Enum.zip(profiles)
+    |> Enum.reduce_while({:ok, %{}}, fn {attrs, %{id: id}}, {:ok, acc} ->
+      case Settings.from_config(id, attrs) do
+        {:ok, nil} -> {:cont, {:ok, acc}}
+        {:ok, settings} -> {:cont, {:ok, Map.put(acc, id, settings)}}
+        {:error, reason} -> {:halt, {:error, {:invalid_token_usage, id, reason}}}
+      end
+    end)
+  end
+
+  defp declared_hosts(nil), do: []
+  defp declared_hosts(list) when is_list(list), do: list
+  defp declared_hosts(map), do: Map.get(map, "hosts") || Map.get(map, :hosts)
 
   defp parse_explicit_profiles(nil), do: {:ok, []}
 
@@ -521,14 +713,6 @@ defmodule RexWeb.HostRegistry do
     end)
   end
 
-  defp persist_profile(nil, _profile), do: :ok
-
-  defp persist_profile(store, profile),
-    do: Store.upsert_host_profile(store, HostProfile.to_storage_map(profile))
-
-  defp delete_persisted_profile(nil, _id), do: :ok
-  defp delete_persisted_profile(store, id), do: Store.delete_host_profile(store, id)
-
   defp persist_default(nil, _id), do: :ok
   defp persist_default(store, id), do: Store.set_default_host_id(store, id)
 
@@ -566,5 +750,20 @@ defmodule RexWeb.HostRegistry do
       "host_profiles",
       {:host_profile_changed, profile.id, profile.revision}
     )
+  end
+
+  defp notify_usage_change(before, now, host_id) do
+    if usage_view(before, host_id) != usage_view(now, host_id) do
+      Phoenix.PubSub.broadcast(
+        RexWeb.PubSub,
+        "token_usage_settings",
+        :token_usage_settings_changed
+      )
+    end
+  end
+
+  defp usage_view(state, host_id) do
+    if settings = usage_settings(state, host_id),
+      do: {settings, state.profiles[host_id].enabled?}
   end
 end

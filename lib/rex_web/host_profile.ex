@@ -13,6 +13,8 @@ defmodule RexWeb.HostProfile do
   - Socket paths, mounted identity file paths, and known_hosts paths remain strictly server-side
     and are never serialized to browser views.
   - Inline private keys, passphrases, and passwords are rejected (`:private_key_not_allowed_in_profile`).
+  - A token_flow access token is refused as well (`:token_not_allowed_in_profile`). The registry
+    keeps it apart from the profile (`RexWeb.HostRegistry.save_host/4`).
   - Unverified remote schemes (`:tailscale`, `:remote`) remain explicitly gated (`:remote_transport_blocked`).
   """
 
@@ -70,10 +72,10 @@ defmodule RexWeb.HostProfile do
 
   @spec new(map()) :: {:ok, t()} | {:error, atom()}
   def new(attrs) when is_map(attrs) do
-    if contains_secret_material?(attrs) do
-      {:error, :private_key_not_allowed_in_profile}
-    else
-      build_profile(attrs)
+    cond do
+      contains_secret_material?(attrs) -> {:error, :private_key_not_allowed_in_profile}
+      contains_token?(attrs) -> {:error, :token_not_allowed_in_profile}
+      true -> build_profile(attrs)
     end
   end
 
@@ -274,6 +276,27 @@ defmodule RexWeb.HostProfile do
         is_binary(v) and String.contains?(v, "-----BEGIN")
       end)
   end
+
+  # Finds `token_flow_token` at any depth, and `token` anywhere below `token_flow`.
+  defp contains_token?(value, names \\ ["token_flow_token"])
+
+  defp contains_token?(map, names) when is_map(map) and not is_struct(map) do
+    Enum.any?(map, fn {key, value} ->
+      key = if is_atom(key), do: Atom.to_string(key), else: key
+
+      cond do
+        value in [nil, ""] -> false
+        key in names -> true
+        key == "token_flow" -> contains_token?(value, ["token" | names])
+        true -> contains_token?(value, names)
+      end
+    end)
+  end
+
+  defp contains_token?(list, names) when is_list(list),
+    do: Enum.any?(list, &contains_token?(&1, names))
+
+  defp contains_token?(_, _), do: false
 
   defp fetch_field(attrs, key) do
     case Map.fetch(attrs, key) do

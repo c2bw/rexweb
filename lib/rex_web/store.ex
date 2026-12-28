@@ -8,6 +8,8 @@ defmodule RexWeb.Store do
     backed by a filesystem path.
   - Never stores private key material, passwords, or session cookies; SSH profiles
     store only non-secret metadata and mounted file path references.
+  - Holds one kind of secret: the token_flow access token of a host, and only encrypted
+    (`RexWeb.TokenUsage.Secret`). The key comes from `SECRET_KEY_BASE` and is not stored here.
   """
 
   alias Exqlite.Sqlite3
@@ -27,6 +29,13 @@ defmodule RexWeb.Store do
   CREATE TABLE IF NOT EXISTS operator_preferences (
     key TEXT PRIMARY KEY NOT NULL,
     value_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS token_usage_settings (
+    host_id TEXT PRIMARY KEY NOT NULL,
+    url TEXT NOT NULL,
+    sealed_token BLOB NOT NULL,
     updated_at INTEGER NOT NULL
   );
   """
@@ -53,6 +62,20 @@ defmodule RexWeb.Store do
 
   @spec close(conn()) :: :ok | {:error, term()}
   def close(conn), do: Sqlite3.close(conn)
+
+  @doc "Runs `fun` in a transaction, which is undone unless `fun` returns `:ok`."
+  @spec transaction(conn(), (-> :ok | {:error, term()})) :: :ok | {:error, term()}
+  def transaction(conn, fun) when is_function(fun, 0) do
+    with :ok <- Sqlite3.execute(conn, "BEGIN IMMEDIATE") do
+      try do
+        with :ok <- fun.(), do: Sqlite3.execute(conn, "COMMIT")
+      after
+        # Still open when `fun` or the commit failed, or when `fun` raised.
+        if Sqlite3.transaction_status(conn) == {:ok, :transaction},
+          do: Sqlite3.execute(conn, "ROLLBACK")
+      end
+    end
+  end
 
   # --- Host Profiles ---
 
@@ -106,6 +129,39 @@ defmodule RexWeb.Store do
   @spec delete_host_profile(conn(), String.t()) :: :ok | {:error, term()}
   def delete_host_profile(conn, id) when is_binary(id) do
     exec_params(conn, "DELETE FROM host_profiles WHERE id = ?1", [id])
+  end
+
+  # --- Token Usage Settings ---
+
+  @spec list_token_usage(conn()) ::
+          {:ok, [{host_id :: String.t(), url :: String.t(), sealed_token :: binary()}]}
+          | {:error, term()}
+  def list_token_usage(conn) do
+    sql = "SELECT host_id, url, sealed_token FROM token_usage_settings ORDER BY host_id ASC"
+
+    with {:ok, rows} <- query_all(conn, sql, []), do: {:ok, Enum.map(rows, &List.to_tuple/1)}
+  end
+
+  @doc "Saves a host's token_flow URL and its token, which must already be encrypted."
+  @spec put_token_usage(conn(), String.t(), String.t(), binary()) :: :ok | {:error, term()}
+  def put_token_usage(conn, host_id, url, sealed_token) do
+    now = System.system_time(:second)
+
+    sql = """
+    INSERT INTO token_usage_settings (host_id, url, sealed_token, updated_at)
+    VALUES (?1, ?2, ?3, ?4)
+    ON CONFLICT(host_id) DO UPDATE SET
+      url = excluded.url,
+      sealed_token = excluded.sealed_token,
+      updated_at = excluded.updated_at
+    """
+
+    exec_params(conn, sql, [host_id, url, {:blob, sealed_token}, now])
+  end
+
+  @spec delete_token_usage(conn(), String.t()) :: :ok | {:error, term()}
+  def delete_token_usage(conn, host_id) when is_binary(host_id) do
+    exec_params(conn, "DELETE FROM token_usage_settings WHERE host_id = ?1", [host_id])
   end
 
   # --- Operator Preferences & Default Host ---
@@ -202,6 +258,7 @@ defmodule RexWeb.Store do
           case Sqlite3.step(conn, stmt) do
             :done -> :ok
             {:row, _} -> :ok
+            :busy -> {:error, :busy}
             {:error, reason} -> {:error, reason}
           end
         end
