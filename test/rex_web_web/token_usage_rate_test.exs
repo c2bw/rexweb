@@ -55,6 +55,7 @@ defmodule RexWebWeb.TokenUsageRateTest do
       state: :pending,
       rates: rates && %{"claude" => rates},
       rates_until: until,
+      failing_readers: [],
       same_as: nil
     }
   end
@@ -143,6 +144,22 @@ defmodule RexWebWeb.TokenUsageRateTest do
       assert name(view) == @no_rates
       send(view.pid, {:token_usage_snapshot, %{snapshot([]) | configured?: false}})
       refute has_element?(view, @button)
+    end
+
+    test "has a dash for a zero while a reader fails", %{conn: conn} do
+      view = open(conn)
+      failing = fn rates -> Map.put(host("rate-a", rates), :failing_readers, ["agy"]) end
+      show(view, [failing.(rate(0, 0))])
+      assert shown(view) == "↑ – ↓ – tok/s"
+
+      assert name(view) ==
+               "Token usage: unknown tokens per second in, unknown out. Open details."
+
+      # Another host's numbers are still numbers, and only a zero is hidden.
+      show(view, [failing.(rate(0, 0)), host("rate-b", rate(5, 0))])
+      assert shown(view) == "↑ 5 ↓ – tok/s"
+      show(view, [host("rate-a", rate(0, 0))])
+      assert shown(view) == "↑ 0 ↓ 0 tok/s"
     end
 
     test "is quiet for screen readers, and shortens large numbers", %{conn: conn} do

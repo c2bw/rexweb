@@ -18,7 +18,8 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageRate do
   alias RexWeb.TokenUsage.{Format, Service}
   alias RexWebWeb.WorkspaceLive.TokenUsageHandlers
 
-  @type now :: %{input: String.t(), output: String.t()} | :unknown | nil
+  @typedoc "A direction is `nil` where zero may only mean that a reader fails."
+  @type now :: %{input: String.t() | nil, output: String.t() | nil} | :unknown | nil
 
   @doc "Before the first snapshot."
   def init(socket), do: assign(socket, token_usage_now: nil, token_usage_problems: %{})
@@ -65,5 +66,8 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsageRate do
   defp now(%{rates: nil}), do: :unknown
 
   defp now(%{rates: rates}),
-    do: %{input: Format.short(rates.input), output: Format.short(rates.output)}
+    do: %{input: short(rates.input), output: short(rates.output)}
+
+  defp short(nil), do: nil
+  defp short(rate), do: Format.short(rate)
 end

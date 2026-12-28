@@ -166,7 +166,8 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
     host = if List.keymember?(hosts, panel.host, 0), do: panel.host, else: :all
     panel = if host == panel.host, do: panel, else: %{panel | host: host, last: nil}
 
-    summary = snapshot.hosts |> entries(panel.by_host) |> Summary.combine(host)
+    entries = entries(snapshot.hosts, panel.by_host)
+    summary = Summary.combine(entries, host)
     {pending, notes} = Enum.split_with(summary.notes, &match?(%{reason: :pending}, &1))
     loading? = is_nil(summary.totals) and pending != []
 
@@ -180,7 +181,11 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
           harnesses: []
         }
 
-    failing = for %{kind: :reader_failing, harness: harness} <- summary.notes, do: harness
+    # Those of the usage, and those of the present rates, which can be known earlier.
+    failing =
+      for(%{kind: :reader_failing, harness: harness} <- summary.notes, do: harness) ++
+        Summary.failing_readers(entries, host)
+
     rows = rows(summary, failing, shown.harnesses)
 
     view = %{
@@ -188,8 +193,8 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
       host: host,
       hosts: hosts,
       loading?: loading?,
-      rate: known(summary.rates && summary.rates.all, failing != []),
-      total: known(summary.totals && summary.totals.all, failing != []),
+      rate: Summary.known(summary.rates && summary.rates.all, failing != []),
+      total: Summary.known(summary.totals && summary.totals.all, failing != []),
       missing: summary.totals && missing(notes, summary),
       chart: shown.chart,
       chart_range: shown.range,
@@ -204,7 +209,7 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
   # The rates come from the snapshot, and only the results from the answers.
   defp entries(hosts, by_host) do
     Map.new(hosts, fn host ->
-      entry = Map.take(host, [:name, :rates, :same_as])
+      entry = Map.take(host, [:name, :rates, :same_as, :failing_readers])
       {host.id, Map.put(entry, :result, Map.get(by_host, host.id, :pending))}
     end)
   end
@@ -240,14 +245,13 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
       end
 
     for row <- rows, row.failing? or row.harness in kept or used?(row) do
-      %{row | rate: known(row.rate, row.failing?), counts: known(row.counts, row.failing?)}
+      %{
+        row
+        | rate: Summary.known(row.rate, row.failing?),
+          counts: Summary.known(row.counts, row.failing?)
+      }
     end
   end
-
-  # If a reader fails, zero would look as if nothing was used.
-  defp known(nil, _failing?), do: nil
-  defp known(numbers, false), do: numbers
-  defp known(numbers, true), do: Map.new(numbers, fn {k, n} -> {k, if(n != 0, do: n)} end)
 
   defp by_harness(nil), do: %{}
   defp by_harness(%{harnesses: harnesses}), do: Map.new(harnesses)

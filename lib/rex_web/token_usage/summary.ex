@@ -6,6 +6,9 @@ defmodule RexWeb.TokenUsage.Summary do
   host its name, the `result` of its token_flow, its present `rates` (`nil` if unknown),
   and `same_as`: the id of another host with the same URL, or `nil`. Hosts with the same
   URL are counted once in `:all`.
+
+  An entry can also hold `failing_readers`, the harnesses that the host of these `rates`
+  couldn't read then. While there is one, a zero may only mean that, see `known/2`.
   """
 
   alias RexWeb.TokenUsage.{Counts, Now, Reply, Usage}
@@ -18,6 +21,7 @@ defmodule RexWeb.TokenUsage.Summary do
 
   @type reason :: RexWeb.TokenUsage.Client.reason() | :token_unreadable
   @type entry(value) :: %{
+          optional(:failing_readers) => [String.t()],
           name: String.t(),
           same_as: String.t() | nil,
           result: {:ok, value} | {:error, reason()} | :pending,
@@ -94,11 +98,35 @@ defmodule RexWeb.TokenUsage.Summary do
     }
   end
 
-  @doc "The present rate of all hosts together, or `nil` if there is none."
-  @spec rate(by_host(term())) :: Now.rate() | nil
+  @doc """
+  The present rate of all hosts together, or `nil` if there is none. A direction of it is
+  `nil` if it is zero while a reader fails.
+  """
+  @spec rate(by_host(term())) :: %{input: float() | nil, output: float() | nil} | nil
   def rate(by_host) do
-    with %{all: rate} <- by_host |> groups(:all) |> present_rates() |> sum_rates([]), do: rate
+    with %{all: rate} <- by_host |> groups(:all) |> present_rates() |> sum_rates([]),
+         do: known(rate, failing_readers(by_host, :all) != [])
   end
+
+  @doc "The failing readers that count towards the present rate of these hosts."
+  @spec failing_readers(by_host(term()), :all | String.t()) :: [String.t()]
+  def failing_readers(by_host, which) do
+    by_host
+    |> groups(which)
+    |> rated()
+    |> Enum.flat_map(&Map.get(&1, :failing_readers, []))
+    |> Enum.uniq()
+  end
+
+  @doc """
+  Numbers to show. While a reader that would count towards them fails, a zero becomes
+  `nil`, as it would look as if nothing was used.
+  """
+  @spec known(map() | nil, boolean()) :: map() | nil
+  def known(numbers, true) when is_map(numbers),
+    do: Map.new(numbers, fn {key, n} -> {key, if(n != 0, do: n)} end)
+
+  def known(numbers, _failing?), do: numbers
 
   # Hosts with the same URL form a group, and groups and hosts are in the order of their ids.
   defp groups(by_host, :all) do
@@ -111,15 +139,17 @@ defmodule RexWeb.TokenUsage.Summary do
 
   defp groups(by_host, host_id), do: for({^host_id, entry} <- by_host, do: [entry])
 
-  # A host that answers has a newer rate than one that fails now.
-  defp present_rates(groups) do
-    for group <- groups,
-        %{rates: rates} <-
-          group
-          |> Enum.filter(& &1.rates)
-          |> Enum.sort_by(&(not match?({:ok, _}, &1.result)))
-          |> Enum.take(1),
-        do: rates
+  defp present_rates(groups), do: Enum.map(rated(groups), & &1.rates)
+
+  # Of each group the host whose rate counts. One that answers has a newer rate than one
+  # that fails now.
+  defp rated(groups) do
+    Enum.flat_map(groups, fn group ->
+      group
+      |> Enum.filter(& &1.rates)
+      |> Enum.sort_by(&(not match?({:ok, _}, &1.result)))
+      |> Enum.take(1)
+    end)
   end
 
   # A harness that isn't installed is only shown if there are numbers for it.

@@ -71,13 +71,14 @@ defmodule RexWeb.TokenUsage.Service do
           state: :pending | {:ok, Now.t()} | {:error, Summary.reason()},
           rates: Reply.by_harness(Now.rate()) | nil,
           rates_until: integer() | nil,
+          failing_readers: [String.t()],
           same_as: String.t() | nil
         }
 
   @typedoc "`expires_at` is the first of the `rates_until`, in milliseconds of monotonic time."
   @type snapshot :: %{
           configured?: boolean() | :unknown,
-          rates: Now.rate() | nil,
+          rates: %{input: float() | nil, output: float() | nil} | nil,
           expires_at: integer() | nil,
           hosts: [host()]
         }
@@ -96,7 +97,8 @@ defmodule RexWeb.TokenUsage.Service do
   down, `configured?` is `:unknown`, which isn't the same as no host.
 
   `rates` holds what was fetched in the last 30 seconds, also if the host fails now, and is
-  `nil` if there is nothing so new.
+  `nil` if there is nothing so new. `failing_readers` are the harnesses that couldn't be read
+  at that time. The sum has `nil` instead of a zero while there is one.
   """
   @spec snapshot(GenServer.server()) :: snapshot()
   def snapshot(server \\ __MODULE__),
@@ -108,7 +110,7 @@ defmodule RexWeb.TokenUsage.Service do
     hosts =
       Enum.map(snapshot.hosts, fn host ->
         if host.rates_until && host.rates_until <= now,
-          do: %{host | rates: nil, rates_until: nil},
+          do: %{host | rates: nil, rates_until: nil, failing_readers: []},
           else: host
       end)
 
@@ -256,7 +258,7 @@ defmodule RexWeb.TokenUsage.Service do
       for({_, job} <- state.jobs, do: job.kill_at),
       for(test <- state.tests, do: test.since + config.test_wait_ms),
       for({_, _, _, fetch} <- wanted(state), do: fetch.due_at),
-      for({_, %{rates: {_, at}}} <- state.sources, do: at + config.max_rate_age_ms),
+      for({_, %{rates: {_, _, at}}} <- state.sources, do: at + config.max_rate_age_ms),
       publish_at(state) || [],
       for({_, range} <- state.ranges) do
         cond do
@@ -513,7 +515,8 @@ defmodule RexWeb.TokenUsage.Service do
 
     case {job.kind, result} do
       {:now, {:ok, answer}} ->
-        source = %{source | rates: {answer.rates, now}}
+        failing = for {harness, {:failing, _}} <- answer.readers, do: harness
+        source = %{source | rates: {answer.rates, Enum.sort(failing), now}}
         if recovered?, do: forget_usage(source, now), else: source
 
       _ ->
@@ -664,7 +667,7 @@ defmodule RexWeb.TokenUsage.Service do
   end
 
   defp entry(state, host, result, now) do
-    {rates, _until} = rates(state, host, now)
+    {rates, _failing, _until} = rates(state, host, now)
     %{name: host.name, same_as: host.same_as, result: result, rates: rates}
   end
 
@@ -673,8 +676,8 @@ defmodule RexWeb.TokenUsage.Service do
     max_age = state.config.max_rate_age_ms
 
     case state.sources[host.source] do
-      %{rates: {rates, at}} when now - at < max_age -> {rates, at + max_age}
-      _ -> {nil, nil}
+      %{rates: {rates, failing, at}} when now - at < max_age -> {rates, failing, at + max_age}
+      _ -> {nil, [], nil}
     end
   end
 
@@ -683,7 +686,7 @@ defmodule RexWeb.TokenUsage.Service do
       for host <- state.hosts do
         source = state.sources[host.source]
         result = if source, do: source.fetches.now.result, else: {:error, :token_unreadable}
-        {rates, until} = rates(state, host, now)
+        {rates, failing, until} = rates(state, host, now)
 
         %{
           id: host.id,
@@ -691,6 +694,7 @@ defmodule RexWeb.TokenUsage.Service do
           state: result,
           rates: rates,
           rates_until: until,
+          failing_readers: failing,
           same_as: host.same_as
         }
       end
@@ -702,7 +706,8 @@ defmodule RexWeb.TokenUsage.Service do
     entries =
       Map.new(
         hosts,
-        &{&1.id, &1 |> Map.take([:name, :rates, :same_as]) |> Map.put(:result, &1.state)}
+        &{&1.id,
+         &1 |> Map.take([:name, :rates, :same_as, :failing_readers]) |> Map.put(:result, &1.state)}
       )
 
     %{

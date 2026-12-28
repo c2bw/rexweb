@@ -42,7 +42,16 @@ defmodule RexWebWeb.TokenUsageDrawerTest do
     hosts =
       for {id, name, rates} <- hosts do
         until = rates && System.monotonic_time(:millisecond) + 30_000
-        %{id: id, name: name, state: :pending, rates: rates, rates_until: until, same_as: nil}
+
+        %{
+          id: id,
+          name: name,
+          state: :pending,
+          rates: rates,
+          rates_until: until,
+          failing_readers: [],
+          same_as: nil
+        }
       end
 
     Service.expire(%{configured?: true, rates: nil, expires_at: nil, hosts: hosts}, -(2 ** 62))
@@ -534,6 +543,16 @@ defmodule RexWebWeb.TokenUsageDrawerTest do
       assert text(view, "#token-usage-now") =~ "↑ – ↓ – tok/s"
       assert text(view, @total) == "Last 1h – tokens Incomplete – new input · – output"
       assert text(view, @chart) == "No numbers right now. The notes below say why."
+    end
+
+    test "the present rate follows the readers of now, also before any usage", %{conn: conn} do
+      view = open(conn, [])
+      hosts = snapshot([{"box", "Build Box", %{"agy" => rate(0, 0)}}])
+      hosts = %{hosts | hosts: Enum.map(hosts.hosts, &Map.put(&1, :failing_readers, ["agy"]))}
+      send(view.pid, {:token_usage_snapshot, Service.expire(hosts, -(2 ** 62))})
+
+      assert text(view, "#token-usage-now") =~ "↑ – ↓ – tok/s"
+      assert text(view, "#{@table} tbody") == "AGY incomplete – – – – –"
     end
 
     test "a host is only missing if no other one with its URL answers", %{conn: conn} do

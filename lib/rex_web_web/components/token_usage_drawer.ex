@@ -48,12 +48,14 @@ defmodule RexWebWeb.TokenUsageDrawer do
   defp unit_display(_), do: "hidden xl:inline"
 
   defp number(:unknown, _direction), do: "–"
-  defp number(now, direction), do: Map.fetch!(now, direction)
+  defp number(now, direction), do: Map.fetch!(now, direction) || "–"
 
   defp label(:unknown), do: "Token usage: no rates yet. Open details."
 
   defp label(now),
-    do: "Token usage: #{now.input} tokens per second in, #{now.output} out. Open details."
+    do:
+      "Token usage: #{now.input || "unknown"} tokens per second in, " <>
+        "#{now.output || "unknown"} out. Open details."
 
   attr :view, :any, required: true, doc: "see `RexWebWeb.WorkspaceLive.TokenUsagePanel`"
 

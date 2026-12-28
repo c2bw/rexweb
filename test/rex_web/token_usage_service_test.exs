@@ -259,6 +259,19 @@ defmodule RexWeb.TokenUsageServiceTest do
       assert Service.snapshot(service).rates == nil
     end
 
+    test "have no zero while a reader that counts towards it fails", ctx do
+      add(ctx, "a", AskTest.url("a"))
+      service = start(ctx, client: AskTest)
+      {:ok, reply} = now_reply(%{"claude" => %{input: 0.0, output: 2.0}})
+      answer("a", :now, {:ok, %{reply | readers: %{"claude" => {:failing, "changed"}}}})
+      wait_until(fn -> match?(%{"a" => {:ok, _}}, states(service)) end)
+
+      assert %{rates: %{input: nil, output: 2.0}, hosts: [%{failing_readers: ["claude"]}]} =
+               snapshot = Service.snapshot(service)
+
+      assert Service.expire(snapshot).rates == %{input: nil, output: 2.0}
+    end
+
     test "is only announced when something visible changed, and not too often", ctx do
       add(ctx, "a", AskTest.url("a"))
       start(ctx, client: AskTest, interval_ms: 10, broadcast_ms: 200)
@@ -297,7 +310,16 @@ defmodule RexWeb.TokenUsageServiceTest do
     test "expire on their own in a snapshot, each host at its time" do
       host = fn id, rate, until, same_as ->
         rates = rate && %{"claude" => %{input: rate, output: rate}}
-        %{id: id, name: id, state: :pending, rates: rates, rates_until: until, same_as: same_as}
+
+        %{
+          id: id,
+          name: id,
+          state: :pending,
+          rates: rates,
+          rates_until: until,
+          failing_readers: [],
+          same_as: same_as
+        }
       end
 
       hosts = [host.("a", 1.0, 100, nil), host.("b", 2.0, 200, nil), host.("c", 2.0, 300, "b")]
