@@ -10,7 +10,7 @@ A simple, self-hosted browser client for [Rex](https://www.superlogical.com/rex/
 - **Full workspace control:** Collapsible sessions sidebar with direct host switcher, Zen focus mode, tabs (drag-and-drop & keyboard reorder, cross-session transfer), recursive split panes, zoom/swap/balance, floating layers, **Undo Close (`Ctrl+Shift+U`)** for panes, tabs, and sessions, scrollback search, and one-writer pane leases with takeover.
 - **Command Palette & custom shortcuts:** Fuzzy-searchable Command Palette (`Ctrl+Shift+P`), interactive Shortcut Editor, prefix mode (`Ctrl+Shift+X`), Web Copy Mode (`Alt+Shift+C`), curated themes, and Ghostty theme import.
 - **Multi-host & managed SSH:** Persistent SQLite host profiles (**Hosts & Activity** or declarative `REXWEB_HOSTS_CONFIG`), local Unix sockets, externally managed bridges, and supervised OpenSSH Unix-to-Unix tunnels with explicit first-connection host-key approval and Rex `host_id` pinning.
-- **Token usage (optional):** The tokens that Claude, Codex and AGY use on your hosts, as a live rate in the top bar and a drawer with charts from 5 minutes to a year. It needs your own [token_flow](#token-usage) on each host.
+- **Token usage (optional):** The tokens that Claude, Codex, AGY and Pi use on your hosts, as a live rate in the top bar and a drawer with charts from 5 minutes to a year. It needs your own [token_flow](#token-usage) on each host.
 - **Port forwards, downloads & activity:** One-click IPv4 loopback port forwards (`127.0.0.1` only) with auto-detected listening ports, staged Linux single-file downloads, and a non-blocking global Activity Center with live state pills and status-filtered program cards.
 - **Mobile-friendly & safe by default:** Keyboard-aware responsive layout, touch-swipe canvas scrolling, 40px modifier/Copy toolbar, PBKDF2-SHA256 operator login, strict Host/Origin/CSP checks, server-enforced destructive confirmations, and borrowed-session ownership (closing RexWeb never kills your Rex sessions).
 
@@ -92,7 +92,7 @@ MIX_ENV=prod mix release --overwrite
 
 ## Token Usage
 
-RexWeb can show how many tokens the coding harnesses on your hosts use. The numbers come from token_flow, a separate small service that reads the counts that Claude, Codex and AGY write to disk. RexWeb works without it.
+RexWeb can show how many tokens the coding harnesses on your hosts use. The numbers come from token_flow, a separate small service that reads the counts that Claude, Codex, AGY and Pi write to disk. RexWeb works without it.
 
 1. Run your token_flow on each host whose usage you want to see, as the user who runs the harnesses there. Its README explains this and where its access token is.
 2. In **Hosts & Activity**, add or edit the host and fill in **Token usage (optional)** with the token_flow URL and the access token.

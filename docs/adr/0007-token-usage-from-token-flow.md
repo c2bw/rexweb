@@ -4,7 +4,7 @@
 
 ## Context
 
-Operators want to see how many tokens the coding harnesses (Claude, Codex, AGY) use on their Rex hosts, now and over time. The harnesses write their counts to files in the home of the user who runs them, each in its own format, and those formats change. RexWeb reaches hosts for terminals over local sockets, bridges and SSH tunnels, but has no business reading a user's session files, which also hold conversations.
+Operators want to see how many tokens the coding harnesses (Claude, Codex, AGY, Pi) use on their Rex hosts, now and over time. The harnesses write their counts to files in the home of the user who runs them, each in its own format, and those formats change. RexWeb reaches hosts for terminals over local sockets, bridges and SSH tunnels, but has no business reading a user's session files, which also hold conversations.
 
 ## Decision
 
