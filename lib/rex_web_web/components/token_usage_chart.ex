@@ -1,6 +1,6 @@
 defmodule RexWebWeb.TokenUsageChart do
   @moduledoc """
-  The usage chart with its legend, drawn as SVG from `RexWeb.TokenUsage.Chart`.
+  A usage chart with its legend, by harness or by model, drawn as SVG from `RexWeb.TokenUsage.Chart`.
 
   It is complete without JavaScript, with times in UTC. `UsageChartHook` adds the tooltip,
   moves between the bars with the keyboard, and turns times into those of the browser where
@@ -18,6 +18,8 @@ defmodule RexWebWeb.TokenUsageChart do
   @headroom 8
   @radius 4
 
+  attr :id, :string, required: true
+  attr :by, :string, required: true, doc: "what the bars are made of, such as `harness`"
   attr :chart, :any, required: true, doc: "see `RexWeb.TokenUsage.Chart`, or `nil`"
   attr :chart_range, :string, required: true, doc: "the timeframe of the chart"
   attr :range, :string, required: true, doc: "the selected timeframe"
@@ -27,14 +29,25 @@ defmodule RexWebWeb.TokenUsageChart do
 
   def usage_chart(assigns) do
     ~H"""
+    <section aria-labelledby={"#{@id}-heading"}>
+      <h3 id={"#{@id}-heading"} class="mb-1.5 font-semibold">Usage by {@by}</h3>
+      <.chart {assigns} />
+    </section>
+    """
+  end
+
+  defp chart(assigns) do
+    ~H"""
     <div
-      id="token-usage-chart"
+      id={@id}
       phx-hook="UsageChartHook"
       data-range={@chart_range}
       class="relative min-h-40"
     >
       <.plot
         :if={@chart}
+        id={@id}
+        by={@by}
         chart={@chart}
         range={@chart_range}
         inert={@loading?}
@@ -50,7 +63,7 @@ defmodule RexWebWeb.TokenUsageChart do
       >
         <span class="rex-badge rounded-md px-2.5 py-1">Loading {@range}…</span>
       </p>
-      <div id="token-usage-tooltip" phx-update="ignore" aria-hidden="true"></div>
+      <div id={"#{@id}-tooltip"} data-usage-tooltip phx-update="ignore" aria-hidden="true"></div>
     </div>
     """
   end
@@ -61,6 +74,8 @@ defmodule RexWebWeb.TokenUsageChart do
   defp nothing(%{usage: 0}), do: "No usage in this timeframe."
   defp nothing(_total), do: "There are no bars for this timeframe."
 
+  attr :id, :string, required: true
+  attr :by, :string, required: true
   attr :chart, :map, required: true
   attr :range, :string, required: true
   attr :inert, :boolean, required: true
@@ -85,8 +100,15 @@ defmodule RexWebWeb.TokenUsageChart do
     ~H"""
     <div inert={@inert} class={@inert && "opacity-35"}>
       <div data-usage-legend class="mb-2 flex flex-wrap gap-x-3.5 gap-y-1 rex-text-secondary">
-        <span :for={{harness, label} <- @chart.legend} class="break-all">
-          <span class="rex-usage-mark" data-usage-harness={harness} aria-hidden="true" />{label}
+        <span :for={{series, label} <- @chart.legend} class="break-all">
+          <span class="rex-usage-mark" data-usage-series={series} aria-hidden="true" />{label}
+          <span
+            :if={@chart.totals}
+            class="font-semibold tabular-nums"
+            title={"#{Format.exact(@chart.totals[series])} tokens"}
+          >
+            {Format.short(@chart.totals[series])}
+          </span>
         </span>
         <span class="ml-auto rex-text-muted">Tokens per {@unit}</span>
       </div>
@@ -110,7 +132,7 @@ defmodule RexWebWeb.TokenUsageChart do
           width="100%"
           height={@svg_height}
           role="group"
-          aria-label={"Tokens per #{@unit} in the last #{@range}, stacked by harness. The arrow keys move between the bars. The table below has the totals."}
+          aria-label={"Tokens per #{@unit} in the last #{@range}, stacked by #{@by}. The arrow keys move between the bars. #{totals_place(@chart)}"}
           class="min-w-0 flex-1 touch-pan-y"
         >
           <g transform={"translate(0 #{@headroom})"}>
@@ -125,6 +147,7 @@ defmodule RexWebWeb.TokenUsageChart do
             <.bar
               :for={bar <- @chart.bars}
               :key={bar.start}
+              id={"#{@id}-bar-#{bar.start}"}
               bar={bar}
               newest={@newest}
               kind={@kind}
@@ -149,6 +172,10 @@ defmodule RexWebWeb.TokenUsageChart do
     """
   end
 
+  defp totals_place(%{totals: nil}), do: "The table below has the totals."
+  defp totals_place(_chart), do: "The legend has the totals."
+
+  attr :id, :string, required: true
   attr :bar, :map, required: true
   attr :newest, :integer, required: true
   attr :kind, :string, required: true
@@ -172,7 +199,7 @@ defmodule RexWebWeb.TokenUsageChart do
 
     ~H"""
     <g
-      id={"token-usage-bar-#{@bar.start}"}
+      id={@id}
       data-usage-bar
       data-start={iso(@bar.start)}
       data-stop={iso(@bar.stop)}
@@ -194,7 +221,7 @@ defmodule RexWebWeb.TokenUsageChart do
         <%= for segment <- @segments do %>
           <rect
             :if={!segment.top?}
-            data-usage-harness={segment.harness}
+            data-usage-series={segment.series}
             class="rex-usage-segment"
             x="10%"
             width="80%"
@@ -203,7 +230,7 @@ defmodule RexWebWeb.TokenUsageChart do
           />
           <svg :if={segment.top?} width="100%" y={segment.y} height={segment.height}>
             <rect
-              data-usage-harness={segment.harness}
+              data-usage-series={segment.series}
               class="rex-usage-segment"
               x="10%"
               width="80%"
@@ -223,8 +250,8 @@ defmodule RexWebWeb.TokenUsageChart do
   defp details(bar, all) do
     Jason.encode!(%{
       rows:
-        for {harness, counts} <- bar.harnesses do
-          [harness, Summary.harness_name(harness), Format.short(counts.usage)]
+        for {series, label, counts} <- bar.rows do
+          [series, label, Format.short(counts.usage)]
         end,
       total: short(all.usage),
       input: short(all.new_input),
@@ -236,8 +263,8 @@ defmodule RexWebWeb.TokenUsageChart do
 
   defp summary(bar, all) do
     rows =
-      Enum.map_join(bar.harnesses, ", ", fn {harness, counts} ->
-        "#{Summary.harness_name(harness)} #{Format.short(counts.usage)}"
+      Enum.map_join(bar.rows, ", ", fn {_, label, counts} ->
+        "#{label} #{Format.short(counts.usage)}"
       end)
 
     Enum.join([

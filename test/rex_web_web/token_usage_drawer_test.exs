@@ -70,7 +70,11 @@ defmodule RexWebWeb.TokenUsageDrawerTest do
           bars:
             for(
               bar <- fake.bars,
-              do: %{bar | harnesses: Map.new(harnesses, fn {h, n} -> {h, counts.(n)} end)}
+              do: %{
+                bar
+                | harnesses: Map.new(harnesses, fn {h, n} -> {h, counts.(n)} end),
+                  models: nil
+              }
             ),
           totals: Map.new(harnesses, fn {h, n} -> {h, counts.(n * count)} end),
           readers: Map.new(harnesses, fn {h, _} -> {h, %{state: "ok"}} end)
@@ -389,6 +393,74 @@ defmodule RexWebWeb.TokenUsageDrawerTest do
     assert text(view, @total) =~ "tokens Incomplete"
   end
 
+  describe "the chart by model" do
+    @models "#token-usage-models"
+
+    # Usage whose models are the same in each bar.
+    defp with_models(range, models) do
+      {:ok, usage} = usage(range, %{"claude" => 3})
+      counts = &%RexWeb.TokenUsage.Counts{input: &1, cache_write: 0, cache_read: 0, output: 0}
+      models = %{"claude" => for({name, n} <- models, do: {name, counts.(n)})}
+      {:ok, %{usage | bars: Enum.map(usage.bars, &%{&1 | models: models})}}
+    end
+
+    test "has the models with their totals, and bars like the first chart", %{conn: conn} do
+      view = open(conn)
+      answer(view, "1h", box: with_models("1h", [{"opus", 6_000}, {"<i>x</i>", 3_000}]))
+
+      assert text(view, "#token-usage-models-heading") == "Usage by model"
+
+      assert text(view, "#{@models} [data-usage-legend]") ==
+               "opus 180k <i>x</i> 90k Tokens per 2 min"
+
+      starts = attributes(view, "#{@chart} [data-usage-bar]", "data-start")
+      assert length(starts) == 30
+      assert attributes(view, "#{@models} [data-usage-bar]", "data-start") == starts
+
+      assert hd(attributes(view, "#{@models} [data-usage-bar]", "aria-label")) =~
+               ": 9k tokens. opus 6k, <i>x</i> 3k. New input 9k, output 0, cache reads 0."
+
+      details = hd(attributes(view, "#{@models} [data-usage-bar]", "data-details"))
+      assert [["model-1", "opus", "6k"], ["model-2", _, "3k"]] = Jason.decode!(details)["rows"]
+
+      ids = attributes(view, "#{@drawer} [id]", "id")
+      assert ids == Enum.uniq(ids)
+      refute has_element?(view, "#token-usage-without-models")
+    end
+
+    test "keeps colours and stays while another timeframe loads", %{conn: conn} do
+      view = open(conn, [hd(@two)])
+      answer(view, "1h", box: with_models("1h", [{"opus", 2}, {"haiku", 1}]))
+      select_range(view, "24h")
+      assert has_element?(view, "#{@models}[data-range='1h'] [inert] [data-usage-bar]")
+
+      answer(view, "24h", box: with_models("24h", [{"haiku", 5}, {"new", 1}]))
+      assert has_element?(view, "#{@models}[data-range='24h']")
+
+      assert attributes(
+               view,
+               "#{@models} [data-usage-legend] [data-usage-series]",
+               "data-usage-series"
+             ) ==
+               ["model-2", "model-3"]
+    end
+
+    test "is left out for a token_flow that is too old, which is said", %{conn: conn} do
+      view = open(conn)
+      answer(view, "1h", box: with_models("1h", [{"opus", 2}]), lap: usage("1h", %{"codex" => 1}))
+      assert has_element?(view, @models)
+      assert text(view, "#token-usage-without-models") =~ "Update token_flow on Laptop to see"
+
+      answer(view, "1h", box: usage("1h", %{"claude" => 1}), lap: usage("1h", %{"codex" => 1}))
+      refute has_element?(view, @models)
+      assert text(view, "#token-usage-without-models") =~ "on Build Box, Laptop to see"
+
+      # Without any usage there is nothing to miss.
+      answer(view, "1h", box: usage("1h", %{"claude" => 0}), lap: usage("1h", %{}))
+      refute has_element?(view, "#token-usage-without-models")
+    end
+  end
+
   describe "the chart" do
     test "has a legend, one unit, UTC times and a summary of each bar", %{conn: conn} do
       view = open(conn)
@@ -406,9 +478,8 @@ defmodule RexWebWeb.TokenUsageDrawerTest do
                "0" => 1
              }
 
-      assert length(
-               attributes(view, "[data-usage-bar] [data-usage-harness]", "data-usage-harness")
-             ) == 60
+      assert length(attributes(view, "[data-usage-bar] [data-usage-series]", "data-usage-series")) ==
+               60
 
       labels = attributes(view, "[data-usage-bar]", "aria-label")
 

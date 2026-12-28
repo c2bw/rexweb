@@ -1005,6 +1005,67 @@ usageTest("shows a host's token usage from setup until its token_flow stops, bes
   await undisturbed();
 });
 
+usageTest("draws a second chart by model, with its own tooltip", async ({ page, tokenFlow }) => {
+  const counts = (n) => ({ input: n, cache_write: 0, cache_read: 0, output: 0 });
+  const names = ["claude-opus", "claude-haiku", "gpt-large", "gpt-small", "gemini", "old-one", "older-one"];
+  const usage = names.map((_, i) => (names.length - i) * 1000);
+  tokenFlow.on("request", (request, response) => {
+    const now = Math.floor(Date.now() / 1000);
+    const newest = now - now % 120;
+    const all = { claude: counts(usage.reduce((a, b) => a + b)) };
+    const models = { claude: names.map((model, i) => ({ model, ...counts(usage[i]) })) };
+    const bars = Array.from({ length: 30 }, (_, i) => ({ start: newest - (29 - i) * 120, harnesses: all, models }));
+    const status = { readers: { claude: { state: "ok" } }, store: { state: "ok" }, importing: false };
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify(request.url.startsWith("/v1/now")
+      ? { at: now, rates: { claude: { input: 100, output: 10 } }, ...status }
+      : { range: "1h", from: newest - 29 * 120, to: newest + 120, bar_seconds: 120, bars, totals: all, ...status }));
+  });
+  await login(page);
+  await connected(page);
+  await page.getByTestId("open-activity-btn").click();
+  await page.getByTestId("edit-host-local").click();
+  const form = page.getByTestId("host-profile-form");
+  await form.getByLabel("token_flow URL").fill(`http://127.0.0.1:${tokenFlow.address().port}`);
+  await form.getByLabel("Access token").fill("e2e-token-0123456789-0123456789-0123456789");
+  await form.getByRole("button", { name: "Save Host" }).click();
+  await expect(form).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.locator("#open-token-usage").click();
+
+  const chart = page.locator("#token-usage-models");
+  const legend = chart.locator("[data-usage-legend]");
+  await expect(legend).toContainText(/claude-opus\s*210k/);
+  await expect(legend).toContainText(/Other \(2 models\)\s*90k/);
+  // Five colours and the one of the others, none of them a colour of the first chart.
+  const colours = (within) => within.locator("[data-usage-legend] .rex-usage-mark")
+    .evaluateAll((marks) => marks.map((mark) => getComputedStyle(mark).backgroundColor));
+  const [first, second] = await Promise.all([colours(page.locator("#token-usage-chart")), colours(chart)]);
+  expect(second).toHaveLength(6);
+  expect(new Set([...first, ...second]).size).toBe(first.length + 6);
+
+  // Each chart has its own tooltip, inside the drawer, and Escape closes only that.
+  const tooltip = chart.locator(".rex-usage-tooltip");
+  const other = page.locator("#token-usage-chart .rex-usage-tooltip");
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    await chart.locator("[data-usage-bar]").last().focus();
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText(/so far\s*claude-opus\s*7k/);
+    await expect(tooltip).toContainText(/Other \(2 models\)\s*3k\s*Total\s*28k/);
+    await expect(other).toBeHidden();
+    const [tip, box] = await Promise.all([tooltip.boundingBox(), page.locator("#token-usage-scroll").boundingBox()]);
+    expect(tip.x).toBeGreaterThanOrEqual(box.x);
+    expect(tip.x + tip.width).toBeLessThanOrEqual(box.x + box.width);
+    expect(tip.y + tip.height).toBeLessThanOrEqual(box.y + box.height + 1);
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toBeHidden();
+    await expect(chart).toBeVisible();
+    expect(await page.locator("#token-usage-scroll").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await page.locator("#token-usage-range-1h").focus();
+  }
+});
+
 usageTest("draws the usage chart, with a tooltip for mouse, touch and keyboard", async ({ page, tokenFlow }) => {
   // New numbers and a new bar come all the time, as the bars of 5m have ten seconds.
   const counts = (n) => ({ input: n, cache_write: n, cache_read: 100 * n, output: n });

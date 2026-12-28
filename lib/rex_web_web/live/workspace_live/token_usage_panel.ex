@@ -34,7 +34,8 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
 
   @typedoc """
   `missing` says whether the total lacks something: `:pending` if hosts are only slow.
-  `chart_range` is the timeframe of `chart`. That can be the one before, while `loading?`.
+  `without_models` are the hosts missing in `model_chart`, as their token_flow is too old.
+  `chart_range` is the timeframe of both charts. That can be the one before, while `loading?`.
   `chart_failing?` says whether a reader failed that would count towards the chart.
   """
   @type view ::
@@ -49,6 +50,8 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
               total: numbers() | nil,
               missing: :pending | :incomplete | nil,
               chart: Chart.t() | nil,
+              model_chart: Chart.t() | nil,
+              without_models: [String.t()],
               chart_range: String.t(),
               chart_failing?: boolean(),
               rows: [row()],
@@ -70,7 +73,18 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
   def open(socket) do
     range = HostRegistry.get_preference(@preference)
     range = if range in @ranges, do: range, else: @default_range
-    panel = %{range: range, host: :all, by_host: %{}, down?: false, monitor: nil, last: nil}
+
+    panel = %{
+      range: range,
+      host: :all,
+      by_host: %{},
+      down?: false,
+      monitor: nil,
+      last: nil,
+      # So that a model keeps its colour while the drawer is open.
+      model_slots: %{}
+    }
+
     socket |> put_private(:token_usage_panel, panel) |> watch()
   end
 
@@ -178,13 +192,27 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
       for(%{kind: :reader_failing, harness: harness} <- summary.notes, do: harness) ++
         Summary.failing_readers(entries, host)
 
+    {model_chart, model_slots} =
+      Chart.build_models(summary.model_bars, summary.bar_seconds, panel.model_slots)
+
     # What was drawn last stays until there are new numbers.
     shown =
       if loading?,
-        do: panel.last || %{range: panel.range, chart: nil, failing?: false, harnesses: []},
+        do:
+          panel.last ||
+            %{
+              range: panel.range,
+              chart: nil,
+              model_chart: nil,
+              without_models: [],
+              failing?: false,
+              harnesses: []
+            },
         else: %{
           range: panel.range,
           chart: Chart.build(summary.bars, summary.bar_seconds),
+          model_chart: model_chart,
+          without_models: summary.without_models,
           failing?: failing != [],
           harnesses: []
         }
@@ -200,6 +228,8 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
       total: Summary.known(summary.totals && summary.totals.all, failing != []),
       missing: summary.totals && missing(notes, summary),
       chart: shown.chart,
+      model_chart: shown.model_chart,
+      without_models: shown.without_models,
       chart_range: shown.range,
       chart_failing?: shown.failing?,
       rows: rows,
@@ -207,7 +237,7 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
     }
 
     last = if loading?, do: panel.last, else: %{shown | harnesses: Enum.map(rows, & &1.harness)}
-    {view, %{panel | last: last}}
+    {view, %{panel | last: last, model_slots: model_slots}}
   end
 
   # The rates come from the snapshot, and only the results from the answers.

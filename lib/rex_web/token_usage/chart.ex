@@ -1,6 +1,6 @@
 defmodule RexWeb.TokenUsage.Chart do
   @moduledoc """
-  The geometry of the usage chart, without any side effect.
+  The geometry of the usage charts, by harness and by model, without any side effect.
 
   Heights and `y` are in pixels from the top of the plot, `x` and `width` in percent of its
   width, so that the chart fits any drawer while gaps and text keep their size. The parts of
@@ -12,15 +12,23 @@ defmodule RexWeb.TokenUsage.Chart do
   @height 160
   @gap 2
   @min_segment 1
+  # As many as there are colours for models.
+  @model_slots 5
   # So there are two to five grid lines, with the one at zero.
   @max_steps 4
 
-  @typedoc "A harness, or `\"other\"` for several that RexWeb doesn't know."
+  @typedoc """
+  What has a colour of its own: a harness, `"model-1"` to `"model-5"`, or `"other"` for
+  what is drawn together.
+  """
   @type series :: String.t()
 
-  @type segment :: %{harness: series(), y: float(), height: float(), top?: boolean()}
+  @typedoc "Which model has which of the colours."
+  @type slots :: %{pos_integer() => Summary.model()}
 
-  @typedoc "`harnesses` are all that have usage in this bar, by their own names."
+  @type segment :: %{series: series(), y: float(), height: float(), top?: boolean()}
+
+  @typedoc "`rows` are what the tooltip lists: all that have usage in this bar."
   @type bar :: %{
           start: integer(),
           stop: integer(),
@@ -28,7 +36,7 @@ defmodule RexWeb.TokenUsage.Chart do
           width: float(),
           segments: [segment()],
           all: Summary.counts(),
-          harnesses: [{String.t(), Summary.counts()}],
+          rows: [{series() | String.t(), label :: String.t(), Summary.counts()}],
           so_far?: boolean()
         }
 
@@ -37,34 +45,131 @@ defmodule RexWeb.TokenUsage.Chart do
           bar_seconds: pos_integer(),
           grid: [%{value: non_neg_integer(), y: float()}],
           legend: [{series(), label :: String.t()}],
+          totals: %{series() => non_neg_integer()} | nil,
           bars: [bar()]
         }
 
   @doc "The chart for the bars of `Summary.combine/2`, or `nil` if there is nothing to draw."
   @spec build([map()], pos_integer() | nil) :: t() | nil
   def build(bars, bar_seconds) do
-    case bars |> Enum.map(& &1.all.usage) |> Enum.max(fn -> 0 end) do
-      0 -> nil
-      highest -> build(bars, bar_seconds, highest)
-    end
-  end
-
-  defp build(bars, bar_seconds, highest) do
-    step = step(highest)
-    steps = ceil_div(highest, step)
     names = used_harnesses(bars)
     unknown = Enum.reject(names, &Summary.known_harness?/1)
     # One is drawn under its own name.
     folded = if length(unknown) > 1, do: unknown, else: []
 
-    %{
-      height: @height,
-      bar_seconds: bar_seconds,
-      grid:
-        for(n <- 0..steps, do: %{value: n * step, y: round_px(@height - @height * n / steps)}),
-      legend: legend(names, folded),
-      bars: place(bars, bar_seconds, folded, step * steps)
-    }
+    bars =
+      for bar <- bars do
+        rows =
+          for {name, counts} <- bar.harnesses, do: {name, Summary.harness_name(name), counts}
+
+        %{start: bar.start, all: bar.all, rows: rows, series: series(bar.harnesses, folded)}
+      end
+
+    draw(bars, bar_seconds, legend(names, folded), nil)
+  end
+
+  @doc """
+  The chart for the `model_bars` of `Summary.combine/2`, or `nil`.
+
+  The models with the most usage in the whole timeframe have a colour of their own, and the
+  others are drawn together. `slots` are those of the chart before, or `%{}`: a model keeps
+  its colour as long as it is among the first.
+  """
+  @spec build_models([map()], pos_integer() | nil, slots()) :: {t() | nil, slots()}
+  def build_models(bars, bar_seconds, slots) do
+    totals = bars |> Enum.flat_map(& &1.models) |> Summary.sum_by_key()
+
+    ranked =
+      for {model, %{usage: usage}} when usage > 0 <- totals, do: {model, usage}
+
+    ranked = Enum.sort_by(ranked, fn {model, usage} -> {-usage, model} end)
+    {top, rest} = ranked |> Enum.map(&elem(&1, 0)) |> Enum.split(@model_slots)
+    slots = slots(slots, top)
+    series = Map.new(slots, fn {slot, model} -> {model, "model-#{slot}"} end)
+    own = for model <- top, do: {series[model], model_label(model, totals)}
+    legend = own ++ other_models(rest, totals)
+
+    bars =
+      for bar <- bars do
+        by_series =
+          bar.models
+          |> Enum.map(fn {model, counts} ->
+            {if(model in top, do: series[model], else: "other"), counts}
+          end)
+          |> Summary.sum_by_key()
+
+        rows =
+          for {name, label} <- legend,
+              counts = by_series[name],
+              do: {name, label, counts}
+
+        %{
+          start: bar.start,
+          all: Enum.reduce(bar.models, Summary.no_counts(), &Summary.add(elem(&1, 1), &2)),
+          rows: rows,
+          series: for({name, _, %{usage: usage}} when usage > 0 <- rows, do: {name, usage})
+        }
+      end
+
+    by_series =
+      ranked
+      |> Enum.map(fn {model, usage} -> {Map.get(series, model, "other"), usage} end)
+      |> Enum.reduce(%{}, fn {name, usage}, sums ->
+        Map.update(sums, name, usage, &(&1 + usage))
+      end)
+
+    {draw(bars, bar_seconds, legend, by_series), slots}
+  end
+
+  # A model that comes new takes a free colour, or else that of one no longer drawn.
+  defp slots(slots, top) do
+    held = Map.values(slots)
+
+    Enum.reduce(top -- held, slots, fn model, slots ->
+      free = Enum.find(1..@model_slots, &(not is_map_key(slots, &1)))
+      left = Enum.find(1..@model_slots, &(slots[&1] not in top))
+      Map.put(slots, free || left, model)
+    end)
+  end
+
+  defp other_models([], _totals), do: []
+  defp other_models([model], totals), do: [{"other", model_label(model, totals)}]
+  defp other_models(models, _totals), do: [{"other", "Other (#{length(models)} models)"}]
+
+  # With the harness where the name alone doesn't tell.
+  defp model_label({harness, name}, totals) do
+    shared? = Enum.any?(totals, fn {{other, n}, _} -> n == name and other != harness end)
+
+    cond do
+      name == "unknown" -> "Unknown (#{Summary.harness_name(harness)})"
+      shared? -> "#{name} (#{Summary.harness_name(harness)})"
+      true -> name
+    end
+  end
+
+  # Each bar has its `series` with their usage, from the bottom up.
+  defp draw(bars, bar_seconds, legend, totals) do
+    case bars |> Enum.map(& &1.all.usage) |> Enum.max(fn -> 0 end) do
+      0 ->
+        nil
+
+      highest ->
+        step = step(highest)
+        steps = ceil_div(highest, step)
+
+        %{
+          height: @height,
+          bar_seconds: bar_seconds,
+          grid:
+            for(
+              n <- 0..steps,
+              do: %{value: n * step, y: round_px(@height - @height * n / steps)}
+            ),
+          legend: legend,
+          totals: totals,
+          bars: place(bars, bar_seconds, step * steps)
+        }
+    end
   end
 
   # The smallest of 1, 2 and 5 x 10^n that gives few lines. In integers, as usage can be
@@ -89,7 +194,7 @@ defmodule RexWeb.TokenUsage.Chart do
     if folded == [], do: own, else: own ++ [{"other", "Other (#{Enum.join(folded, ", ")})"}]
   end
 
-  defp place(bars, bar_seconds, folded, top) do
+  defp place(bars, bar_seconds, top) do
     by_start = Map.new(bars, &{&1.start, &1})
     first = hd(bars).start
     last = List.last(bars).start
@@ -97,16 +202,16 @@ defmodule RexWeb.TokenUsage.Chart do
 
     for index <- 0..(count - 1) do
       start = first + index * bar_seconds
-      bar = by_start[start] || %{all: Summary.no_counts(), harnesses: []}
+      bar = by_start[start] || %{all: Summary.no_counts(), rows: [], series: []}
 
       %{
         start: start,
         stop: start + bar_seconds,
         x: Float.round(100 * index / count, 4),
         width: Float.round(100 / count, 4),
-        segments: bar.harnesses |> series(folded) |> segments(top),
+        segments: segments(bar.series, top),
         all: bar.all,
-        harnesses: Enum.filter(bar.harnesses, fn {_, counts} -> counts.usage > 0 end),
+        rows: Enum.filter(bar.rows, fn {_, _, counts} -> counts.usage > 0 end),
         so_far?: start == last
       }
     end
@@ -134,7 +239,7 @@ defmodule RexWeb.TokenUsage.Chart do
       |> Enum.map_reduce(@height, fn {name, height}, bottom ->
         y = bottom - height
 
-        {%{harness: name, y: round_px(y), height: round_px(height), top?: name == last}, y - @gap}
+        {%{series: name, y: round_px(y), height: round_px(height), top?: name == last}, y - @gap}
       end)
 
     segments

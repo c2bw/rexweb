@@ -25,7 +25,7 @@ defmodule RexWebWeb.TokenUsageTable do
         <tbody>
           <tr :for={row <- @rows}>
             <th scope="row">
-              <span class="rex-usage-mark" data-usage-harness={row.harness} aria-hidden="true" />
+              <span class="rex-usage-mark" data-usage-series={row.harness} aria-hidden="true" />
               {Summary.harness_name(row.harness)}
               <span :if={row.failing?} class="block text-[11px] font-normal rex-text-muted">
                 incomplete

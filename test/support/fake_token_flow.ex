@@ -118,7 +118,7 @@ defmodule RexWeb.FakeTokenFlow do
     bars =
       for index <- 0..(count - 1) do
         harnesses = Map.new(@harnesses, &{&1, counts(&1, index, bar)})
-        %{start: from + index * bar, harnesses: harnesses}
+        %{start: from + index * bar, harnesses: harnesses, models: models(harnesses)}
       end
 
     totals =
@@ -142,6 +142,26 @@ defmodule RexWeb.FakeTokenFlow do
     }
 
     %{readers: readers, store: %{state: "ok"}, importing: false}
+  end
+
+  # All of a harness is of one model, but Claude's cache writes are of another.
+  defp models(harnesses) do
+    zero = counts(0)
+
+    Map.new(harnesses, fn
+      {harness, ^zero} ->
+        {harness, []}
+
+      {"claude", counts} ->
+        {"claude",
+         [
+           Map.put(%{zero | cache_write: counts.cache_write}, :model, "claude-large"),
+           Map.put(%{counts | cache_write: 0}, :model, "claude-small")
+         ]}
+
+      {harness, counts} ->
+        {harness, [Map.put(counts, :model, "#{harness}-model")]}
+    end)
   end
 
   # Codex pauses now and then, and AGY isn't used at all.

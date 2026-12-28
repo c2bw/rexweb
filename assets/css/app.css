@@ -62,6 +62,13 @@
   --rex-usage-codex: #338ced;
   --rex-usage-agy: #00a888;
   --rex-usage-pi: #d28e05;
+  /* Models, which can be stacked in any order, so each passed against all others. They
+     differ from the harnesses, as both charts are shown together. */
+  --rex-usage-model-1: #a073f6;
+  --rex-usage-model-2: #64b522;
+  --rex-usage-model-3: #d03c79;
+  --rex-usage-model-4: #0a8aae;
+  --rex-usage-model-5: #8c6f0c;
   --rex-usage-other: var(--rex-text-muted);
 }
 
@@ -179,6 +186,11 @@
   --rex-usage-codex: #2a78d6;
   --rex-usage-agy: #008f73;
   --rex-usage-pi: #b87a00;
+  --rex-usage-model-1: #6c27db;
+  --rex-usage-model-2: #2ea61f;
+  --rex-usage-model-3: #a72764;
+  --rex-usage-model-4: #0796bd;
+  --rex-usage-model-5: #846100;
 }
 
 @keyframes rex-fade-in {
@@ -920,25 +932,45 @@ button, a, select, input, [role="button"] {
     outline-offset: -2px;
   }
 
-  [data-usage-harness] {
+  [data-usage-series] {
     --usage-color: var(--rex-usage-other);
     forced-color-adjust: none;
   }
 
-  [data-usage-harness="claude"] {
+  [data-usage-series="claude"] {
     --usage-color: var(--rex-usage-claude);
   }
 
-  [data-usage-harness="codex"] {
+  [data-usage-series="codex"] {
     --usage-color: var(--rex-usage-codex);
   }
 
-  [data-usage-harness="agy"] {
+  [data-usage-series="agy"] {
     --usage-color: var(--rex-usage-agy);
   }
 
-  [data-usage-harness="pi"] {
+  [data-usage-series="pi"] {
     --usage-color: var(--rex-usage-pi);
+  }
+
+  [data-usage-series="model-1"] {
+    --usage-color: var(--rex-usage-model-1);
+  }
+
+  [data-usage-series="model-2"] {
+    --usage-color: var(--rex-usage-model-2);
+  }
+
+  [data-usage-series="model-3"] {
+    --usage-color: var(--rex-usage-model-3);
+  }
+
+  [data-usage-series="model-4"] {
+    --usage-color: var(--rex-usage-model-4);
+  }
+
+  [data-usage-series="model-5"] {
+    --usage-color: var(--rex-usage-model-5);
   }
 
   .rex-usage-mark {

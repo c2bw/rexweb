@@ -8,7 +8,8 @@ defmodule RexWeb.TokenUsageSummaryTest do
 
   # Bars of ten seconds, one for each of `starts`, with the same harnesses.
   defp usage(starts, harnesses, changes \\ []) do
-    bars = for start <- starts, do: %{start: start, harnesses: per_harness(harnesses, 1)}
+    bars =
+      for start <- starts, do: %{start: start, harnesses: per_harness(harnesses, 1), models: nil}
 
     struct!(
       %Usage{
@@ -54,6 +55,8 @@ defmodule RexWeb.TokenUsageSummaryTest do
                    harnesses: [{"claude", shown(4)}, {"codex", shown(2)}]
                  }
                end,
+             model_bars: [%{start: 0, models: %{}}, %{start: 10, models: %{}}],
+             without_models: ["A", "B"],
              bar_seconds: 10,
              rates: %{
                all: %{input: 4.5, output: 1.5},
@@ -172,6 +175,49 @@ defmodule RexWeb.TokenUsageSummaryTest do
       assert starts(summary) == Enum.to_list(100_000..100_290//10)
       assert summary.bar_seconds == 10
     end
+  end
+
+  test "sums models over hosts, and names the hosts that don't report them" do
+    with_models = fn starts, models ->
+      bars =
+        for start <- starts,
+            do: %{start: start, harnesses: %{"claude" => counts(9)}, models: models}
+
+      {:ok, usage(starts, %{"claude" => 9}, bars: bars)}
+    end
+
+    by_host = %{
+      "a" =>
+        host(
+          "A",
+          with_models.([0, 10], %{
+            "claude" => [{"opus", counts(1)}, {"haiku", counts(2)}],
+            "codex" => [{"opus", counts(5)}]
+          })
+        ),
+      # The same name twice counts twice.
+      "b" =>
+        host(
+          "B",
+          with_models.([0, 10], %{"claude" => [{"opus", counts(3)}, {"opus", counts(1)}]})
+        ),
+      "c" => host("C", with_models.([0, 10], nil)),
+      # The same token_flow as C.
+      "d" => host("D", with_models.([0, 10], nil), same_as: "c")
+    }
+
+    models = %{
+      {"claude", "opus"} => shown(5),
+      {"claude", "haiku"} => shown(2),
+      {"codex", "opus"} => shown(5)
+    }
+
+    summary = Summary.combine(by_host, :all)
+    assert summary.model_bars == [%{start: 0, models: models}, %{start: 10, models: models}]
+    assert summary.without_models == ["C"]
+    # The others still count in the first chart.
+    assert %{all: %{usage: 324}} = hd(summary.bars)
+    assert Summary.combine(by_host, "a").without_models == []
   end
 
   test "without an answer there are no numbers, not zero" do

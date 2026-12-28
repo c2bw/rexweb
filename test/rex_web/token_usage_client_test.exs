@@ -83,10 +83,29 @@ defmodule RexWeb.TokenUsageClientTest do
         for harness <- ~w(claude codex agy) do
           sum = usage.bars |> Enum.map(&Counts.usage(&1.harnesses[harness])) |> Enum.sum()
           assert Counts.usage(usage.totals[harness]) == sum
+
+          for bar <- usage.bars do
+            of_models = for {_, counts} <- bar.models[harness], do: Counts.usage(counts)
+            assert Enum.sum(of_models) == Counts.usage(bar.harnesses[harness])
+          end
         end
       end
 
       assert Enum.map(FakeTokenFlow.requests(ctx.fake), & &1.query["range"]) == @ranges
+    end
+
+    test "models may be missing, and an odd name costs only the name", ctx do
+      counts = %{input: 1, cache_write: 2, cache_read: 3, output: 4}
+      span = [from: 0, to: 3_600, bar_seconds: 10]
+      bar = &%{start: &1, harnesses: %{"a" => counts}}
+      names = ["gpt-6.2 <b>", "", "a\nb", "\e[31m", "a\u202Eb", String.duplicate("x", 256)]
+      models = %{"a" => for(name <- names, do: Map.put(counts, :model, name))}
+
+      assert {:ok, %{bars: [%{models: nil}, %{models: %{"a" => models}}]}} =
+               usage_with(ctx, span ++ [bars: [bar.(0), Map.put(bar.(10), :models, models)]])
+
+      assert Enum.map(models, &elem(&1, 0)) == ["gpt-6.2 <b>" | List.duplicate("unknown", 5)]
+      assert Enum.all?(models, fn {_, counts} -> Counts.usage(counts) == 7 end)
     end
 
     test "derived counts leave cache reads out" do
@@ -326,6 +345,11 @@ defmodule RexWeb.TokenUsageClientTest do
             [bars: [%{start: 0.0, harnesses: %{}}]],
             [bars: [%{start: nil, harnesses: %{}}]],
             [bars: [%{start: 0, harnesses: %{"a" => %{zero | output: "1"}}}]],
+            [bars: [Map.put(bar.(0), :models, [])]],
+            [bars: [Map.put(bar.(0), :models, %{"a" => %{}})]],
+            [bars: [Map.put(bar.(0), :models, %{"a" => [zero]})]],
+            [bars: [Map.put(bar.(0), :models, %{"a" => [%{model: "m"}]})]],
+            [bars: [Map.put(bar.(0), :models, %{"A B" => []})]],
             [bars: [bar.(10), bar.(0)]],
             [bars: [bar.(10), bar.(10)]],
             [bars: [bar.(-10)]],

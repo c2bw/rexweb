@@ -109,6 +109,8 @@ defmodule RexWebWeb.TokenUsageDrawer do
               <.total range={@view.range} total={@view.total} missing={@view.missing} />
             </div>
             <.usage_chart
+              id="token-usage-chart"
+              by="harness"
               chart={@view.chart}
               chart_range={@view.chart_range}
               range={@view.range}
@@ -116,6 +118,24 @@ defmodule RexWebWeb.TokenUsageDrawer do
               total={@view.total}
               failing?={@view.chart_failing?}
             />
+            <.usage_chart
+              :if={@view.chart && @view.model_chart}
+              id="token-usage-models"
+              by="model"
+              chart={@view.model_chart}
+              chart_range={@view.chart_range}
+              range={@view.range}
+              loading?={@view.loading?}
+              total={@view.total}
+              failing?={@view.chart_failing?}
+            />
+            <p
+              :if={@view.chart && @view.without_models != []}
+              id="token-usage-without-models"
+              class="rex-text-muted"
+            >
+              {without_models(@view.without_models)}
+            </p>
             <.usage_table :if={@view.rows != []} rows={@view.rows} />
             <.usage_notes :if={@view.notes != []} notes={@view.notes} />
           <% end %>
@@ -124,6 +144,11 @@ defmodule RexWebWeb.TokenUsageDrawer do
     </div>
     """
   end
+
+  defp without_models(hosts),
+    do:
+      "Update token_flow on #{Enum.join(hosts, ", ")} to see the usage by model. " <>
+        "It is too old to report that."
 
   attr :hosts, :list, required: true
   attr :host, :any, required: true

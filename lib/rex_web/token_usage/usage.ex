@@ -4,6 +4,7 @@ defmodule RexWeb.TokenUsage.Usage do
 
   Times are in Unix seconds. The bars are in order and lie within `from` and `to`, where
   `to` is the end of the newest bar. A harness can be missing in a bar.
+  Its `models` are `nil` if this token_flow is too old to report them.
   """
 
   alias RexWeb.TokenUsage.{Counts, Reply}
@@ -24,7 +25,16 @@ defmodule RexWeb.TokenUsage.Usage do
   @enforce_keys [:range, :from, :to, :bar_seconds, :totals, :bars, :readers, :store, :importing?]
   defstruct @enforce_keys
 
-  @type bar :: %{start: integer(), harnesses: Reply.by_harness(Counts.t())}
+  # As token_flow names a model that it doesn't know.
+  @unknown_model "unknown"
+  @max_model_bytes 255
+
+  @type models :: Reply.by_harness([{model :: String.t(), Counts.t()}])
+  @type bar :: %{
+          start: integer(),
+          harnesses: Reply.by_harness(Counts.t()),
+          models: models() | nil
+        }
   @type t :: %__MODULE__{
           range: String.t(),
           from: integer(),
@@ -92,11 +102,40 @@ defmodule RexWeb.TokenUsage.Usage do
   # `earliest` moves on with each bar, so that they are in order and none comes twice.
   defp cast_bars([], _earliest, _latest, acc), do: {:ok, Enum.reverse(acc)}
 
-  defp cast_bars([%{"start" => start, "harnesses" => harnesses} | rest], earliest, latest, acc)
+  defp cast_bars(
+         [%{"start" => start, "harnesses" => harnesses} = bar | rest],
+         earliest,
+         latest,
+         acc
+       )
        when is_integer(start) and start >= earliest and start <= latest do
     with {:ok, harnesses} <- Reply.by_harness(harnesses, &Counts.cast/1),
-         do: cast_bars(rest, start + 1, latest, [%{start: start, harnesses: harnesses} | acc])
+         {:ok, models} <- cast_models(bar["models"]) do
+      bar = %{start: start, harnesses: harnesses, models: models}
+      cast_bars(rest, start + 1, latest, [bar | acc])
+    end
   end
 
   defp cast_bars(_, _, _, _), do: :error
+
+  defp cast_models(nil), do: {:ok, nil}
+  defp cast_models(models), do: Reply.by_harness(models, &cast_model_list(&1, []))
+
+  defp cast_model_list([], acc), do: {:ok, Enum.reverse(acc)}
+
+  defp cast_model_list([%{"model" => model} = counts | rest], acc) when is_binary(model) do
+    with {:ok, counts} <- Counts.cast(counts),
+         do: cast_model_list(rest, [{model_name(model), counts} | acc])
+  end
+
+  defp cast_model_list(_, _), do: :error
+
+  # The name comes from the files of a harness, so an odd one mustn't cost the numbers. It
+  # must not have control characters, or invisible ones that change the direction of text.
+  defp model_name(name) do
+    if name != "" and byte_size(name) <= @max_model_bytes and
+         not String.match?(name, ~r/[\p{C}\p{Zl}\p{Zp}]/u),
+       do: name,
+       else: @unknown_model
+  end
 end

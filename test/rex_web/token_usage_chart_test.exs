@@ -50,7 +50,7 @@ defmodule RexWeb.TokenUsageChartTest do
   test "segments are stacked from the bottom, with gaps, up to the usage" do
     chart = build([[{"claude", 500}, {"codex", 300}, {"agy", 0}, {"pi", 200}], [{"claude", 250}]])
     assert [first, second] = chart.bars
-    assert Enum.map(first.segments, & &1.harness) == ~w(claude codex pi)
+    assert Enum.map(first.segments, & &1.series) == ~w(claude codex pi)
     assert Enum.map(first.segments, & &1.top?) == [false, false, true]
     assert_in_delta drawn(first), chart.height, 0.05
     assert_in_delta drawn(second), chart.height / 4, 0.05
@@ -92,24 +92,100 @@ defmodule RexWeb.TokenUsageChartTest do
   test "a bar that is missing leaves its place empty" do
     [first, _, third] = bars([[{"claude", 1}], [], [{"claude", 1}]])
     chart = Chart.build([first, third], 60)
-    assert [_, %{start: 60, segments: [], all: %{usage: 0}, harnesses: []}, _] = chart.bars
+    assert [_, %{start: 60, segments: [], all: %{usage: 0}, rows: []}, _] = chart.bars
   end
 
   test "one unknown harness has its own name, and several are drawn as Other" do
     chart = build([[{"claude", 1}, {"zed", 1}]])
     assert chart.legend == [{"claude", "Claude"}, {"zed", "zed"}]
-    assert Enum.map(hd(chart.bars).segments, & &1.harness) == ~w(claude zed)
+    assert Enum.map(hd(chart.bars).segments, & &1.series) == ~w(claude zed)
 
     chart =
       build([[{"claude", 2}, {"abc", 1}, {"zed", 1}], [{"claude", 1}, {"abc", 0}, {"zed", 3}]])
 
     assert chart.legend == [{"claude", "Claude"}, {"other", "Other (abc, zed)"}]
     assert [[claude, other], [_, _]] = Enum.map(chart.bars, & &1.segments)
-    assert other.harness == "other"
+    assert other.series == "other"
     assert_in_delta claude.height, other.height, 0.01
     # The tooltip names each of them.
-    assert Enum.map(hd(chart.bars).harnesses, &elem(&1, 0)) == ~w(claude abc zed)
-    assert Enum.map(List.last(chart.bars).harnesses, &elem(&1, 0)) == ~w(claude zed)
+    assert Enum.map(hd(chart.bars).rows, &elem(&1, 0)) == ~w(claude abc zed)
+    assert Enum.map(List.last(chart.bars).rows, &elem(&1, 0)) == ~w(claude zed)
+  end
+
+  # One bar of a minute for each list of `{model, usage}`. A model is of Claude, unless it
+  # says otherwise.
+  defp build_models(list, slots \\ %{}) do
+    bars =
+      for {models, index} <- Enum.with_index(list) do
+        models =
+          Map.new(models, fn
+            {{harness, name}, usage} -> {{harness, name}, counts(usage)}
+            {name, usage} -> {{"claude", name}, counts(usage)}
+          end)
+
+        %{start: index * 60, models: models}
+      end
+
+    Chart.build_models(bars, 60, slots)
+  end
+
+  test "models are stacked by their use in the whole timeframe" do
+    {chart, slots} = build_models([[{"a", 1}, {"b", 9}], [{"a", 5}], [], [{"b", 0}]])
+    assert slots == %{1 => {"claude", "b"}, 2 => {"claude", "a"}}
+    assert chart.legend == [{"model-1", "b"}, {"model-2", "a"}]
+    assert chart.totals == %{"model-1" => 9, "model-2" => 6}
+
+    assert [first, second, empty, zero] = chart.bars
+    assert Enum.map(first.segments, & &1.series) == ~w(model-1 model-2)
+    assert Enum.map(first.segments, & &1.top?) == [false, true]
+    assert Enum.map(first.rows, &elem(&1, 1)) == ["b", "a"]
+    assert %{usage: 10, cache_read: 14} = first.all
+    assert_in_delta drawn(first), chart.height, 0.05
+    assert Enum.map(second.segments, & &1.series) == ["model-2"]
+    assert {empty.segments, empty.rows, zero.segments, zero.rows} == {[], [], [], []}
+  end
+
+  test "models beyond the first five are drawn together" do
+    seven = for {name, usage} <- Enum.zip(~w(a b c d e f g), 7..1//-1), do: {name, usage * 10}
+    {chart, _} = build_models([seven, [{"f", 5}]])
+    assert Enum.map(chart.legend, &elem(&1, 1)) == ~w(a b c d e) ++ ["Other (2 models)"]
+    assert chart.totals["other"] == 35
+    [first, second] = chart.bars
+    assert List.last(first.segments).series == "other"
+    assert {"other", "Other (2 models)", %{usage: 30, cache_read: 14}} = List.last(first.rows)
+    assert [%{series: "other"}] = second.segments
+
+    # One is drawn under its own name.
+    {chart, _} = build_models([Enum.take(seven, 6)])
+    assert List.last(chart.legend) == {"other", "f"}
+  end
+
+  test "a model keeps its colour, and a new one takes a free one" do
+    {_, slots} = build_models([[{"a", 5}, {"b", 4}, {"c", 3}]])
+    {chart, slots} = build_models([[{"c", 9}, {"d", 5}, {"a", 1}]], slots)
+    assert chart.legend == [{"model-3", "c"}, {"model-4", "d"}, {"model-1", "a"}]
+
+    # B is remembered as long as there is a colour left.
+    {_, slots} = build_models([[{"e", 1}]], slots)
+    {chart, slots} = build_models([[{"b", 1}]], slots)
+    assert chart.legend == [{"model-2", "b"}]
+
+    six = for name <- ~w(f a b c d), do: {name, 1}
+    {chart, slots} = build_models([six], slots)
+    assert {"model-5", "f"} in chart.legend
+    assert {"model-2", "b"} in chart.legend
+    assert map_size(slots) == 5
+
+    assert build_models([], slots) == {nil, slots}
+    assert build_models([[], [{"a", 0}]], slots) == {nil, slots}
+  end
+
+  test "a model has the name of its harness where its own doesn't tell" do
+    models = [{{"agy", "unknown"}, 4}, {"opus", 3}, {{"codex", "opus"}, 2}, {"haiku", 1}]
+    {chart, _} = build_models([models])
+
+    assert Enum.map(chart.legend, &elem(&1, 1)) ==
+             ["Unknown (AGY)", "opus (Claude)", "opus (Codex)", "haiku"]
   end
 
   test "the legend leaves out what has no usage, and without any there is no chart" do

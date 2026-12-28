@@ -39,6 +39,8 @@ defmodule RexWeb.TokenUsage.Summary do
   @typedoc "`harnesses` holds every harness of the summary, in the order to show them."
   @type per_harness(value) :: %{all: value, harnesses: [{String.t(), value}]}
 
+  @type model :: {harness :: String.t(), name :: String.t()}
+
   @typedoc "`counted?` says whether another host with the same URL is counted instead."
   @type note ::
           %{
@@ -57,6 +59,8 @@ defmodule RexWeb.TokenUsage.Summary do
           bars: [
             %{start: integer(), all: counts(), harnesses: [{String.t(), counts()}]}
           ],
+          model_bars: [%{start: integer(), models: %{model() => counts()}}],
+          without_models: [host :: String.t()],
           bar_seconds: pos_integer() | nil,
           rates: per_harness(Now.rate()) | nil,
           notes: [note()],
@@ -75,6 +79,9 @@ defmodule RexWeb.TokenUsage.Summary do
   that are left out, but `totals` has them. If its newest bar is more than one bar and at
   least two minutes away from those of most others, it gets a note. With two hosts both do,
   as nobody knows which is right.
+
+  `model_bars` has the same bars by model. `without_models` are the hosts whose token_flow
+  is too old to report models, so that their usage is missing there.
   """
   @spec combine(by_host(Usage.t()), :all | String.t()) :: t()
   def combine(by_host, which) do
@@ -89,6 +96,13 @@ defmodule RexWeb.TokenUsage.Summary do
     %{
       totals: unless(usages == [], do: usages |> Enum.map(& &1.totals) |> sum_counts(harnesses)),
       bars: if(chart, do: bars(chart, harnesses), else: []),
+      model_bars: if(chart, do: model_bars(chart), else: []),
+      without_models:
+        for(
+          {_, %{result: {:ok, usage}, name: name}} <- groups,
+          Enum.any?(usage.bars, &is_nil(&1.models)),
+          do: name
+        ),
       bar_seconds: chart && chart.bar_seconds,
       rates: sum_rates(rates, harnesses),
       notes:
@@ -218,15 +232,28 @@ defmodule RexWeb.TokenUsage.Summary do
 
   defp newest(usage), do: List.last(usage.bars).start
 
-  defp bars(%{first: first, last: last, bar_seconds: bar} = chart, harnesses) do
+  defp bars(chart, harnesses) do
+    for {start, bars} <- bars_by_start(chart),
+        do: bars |> Enum.map(& &1.harnesses) |> sum_counts(harnesses) |> Map.put(:start, start)
+  end
+
+  defp model_bars(chart) do
+    for {start, bars} <- bars_by_start(chart) do
+      models =
+        for bar <- bars, {harness, models} <- bar.models || %{}, {name, counts} <- models do
+          {{harness, name}, shown_counts(counts)}
+        end
+
+      %{start: start, models: sum_by_key(models)}
+    end
+  end
+
+  defp bars_by_start(%{first: first, last: last, bar_seconds: bar} = chart) do
     chart.usages
     |> Enum.flat_map(& &1.bars)
     |> Enum.filter(&(&1.start in first..last//bar))
-    |> Enum.group_by(& &1.start, & &1.harnesses)
+    |> Enum.group_by(& &1.start)
     |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.map(fn {start, counts} ->
-      counts |> sum_counts(harnesses) |> Map.put(:start, start)
-    end)
   end
 
   # Whether it is away from more of the others than it is close to.
@@ -241,14 +268,16 @@ defmodule RexWeb.TokenUsage.Summary do
   end
 
   defp sum_counts(maps, harnesses) do
-    sum(maps, harnesses, @no_counts, fn %Counts{} = counts ->
-      %{
-        new_input: Counts.new_input(counts),
-        output: counts.output,
-        cache_read: counts.cache_read,
-        usage: Counts.usage(counts)
-      }
-    end)
+    sum(maps, harnesses, @no_counts, &shown_counts/1)
+  end
+
+  defp shown_counts(%Counts{} = counts) do
+    %{
+      new_input: Counts.new_input(counts),
+      output: counts.output,
+      cache_read: counts.cache_read,
+      usage: Counts.usage(counts)
+    }
   end
 
   defp sum_rates([], _harnesses), do: nil
@@ -256,12 +285,7 @@ defmodule RexWeb.TokenUsage.Summary do
 
   defp sum(maps, harnesses, zero, to_map) do
     by_harness =
-      maps
-      |> Enum.concat()
-      |> Enum.reduce(%{}, fn {harness, value}, acc ->
-        value = to_map.(value)
-        Map.update(acc, harness, value, &add(&1, value))
-      end)
+      sum_by_key(for map <- maps, {harness, value} <- map, do: {harness, to_map.(value)})
 
     %{
       all: by_harness |> Map.values() |> Enum.reduce(zero, &add/2),
@@ -269,7 +293,17 @@ defmodule RexWeb.TokenUsage.Summary do
     }
   end
 
-  defp add(a, b), do: Map.merge(a, b, fn _key, x, y -> x + y end)
+  @doc false
+  @spec sum_by_key([{key, map()}]) :: %{key => map()} when key: term()
+  def sum_by_key(pairs) do
+    Enum.reduce(pairs, %{}, fn {key, value}, acc ->
+      Map.update(acc, key, value, &add(&1, value))
+    end)
+  end
+
+  @doc false
+  @spec add(map(), map()) :: map()
+  def add(a, b), do: Map.merge(a, b, fn _key, x, y -> x + y end)
 
   # `counted` is the host of the same URL that is counted, or `nil`.
   defp notes(%{result: {:ok, usage}, name: name} = entry, entry, chart) do

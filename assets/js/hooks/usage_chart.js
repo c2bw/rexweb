@@ -147,7 +147,7 @@ export const UsageChartHook = {
       this.state.dismiss();
       this.render();
     });
-    this.el.querySelector("#token-usage-tooltip").append(this.tip);
+    this.el.querySelector("[data-usage-tooltip]").append(this.tip);
 
     this.onPointer = (event) => {
       const plot = event.target.closest?.("[data-usage-plot]");
@@ -286,10 +286,10 @@ export const UsageChartHook = {
   fill(bar) {
     const details = JSON.parse(bar.dataset.details);
     const rows = element("dl");
-    for (const [harness, name, usage] of details.rows) {
+    for (const [series, name, usage] of details.rows) {
       const label = element("dt");
       const mark = element("span", "", "rex-usage-mark");
-      mark.dataset.usageHarness = harness;
+      mark.dataset.usageSeries = series;
       label.append(mark, name);
       rows.append(label, element("dd", usage));
     }
