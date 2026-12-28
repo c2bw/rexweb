@@ -39,15 +39,70 @@ export function placeTooltip(bar, tip, bounds) {
 
 /** `kind` is "second", "minute" or "hour". Without a time zone it is that of the browser. */
 export function timeFormatter(kind, locale, timeZone) {
-  const clock = { hour: "numeric", minute: "2-digit", timeZone };
+  const formatter = (options) => new Intl.DateTimeFormat(locale, { timeZone, ...options });
+  // With "numeric", some languages write "2:00" but "Mon, 02:00".
+  const { hourCycle } = formatter({ hour: "numeric" }).resolvedOptions();
+  const clock = { hour: hourCycle.startsWith("h2") ? "2-digit" : "numeric", minute: "2-digit" };
   if (kind === "second") clock.second = "2-digit";
-  const time = new Intl.DateTimeFormat(locale, clock);
   // These go back a day, so the tooltip names it.
-  const start = kind === "hour" ? new Intl.DateTimeFormat(locale, { weekday: "short", ...clock }) : time;
+  const day = kind === "hour" ? { weekday: "short" } : {};
+  const time = formatter(clock);
+  const start = formatter({ ...day, ...clock });
+  // Where the clocks change, "02:00 – 02:00" would be an hour.
+  const zone = { timeZoneName: "short" };
+  const [zonedStart, zonedTime] = [formatter({ ...day, ...clock, ...zone }), formatter({ ...clock, ...zone })];
+  const offsets = formatter({ timeZoneName: "longOffset" });
+  const offset = (date) => offsets.formatToParts(date).find(({ type }) => type === "timeZoneName").value;
   return {
     time: (iso) => time.format(new Date(iso)),
-    span: (from, to) => `${start.format(new Date(from))} – ${time.format(new Date(to))}`,
+    span: (...ends) => {
+      const [from, to] = ends.map((iso) => new Date(iso));
+      return offset(from) === offset(to)
+        ? `${start.format(from)} – ${time.format(to)}`
+        : `${zonedStart.format(from)} – ${zonedTime.format(to)}`;
+    },
   };
+}
+
+/**
+ * Which bar has the tooltip: the one under the pointer, else the focused one. Bars are
+ * known by their time.
+ */
+export class TooltipState {
+  pointed = null;
+  focused = null;
+  // What Escape closed. Each stays closed until its pointer or focus moves.
+  #dismissed = { pointed: null, focused: null };
+
+  get shown() {
+    const by = this.pointed === null ? "focused" : "pointed";
+    return this[by] === this.#dismissed[by] ? null : this[by];
+  }
+
+  point(start) {
+    if (start === this.pointed) return;
+    this.pointed = start;
+    this.#dismissed.pointed = null;
+  }
+
+  focus(start) {
+    this.focused = start;
+  }
+
+  blur() {
+    this.focused = null;
+    this.#dismissed.focused = null;
+  }
+
+  /** A key moves the focus, so the pointer no longer counts. */
+  key() {
+    this.point(null);
+    this.#dismissed.focused = null;
+  }
+
+  dismiss() {
+    this.#dismissed = { pointed: this.pointed, focused: this.focused };
+  }
 }
 
 function element(tag, text, className) {
@@ -59,18 +114,14 @@ function element(tag, text, className) {
 
 export const UsageChartHook = {
   mounted() {
-    // Times of bars, such as the one under the pointer.
-    this.pointed = null;
-    this.focused = null;
-    this.dismissed = null;
+    this.state = new TooltipState();
     this.range = this.el.dataset.range;
 
     this.tip = element("div", "", "rex-usage-tooltip");
     this.tip.hidden = true;
     // The first Escape clicks this, see `KeymapHook`.
     this.tip.addEventListener("click", () => {
-      this.dismissed = this.shown();
-      this.pointed = null;
+      this.state.dismiss();
       this.render();
     });
     this.el.querySelector("#token-usage-tooltip").append(this.tip);
@@ -99,12 +150,11 @@ export const UsageChartHook = {
     this.onFocusIn = (event) => {
       const bar = event.target.closest?.("[data-usage-bar]");
       if (!bar) return;
-      this.focused = bar.dataset.start;
+      this.state.focus(bar.dataset.start);
       this.render();
     };
     this.onFocusOut = () => {
-      this.focused = null;
-      this.dismissed = null;
+      this.state.blur();
       this.render();
     };
     this.onKeyDown = (event) => {
@@ -114,8 +164,7 @@ export const UsageChartHook = {
       const next = nextBar(event, index, bars.length);
       if (next === null) return;
       event.preventDefault();
-      this.pointed = null;
-      this.dismissed = null;
+      this.state.key();
       bars[next].focus({ preventScroll: true });
       this.render();
     };
@@ -137,13 +186,13 @@ export const UsageChartHook = {
   },
 
   beforeUpdate() {
-    this.focusedBefore = this.el.contains(document.activeElement) ? this.focused : null;
+    this.focusedBefore = this.el.contains(document.activeElement) ? this.state.focused : null;
   },
 
   updated() {
     if (this.el.dataset.range !== this.range) {
       this.range = this.el.dataset.range;
-      this.pointed = null;
+      this.state.point(null);
       this.focusedBefore = null;
     }
     this.localize();
@@ -151,7 +200,7 @@ export const UsageChartHook = {
       // The oldest bar leaves the chart when a new one begins.
       const bar = this.bar(this.focusedBefore) || this.bars()[0];
       if (bar && bar !== document.activeElement) bar.focus({ preventScroll: true });
-      this.focused = bar && document.activeElement === bar ? bar.dataset.start : null;
+      this.state.focus(bar && document.activeElement === bar ? bar.dataset.start : null);
     }
     this.focusedBefore = null;
     this.render();
@@ -172,16 +221,9 @@ export const UsageChartHook = {
     return this.bars().find((bar) => bar.dataset.start === start);
   },
 
-  shown() {
-    const start = this.pointed ?? this.focused;
-    return start === this.dismissed ? null : start;
-  },
-
   point(start) {
-    if (start === this.pointed) return;
-    // Once the pointer was elsewhere, the dismissed bar shows its tooltip again.
-    if (start !== this.dismissed) this.dismissed = null;
-    this.pointed = start;
+    if (start === this.state.pointed) return;
+    this.state.point(start);
     this.render();
   },
 
@@ -204,9 +246,9 @@ export const UsageChartHook = {
 
   render() {
     const bars = this.bars();
-    const start = this.shown();
+    const start = this.state.shown;
     const shown = bars.find((bar) => bar.dataset.start === start && !bar.closest("[inert]"));
-    const stop = bars.find((bar) => bar.dataset.start === this.focused) || bars.at(-1);
+    const stop = bars.find((bar) => bar.dataset.start === this.state.focused) || bars.at(-1);
     for (const bar of bars) {
       bar.setAttribute("tabindex", bar === stop && !bar.closest("[inert]") ? "0" : "-1");
       bar.toggleAttribute("data-active", bar === shown);

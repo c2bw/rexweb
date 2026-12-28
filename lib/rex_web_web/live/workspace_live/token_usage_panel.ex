@@ -22,10 +22,13 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
   @default_range "1h"
   @ranges Usage.ranges()
 
+  @typedoc "Counts or a rate. A number is `nil` where zero may only mean that a reader fails."
+  @type numbers :: %{atom() => number() | nil}
+
   @type row :: %{
           harness: String.t(),
-          rate: RexWeb.TokenUsage.Now.rate() | nil,
-          counts: Summary.counts() | nil,
+          rate: numbers() | nil,
+          counts: numbers() | nil,
           failing?: boolean()
         }
 
@@ -41,14 +44,13 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
               host: :all | String.t(),
               hosts: [{id :: String.t(), name :: String.t()}],
               loading?: boolean(),
-              rate: RexWeb.TokenUsage.Now.rate() | nil,
-              total: Summary.counts() | nil,
+              rate: numbers() | nil,
+              total: numbers() | nil,
               missing: :pending | :incomplete | nil,
               chart: Chart.t() | nil,
               chart_range: String.t(),
               rows: [row()],
-              notes: [Summary.note()],
-              complete?: boolean()
+              notes: [Summary.note()]
             }
 
   def events, do: @events
@@ -178,21 +180,21 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
           harnesses: []
         }
 
-    rows = rows(summary, shown.harnesses)
+    failing = for %{kind: :reader_failing, harness: harness} <- summary.notes, do: harness
+    rows = rows(summary, failing, shown.harnesses)
 
     view = %{
       range: panel.range,
       host: host,
       hosts: hosts,
       loading?: loading?,
-      rate: summary.rates && summary.rates.all,
-      total: summary.totals && summary.totals.all,
+      rate: known(summary.rates && summary.rates.all, failing != []),
+      total: known(summary.totals && summary.totals.all, failing != []),
       missing: summary.totals && missing(notes, summary),
       chart: shown.chart,
       chart_range: shown.range,
       rows: rows,
-      notes: if(loading?, do: notes, else: summary.notes),
-      complete?: summary.complete?
+      notes: if(loading?, do: notes, else: summary.notes)
     }
 
     last = if loading?, do: panel.last, else: %{shown | harnesses: Enum.map(rows, & &1.harness)}
@@ -207,20 +209,18 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
     end)
   end
 
-  # `notes` are those of hosts that aren't pending. A clock that differs changes no total. A
-  # host that doesn't answer may be counted through another one with the same address.
+  # `notes` are those of hosts that aren't pending. A clock that differs changes no total.
   defp missing(notes, %{complete?: complete?}) do
     cond do
       Enum.any?(notes, &(&1.kind in [:reader_failing, :store_failing, :importing])) -> :incomplete
       complete? -> nil
-      Enum.any?(notes, &(&1.kind == :no_answer)) -> :incomplete
+      Enum.any?(notes, &match?(%{counted?: false}, &1)) -> :incomplete
       true -> :pending
     end
   end
 
   # `kept` are the rows from before, which stay while new numbers are loading.
-  defp rows(summary, kept) do
-    failing = for %{kind: :reader_failing, harness: harness} <- summary.notes, do: harness
+  defp rows(summary, failing, kept) do
     counts = by_harness(summary.totals)
     rates = by_harness(summary.rates)
 
@@ -239,8 +239,15 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
         }
       end
 
-    Enum.filter(rows, &(&1.failing? or &1.harness in kept or used?(&1)))
+    for row <- rows, row.failing? or row.harness in kept or used?(row) do
+      %{row | rate: known(row.rate, row.failing?), counts: known(row.counts, row.failing?)}
+    end
   end
+
+  # If a reader fails, zero would look as if nothing was used.
+  defp known(nil, _failing?), do: nil
+  defp known(numbers, false), do: numbers
+  defp known(numbers, true), do: Map.new(numbers, fn {k, n} -> {k, if(n != 0, do: n)} end)
 
   defp by_harness(nil), do: %{}
   defp by_harness(%{harnesses: harnesses}), do: Map.new(harnesses)

@@ -35,8 +35,14 @@ defmodule RexWeb.TokenUsage.Summary do
   @typedoc "`harnesses` holds every harness of the summary, in the order to show them."
   @type per_harness(value) :: %{all: value, harnesses: [{String.t(), value}]}
 
+  @typedoc "`counted?` says whether another host with the same URL is counted instead."
   @type note ::
-          %{kind: :no_answer, host: String.t(), reason: reason() | :pending}
+          %{
+            kind: :no_answer,
+            host: String.t(),
+            reason: reason() | :pending,
+            counted?: boolean()
+          }
           | %{kind: :reader_failing, host: String.t(), harness: String.t(), reason: String.t()}
           | %{kind: :store_failing, host: String.t(), reason: String.t()}
           | %{kind: :importing, host: String.t()}
@@ -69,12 +75,10 @@ defmodule RexWeb.TokenUsage.Summary do
   @spec combine(by_host(Usage.t()), :all | String.t()) :: t()
   def combine(by_host, which) do
     groups = groups(by_host, which)
-    # Of each URL the first host that answered.
-    counted =
-      for group <- groups, entry = Enum.find(group, &match?({:ok, _}, &1.result)), do: entry
-
-    usages = for %{result: {:ok, usage}} <- counted, do: usage
-    rates = present_rates(groups)
+    # Of each URL the first host that answered, or `nil`.
+    groups = for group <- groups, do: {group, Enum.find(group, &match?({:ok, _}, &1.result))}
+    usages = for {_, %{result: {:ok, usage}}} <- groups, do: usage
+    rates = groups |> Enum.map(&elem(&1, 0)) |> present_rates()
     harnesses = harnesses(usages, rates)
     chart = chart(usages)
 
@@ -83,8 +87,10 @@ defmodule RexWeb.TokenUsage.Summary do
       bars: if(chart, do: bars(chart, harnesses), else: []),
       bar_seconds: chart && chart.bar_seconds,
       rates: sum_rates(rates, harnesses),
-      notes: groups |> Enum.concat() |> Enum.flat_map(&notes(&1, &1 in counted, chart)),
-      complete?: length(counted) == length(groups) and (which == :all or groups != [])
+      notes:
+        for({group, counted} <- groups, entry <- group, do: notes(entry, counted, chart))
+        |> Enum.concat(),
+      complete?: length(usages) == length(groups) and (which == :all or groups != [])
     }
   end
 
@@ -235,7 +241,8 @@ defmodule RexWeb.TokenUsage.Summary do
 
   defp add(a, b), do: Map.merge(a, b, fn _key, x, y -> x + y end)
 
-  defp notes(%{result: {:ok, usage}, name: name}, true, chart) do
+  # `counted` is the host of the same URL that is counted, or `nil`.
+  defp notes(%{result: {:ok, usage}, name: name} = entry, entry, chart) do
     readers =
       for {harness, {:failing, reason}} <- Enum.sort(usage.readers),
           do: %{kind: :reader_failing, host: name, harness: harness, reason: reason}
@@ -256,9 +263,10 @@ defmodule RexWeb.TokenUsage.Summary do
   end
 
   # The same token_flow as one that is counted, so it would only repeat its notes.
-  defp notes(%{result: {:ok, _}}, false, _chart), do: []
-  defp notes(%{result: :pending} = entry, _, _), do: [no_answer(entry, :pending)]
-  defp notes(%{result: {:error, reason}} = entry, _, _), do: [no_answer(entry, reason)]
+  defp notes(%{result: {:ok, _}}, _counted, _chart), do: []
 
-  defp no_answer(entry, reason), do: %{kind: :no_answer, host: entry.name, reason: reason}
+  defp notes(%{result: result, name: name}, counted, _chart) do
+    reason = with {:error, reason} <- result, do: reason
+    [%{kind: :no_answer, host: name, reason: reason, counted?: counted != nil}]
+  end
 end

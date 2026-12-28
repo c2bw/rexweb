@@ -9,14 +9,13 @@ defmodule RexWebWeb.TokenUsageNotes do
   @reasons %{"enospc" => "disk full", "eacces" => "no permission", "enoent" => "not found"}
 
   attr :notes, :list, required: true
-  attr :complete?, :boolean, required: true, doc: "whether the usage of all hosts is there"
 
   def usage_notes(assigns) do
     ~H"""
     <section id="token-usage-notes" aria-labelledby="token-usage-notes-heading" class="space-y-1.5">
       <h3 id="token-usage-notes-heading" class="rex-text-muted">Notes</h3>
       <ul class="space-y-1.5 rex-text-secondary">
-        <li :for={line <- lines(@notes, @complete?)} class="break-words">{line}</li>
+        <li :for={line <- lines(@notes)} class="break-words">{line}</li>
       </ul>
       <.open_hosts
         :if={Enum.any?(@notes, &token_needed?/1)}
@@ -38,25 +37,25 @@ defmodule RexWebWeb.TokenUsageNotes do
 
   defp token_needed?(note), do: note[:reason] in [:unauthorized, :token_unreadable]
 
-  defp lines(notes, complete?) do
+  defp lines(notes) do
     {clocks, notes} = Enum.split_with(notes, &(&1.kind == :clock_differs))
-    # Another host with the same address can have answered.
-    missing = if complete?, do: ".", else: ", so its usage is missing."
-    Enum.map(notes, &line(&1, missing)) ++ clock_line(Enum.map(clocks, & &1.host))
+    Enum.map(notes, &line/1) ++ clock_line(Enum.map(clocks, & &1.host))
   end
 
-  defp line(%{kind: :no_answer, host: host, reason: reason}, missing),
-    do: no_answer(reason, host, missing)
+  defp line(%{kind: :no_answer} = note) do
+    missing = if note.counted?, do: ".", else: ", so its usage is missing."
+    no_answer(note.reason, note.host, missing)
+  end
 
-  defp line(%{kind: :reader_failing} = note, _missing) do
+  defp line(%{kind: :reader_failing} = note) do
     harness = Summary.harness_name(note.harness)
     "#{harness} on #{note.host} can't be read (#{reason(note.reason)})."
   end
 
-  defp line(%{kind: :store_failing} = note, _missing),
+  defp line(%{kind: :store_failing} = note),
     do: "token_flow on #{note.host} can't store new counts (#{reason(note.reason)})."
 
-  defp line(%{kind: :importing, host: host}, _missing),
+  defp line(%{kind: :importing, host: host}),
     do: "#{host} is still importing older usage."
 
   defp no_answer(:pending, host, _), do: "Still waiting for the usage of #{host}."

@@ -48,7 +48,9 @@ defmodule RexWebWeb.TokenUsageChart do
     """
   end
 
-  defp nothing(nil), do: "No numbers right now. The notes below say why."
+  defp nothing(total) when total == nil or total.usage == nil,
+    do: "No numbers right now. The notes below say why."
+
   defp nothing(%{usage: 0}), do: "No usage in this timeframe."
   defp nothing(_total), do: "There are no bars for this timeframe."
 

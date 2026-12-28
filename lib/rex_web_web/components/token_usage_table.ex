@@ -33,21 +33,14 @@ defmodule RexWebWeb.TokenUsageTable do
             </th>
             <.number value={row.rate && row.rate.input} />
             <.number value={row.rate && row.rate.output} />
-            <.number value={count(row, :new_input)} />
-            <.number value={count(row, :output)} />
-            <.number value={count(row, :cache_read)} />
+            <.number value={row.counts && row.counts.new_input} />
+            <.number value={row.counts && row.counts.output} />
+            <.number value={row.counts && row.counts.cache_read} />
           </tr>
         </tbody>
       </table>
     </div>
     """
-  end
-
-  # If a harness can't be read, zero would look as if it wasn't used.
-  defp count(%{counts: nil}, _field), do: nil
-
-  defp count(%{counts: counts, failing?: failing?}, field) do
-    if failing? and counts[field] == 0, do: nil, else: counts[field]
   end
 
   attr :value, :any, required: true

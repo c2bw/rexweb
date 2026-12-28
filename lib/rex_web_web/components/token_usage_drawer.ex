@@ -114,7 +114,7 @@ defmodule RexWebWeb.TokenUsageDrawer do
               total={@view.total}
             />
             <.usage_table :if={@view.rows != []} rows={@view.rows} />
-            <.usage_notes :if={@view.notes != []} notes={@view.notes} complete?={@view.complete?} />
+            <.usage_notes :if={@view.notes != []} notes={@view.notes} />
           <% end %>
         </div>
       </div>
@@ -192,23 +192,29 @@ defmodule RexWebWeb.TokenUsageDrawer do
     """
   end
 
-  defp rate(nil, _direction), do: "–"
-  defp rate(rate, direction), do: Format.short(rate[direction])
+  defp rate(rate, direction), do: short(rate && rate[direction])
 
-  defp rate_title(nil, _direction), do: nil
-  defp rate_title(rate, direction), do: "#{Format.exact(rate[direction])} tokens per second"
+  defp rate_title(rate, direction) do
+    value = rate && rate[direction]
+    value && "#{Format.exact(value)} tokens per second"
+  end
+
+  defp short(nil), do: "–"
+  defp short(value), do: Format.short(value)
 
   attr :range, :string, required: true
   attr :total, :any, required: true
   attr :missing, :atom, required: true
 
   defp total(assigns) do
+    assigns = assign(assigns, :usage, assigns.total && assigns.total.usage)
+
     ~H"""
     <section id="token-usage-total" aria-labelledby="token-usage-total-heading" class="min-w-0">
       <h3 id="token-usage-total-heading" class="rex-text-muted">Last {@range}</h3>
       <p class="flex flex-wrap items-baseline gap-x-2">
-        <span class="text-xl font-semibold" title={@total && "#{Format.exact(@total.usage)} tokens"}>
-          {if @total, do: Format.short(@total.usage), else: "–"}
+        <span class="text-xl font-semibold" title={@usage && "#{Format.exact(@usage)} tokens"}>
+          {short(@usage)}
         </span>
         <span class="rex-text-muted">tokens</span>
         <span
@@ -234,12 +240,10 @@ defmodule RexWebWeb.TokenUsageDrawer do
   attr :field, :atom, required: true
 
   defp part(assigns) do
+    assigns = assign(assigns, :value, assigns.total && assigns.total[assigns.field])
+
     ~H"""
-    <span title={@total && Format.exact(@total[@field])}>
-      {if @total,
-        do: Format.short(@total[@field]),
-        else: "–"}
-    </span>
+    <span title={@value && Format.exact(@value)}>{short(@value)}</span>
     """
   end
 end

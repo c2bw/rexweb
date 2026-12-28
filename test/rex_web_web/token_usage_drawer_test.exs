@@ -510,10 +510,55 @@ defmodule RexWebWeb.TokenUsageDrawerTest do
     end
 
     test "a reader that fails never looks like zero", %{conn: conn} do
-      view = open(conn, [{"box", "Build Box", nil}])
+      rates = %{"claude" => rate(151, 28), "agy" => rate(0, 0)}
+      view = open(conn, [{"box", "Build Box", rates}])
       readers = %{"agy" => %{state: "failing", reason: "unexpected_format"}}
       answer(view, "1h", box: usage("1h", %{"claude" => 1, "agy" => 0}, readers: readers))
-      assert text(view, "#{@table} tbody") =~ "AGY incomplete – – – – –"
+
+      assert text(view, "#{@table} tbody") ==
+               "Claude 151 28 60 30 3k AGY incomplete – – – – –"
+
+      assert text(view, "#{@chart} [data-usage-legend]") =~ ~r/^Claude Tokens/
+      refute hd(attributes(view, "[data-usage-bar]", "aria-label")) =~ "AGY"
+
+      # What was counted before is still shown.
+      show(view, [{"box", "Build Box", %{rates | "agy" => rate(3, 0)}}])
+      answer(view, "1h", box: usage("1h", %{"claude" => 1, "agy" => 2}, readers: readers))
+      assert text(view, "#{@table} tbody") =~ "AGY incomplete 3 – 120 60 6k"
+    end
+
+    test "nor do the numbers at the top, if nothing else was used", %{conn: conn} do
+      view = open(conn, [{"box", "Build Box", %{"agy" => rate(0, 0)}}])
+      readers = %{"agy" => %{state: "failing", reason: "unexpected_format"}}
+      answer(view, "1h", box: usage("1h", %{"agy" => 0}, readers: readers))
+      assert text(view, "#token-usage-now") =~ "↑ – ↓ – tok/s"
+      assert text(view, @total) == "Last 1h – tokens Incomplete – new input · – output"
+      assert text(view, @chart) == "No numbers right now. The notes below say why."
+    end
+
+    test "a host is only missing if no other one with its URL answers", %{conn: conn} do
+      rates = %{"claude" => rate(1, 1)}
+      view = open(conn, [])
+      hosts = snapshot([{"a", "A", rates}, {"b", "B", rates}, {"c", "C", rates}])
+      twin = fn host -> if host.id == "b", do: %{host | same_as: "a"}, else: host end
+      hosts = %{hosts | hosts: Enum.map(hosts.hosts, twin)}
+      send(view.pid, {:token_usage_snapshot, hosts})
+
+      good = usage("1h", %{"claude" => 1})
+      answer(view, "1h", a: good, b: {:error, :timeout}, c: {:error, :unreachable})
+
+      assert text(view, "#{@notes} ul") ==
+               "B doesn't answer. C doesn't answer, so its usage is missing."
+
+      # Only C lacks something, and it is just slow.
+      answer(view, "1h", a: good, b: {:error, :timeout}, c: :pending)
+      assert text(view, @total) =~ "Still loading"
+
+      answer(view, "1h", a: {:error, :tls}, b: {:error, :timeout}, c: good)
+
+      assert text(view, "#{@notes} ul") ==
+               "The certificate of A isn't trusted, so its usage is missing. " <>
+                 "B doesn't answer, so its usage is missing."
     end
 
     test "name all hosts whose clocks differ in one line", %{conn: conn} do

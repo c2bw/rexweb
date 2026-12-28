@@ -295,7 +295,7 @@ defmodule RexWeb.TokenUsageClientTest do
     test "in a field of usage", ctx do
       zero = %{input: 0, cache_write: 0, cache_read: 0, output: 0}
       bar = &%{start: &1, harnesses: %{"a" => zero}}
-      span = [from: 0, to: 10_000, bar_seconds: 10]
+      span = [from: 0, to: 3_600, bar_seconds: 10]
 
       assert {:ok, _} = usage_with(ctx, span ++ [bars: [bar.(0), bar.(10)]])
 
@@ -303,12 +303,12 @@ defmodule RexWeb.TokenUsageClientTest do
             [range: "6h"],
             [range: nil],
             [from: "0"],
-            [from: 10_000],
-            [to: 1.0],
+            [from: 3_600],
+            [to: 3_600.0],
             [bar_seconds: 0],
             [bar_seconds: -10],
             [bar_seconds: 10.0],
-            [bar_seconds: 10_001],
+            [bar_seconds: 3_601],
             [totals: nil],
             [totals: %{"a" => %{zero | input: -1}}],
             [totals: %{"a" => %{zero | cache_read: 1.0}}],
@@ -325,8 +325,13 @@ defmodule RexWeb.TokenUsageClientTest do
             [bars: [bar.(10), bar.(0)]],
             [bars: [bar.(10), bar.(10)]],
             [bars: [bar.(-10)]],
-            [bars: [bar.(10_000)]],
-            [bars: Enum.map(0..400, bar)]
+            [bars: [bar.(3_600)]],
+            # The bar would end after `to`.
+            [bars: [bar.(3_595)]],
+            [bars: Enum.map(0..400, bar)],
+            # Far too long or short for an hour.
+            [to: 36_000],
+            [to: 300]
           ] do
         changes = Keyword.merge(span ++ [bars: []], changes)
         assert {changes, {:error, :not_token_flow}} == {changes, usage_with(ctx, changes)}
@@ -335,6 +340,32 @@ defmodule RexWeb.TokenUsageClientTest do
       for key <- [:range, :from, :to, :bar_seconds, :totals, :bars, :readers, :store, :importing] do
         FakeTokenFlow.reply(ctx.fake, "1h", Map.delete(FakeTokenFlow.usage("1h"), key))
         assert {key, {:error, :not_token_flow}} == {key, usage(ctx.settings, "1h")}
+      end
+    end
+
+    test "in the times of usage, for every range" do
+      last = 253_402_300_799
+
+      for range <- @ranges do
+        good = range |> FakeTokenFlow.usage() |> Jason.encode!() |> Jason.decode!()
+        %{"from" => from, "to" => to} = good
+        span = to - from
+
+        shift = fn by ->
+          bars = Enum.map(good["bars"], &%{&1 | "start" => &1["start"] + by})
+          %{good | "from" => from + by, "to" => to + by, "bars" => bars}
+        end
+
+        # A clock that is wrong is no reason to refuse it, as long as the times exist.
+        for by <- [0, -to, last - to], do: assert({:ok, _} = Usage.cast(shift.(by), range))
+        assert Usage.cast(shift.(last - to + 1), range) == :error
+
+        # The end of the newest bar is no time any more.
+        late = %{shift.(last - to + 1) | "to" => last}
+        assert Usage.cast(late, range) == :error
+
+        assert Usage.cast(%{good | "from" => from - 2 * span}, range) == :error
+        assert Usage.cast(%{good | "bars" => [], "from" => to - div(span, 3)}, range) == :error
       end
     end
 

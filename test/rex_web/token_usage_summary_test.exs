@@ -218,8 +218,8 @@ defmodule RexWeb.TokenUsageSummaryTest do
              %{kind: :reader_failing, host: "A", harness: "claude", reason: "unexpected_format"},
              %{kind: :store_failing, host: "A", reason: "enospc"},
              %{kind: :importing, host: "A"},
-             %{kind: :no_answer, host: "B", reason: :unauthorized},
-             %{kind: :no_answer, host: "C", reason: :pending}
+             %{kind: :no_answer, host: "B", reason: :unauthorized, counted?: false},
+             %{kind: :no_answer, host: "C", reason: :pending, counted?: false}
            ]
 
     refute summary.complete?
@@ -249,8 +249,14 @@ defmodule RexWeb.TokenUsageSummaryTest do
     assert summary.complete?
 
     assert summary.notes == [
-             %{kind: :no_answer, host: "A", reason: :unauthorized},
+             %{kind: :no_answer, host: "A", reason: :unauthorized, counted?: true},
              %{kind: :importing, host: "B"}
            ]
+
+    # Another URL changes nothing for A, but on its own A has no numbers.
+    summary = by_host |> Map.put("c", host("C", {:error, :timeout})) |> Summary.combine(:all)
+    refute summary.complete?
+    assert [%{host: "A", counted?: true}, _, %{host: "C", counted?: false}] = summary.notes
+    assert [%{host: "A", counted?: false}] = Summary.combine(by_host, "a").notes
   end
 end

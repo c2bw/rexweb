@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { barAt, nextBar, placeTooltip, timeFormatter } from "./usage_chart.js";
+import { barAt, nextBar, placeTooltip, timeFormatter, TooltipState } from "./usage_chart.js";
 
 test("arrow keys, Home and End move between bars and stop at the ends", () => {
   assert.equal(nextBar({ key: "ArrowLeft" }, 5, 30), 4);
@@ -65,4 +65,70 @@ test("times are in the time zone and language of the browser", () => {
   assert.match(berlin("hour").span("2026-12-28T13:00:00Z", "2026-12-28T14:00:00Z"), /^Mo\.?, 14:00 – 15:00$/);
   const kolkata = timeFormatter("minute", "en-US", "Asia/Kolkata");
   assert.equal(plain(kolkata.span(start, stop)), "6:50 PM – 6:52 PM");
+});
+
+test("the zone is named when the clocks change within a bar, with one hour format", () => {
+  const plain = (text) => text.replace(/\s/g, " ").replace("So.,", "So,");
+  const berlin = (kind) => timeFormatter(kind, "de-DE", "Europe/Berlin");
+  const span = (format, from, to) => plain(format.span(from, to));
+  // The hour from 2 to 3 comes twice.
+  const autumn = (hour, minute = "00") => `2026-10-25T${hour}:${minute}:00Z`;
+  assert.equal(span(berlin("hour"), autumn("00"), autumn("01")), "So, 02:00 MESZ – 02:00 MEZ");
+  assert.equal(span(berlin("minute"), autumn("00", "58"), autumn("01")), "02:58 MESZ – 02:00 MEZ");
+  assert.equal(span(berlin("second"), autumn("00", "59"), autumn("01")), "02:59:00 MESZ – 02:00:00 MEZ");
+  assert.equal(span(berlin("hour"), autumn("01"), autumn("02")), "So, 02:00 – 03:00");
+  assert.equal(span(berlin("hour"), "2026-03-29T00:00:00Z", "2026-03-29T01:00:00Z"), "So, 01:00 MEZ – 03:00 MESZ");
+  assert.equal(berlin("minute").time(autumn("08")), "09:00");
+
+  const english = timeFormatter("hour", "en-US", "America/New_York");
+  assert.match(span(english, "2026-11-01T05:00:00Z", "2026-11-01T06:00:00Z"), /^Sun,? 1:00 AM EDT – 1:00 AM EST$/);
+  assert.match(span(english, "2026-11-01T06:00:00Z", "2026-11-01T07:00:00Z"), /^Sun,? 1:00 AM – 2:00 AM$/);
+});
+
+test("the tooltip belongs to the pointer's bar, else to the focused one", () => {
+  const state = new TooltipState();
+  assert.equal(state.shown, null);
+  state.focus("a");
+  assert.equal(state.shown, "a");
+  state.point("b");
+  assert.equal(state.shown, "b");
+  state.point(null);
+  assert.equal(state.shown, "a");
+  state.blur();
+  assert.equal(state.shown, null);
+});
+
+test("Escape closes the tooltip of the pointer and of the focus", () => {
+  const dismissed = () => {
+    const state = new TooltipState();
+    state.focus("a");
+    state.point("b");
+    state.dismiss();
+    assert.equal(state.shown, null);
+    return state;
+  };
+
+  // The pointer still moves within its bar, then goes to another one and away.
+  let state = dismissed();
+  state.point("b");
+  assert.equal(state.shown, null);
+  state.point("c");
+  assert.equal(state.shown, "c");
+  state.point("b");
+  assert.equal(state.shown, "b");
+  state.point(null);
+  assert.equal(state.shown, null);
+
+  // A key brings back the tooltip of the focus.
+  state = dismissed();
+  state.key();
+  assert.equal(state.shown, "a");
+
+  // So does a new focus, but leaving the chart doesn't open that of the pointer.
+  state = dismissed();
+  state.blur();
+  assert.equal(state.shown, null);
+  state.point(null);
+  state.focus("a");
+  assert.equal(state.shown, "a");
 });

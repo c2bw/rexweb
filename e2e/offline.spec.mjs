@@ -1029,6 +1029,19 @@ test("draws the usage chart, with a tooltip for mouse, touch and keyboard", asyn
     await expect(tooltip).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(tooltip).toBeHidden();
+
+    // It closes the tooltip of the mouse without going back to that of the focus.
+    await page.keyboard.press("ArrowLeft");
+    await expect(tooltip).toBeVisible();
+    const plotBox = await plot.boundingBox();
+    await page.mouse.move(plotBox.x + 5, plotBox.y + 12);
+    await expect(tooltip.locator("p")).not.toHaveText(span);
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toBeHidden();
+    await page.mouse.move(plotBox.x + 5, plotBox.y - 60);
+    await expect(tooltip).toBeHidden();
+    expect(await focused()).toBe(start);
+
     await page.keyboard.press("Escape");
     await expect(drawer).toHaveCount(0);
 
