@@ -829,13 +829,60 @@ test("keeps a typed token_flow token only in its field", async ({ page }) => {
   }
 });
 
-test("shows a host's token usage from setup until its token_flow stops, beside a terminal that stays", async ({ page }) => {
+// The server and its settings are shared by all tests.
+async function resetTokenUsage(page) {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/");
+  if (new URL(page.url()).pathname === "/login") await login(page);
+  await expect(page.locator("[data-phx-main].phx-connected")).toHaveCount(1);
+
+  // The timeframe can only be changed while a host is set up.
+  const button = page.locator("#open-token-usage");
+  if (await button.count()) {
+    await button.click();
+    const drawer = page.getByRole("dialog", { name: "Token usage" });
+    await drawer.getByText("1h", { exact: true }).click();
+    await expect(drawer.locator("#token-usage-chart")).toHaveAttribute("data-range", "1h");
+    await drawer.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(drawer).toHaveCount(0);
+  }
+
+  await page.getByTestId("open-activity-btn").click();
+  await expect(page.getByTestId("host-item-local")).toBeVisible();
+  page.on("dialog", (dialog) => dialog.accept());
+  const added = page.getByTestId(/^remove-host-e2e-/);
+  for (let left = await added.count(); left > 0; left--) {
+    await added.first().click();
+    await expect(added).toHaveCount(left - 1);
+  }
+  await page.getByTestId("edit-host-local").click();
+  await expect(page.getByTestId("host-profile-form")).toContainText("Edit Host (local)");
+  const remove = page.getByTestId("host-input-token-flow-remove");
+  if (await remove.count()) await remove.check();
+  await page.getByTestId("save-host-btn").click();
+  await expect(page.getByTestId("host-profile-form")).toHaveCount(0);
+  await expect(button).toHaveCount(0);
+}
+
+// Cleans up also after a failure or timeout. An error here is reported beside the test's own.
+const usageTest = test.extend({
+  tokenFlow: async ({ page }, use) => {
+    const server = createServer();
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    await use(server);
+    server.closeAllConnections();
+    server.close();
+    await resetTokenUsage(page);
+  },
+});
+
+usageTest("shows a host's token usage from setup until its token_flow stops, beside a terminal that stays", async ({ page, tokenFlow }) => {
   // Rates stay for 30 seconds after a host stops answering.
   test.slow();
   const token = "e2e-token-0123456789-0123456789-0123456789";
   const authorizations = [];
   let claude = { input: 151.2, output: 28.5 };
-  const tokenFlow = createServer((request, response) => {
+  tokenFlow.on("request", (request, response) => {
     authorizations.push(request.headers.authorization);
     const { pathname, searchParams } = new URL(request.url, "http://localhost");
     const status = { readers: { claude: { state: "ok" } }, store: { state: "ok" }, importing: false };
@@ -853,7 +900,6 @@ test("shows a host's token usage from setup until its token_flow stops, beside a
   page.on("websocket", (socket) => {
     if (new URL(socket.url()).pathname === "/ws/terminal") terminals.push(socket);
   });
-  await new Promise((done) => tokenFlow.listen(0, "127.0.0.1", done));
   const button = page.getByRole("button", { name: "Token usage:" });
   const drawer = page.getByRole("dialog", { name: "Token usage" });
   const close = drawer.getByRole("button", { name: "Close", exact: true });
@@ -865,122 +911,105 @@ test("shows a host's token usage from setup until its token_flow stops, beside a
     expect(terminals.map((socket) => socket.isClosed())).toEqual([false]);
   };
 
-  try {
-    await login(page);
-    await connected(page);
-    await expect.poll(async () => (await screen(page))?.text).toContain("M6_SNAPSHOT");
-    await undisturbed();
-    await expect(button).toHaveCount(0);
+  await login(page);
+  await connected(page);
+  await expect.poll(async () => (await screen(page))?.text).toContain("M6_SNAPSHOT");
+  await undisturbed();
+  await expect(button).toHaveCount(0);
 
-    // Without a host the palette opens it, and it leads to the hosts.
-    await page.getByTestId("open-palette-btn").click();
-    await page.locator("#command-palette-dialog input").first().fill("token usage");
-    await page.getByText("Open Token Usage").click();
-    await expect(close).toBeFocused();
-    await drawer.getByRole("button", { name: "Open Hosts & Activity" }).click();
-    await expect(drawer).toHaveCount(0);
+  // Without a host the palette opens it, and it leads to the hosts.
+  await page.getByTestId("open-palette-btn").click();
+  await page.locator("#command-palette-dialog input").first().fill("token usage");
+  await page.getByText("Open Token Usage").click();
+  await expect(close).toBeFocused();
+  await drawer.getByRole("button", { name: "Open Hosts & Activity" }).click();
+  await expect(drawer).toHaveCount(0);
 
-    // Set up on the host whose terminal is open.
-    await page.getByTestId("edit-host-local").click();
-    const form = page.getByTestId("host-profile-form");
-    await form.getByLabel("token_flow URL").fill(`http://127.0.0.1:${tokenFlow.address().port}`);
-    await form.getByLabel("Access token").fill(token);
-    await form.getByRole("button", { name: "Test token_flow" }).click();
-    await expect(form.getByRole("status")).toHaveText("✓ Claude");
-    expect(authorizations).toEqual([`Bearer ${token}`]);
-    await form.getByRole("button", { name: "Save Host" }).click();
-    await expect(form).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await undisturbed();
+  // Set up on the host whose terminal is open.
+  await page.getByTestId("edit-host-local").click();
+  const form = page.getByTestId("host-profile-form");
+  await form.getByLabel("token_flow URL").fill(`http://127.0.0.1:${tokenFlow.address().port}`);
+  await form.getByLabel("Access token").fill(token);
+  await form.getByRole("button", { name: "Test token_flow" }).click();
+  await expect(form.getByRole("status")).toHaveText("✓ Claude");
+  expect(authorizations).toEqual([`Bearer ${token}`]);
+  await form.getByRole("button", { name: "Save Host" }).click();
+  await expect(form).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await undisturbed();
 
-    await expect(button).toHaveAccessibleName("Token usage: 171 tokens per second in, 32 out. Open details.");
-    await expect(button).toHaveText(/↑\s*171\s*↓\s*32\s*tok\/s/);
-    await button.click();
-    await expect(drawer).toContainText("Now (last minute)");
-    await expect(close).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect(drawer).toHaveCount(0);
-    await expect(button).toBeFocused();
+  await expect(button).toHaveAccessibleName("Token usage: 171 tokens per second in, 32 out. Open details.");
+  await expect(button).toHaveText(/↑\s*171\s*↓\s*32\s*tok\/s/);
+  await button.click();
+  await expect(drawer).toContainText("Now (last minute)");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+  await expect(button).toBeFocused();
 
-    claude = { input: 12_400, output: 12_400 };
-    await expect(button).toHaveText(/↑\s*12\.4k\s*↓\s*12\.4k/, { timeout: 15_000 });
-    // The backend of this test has no agents, so the pills are put in here, with the classes
-    // that the button gets beside them. A component test checks those.
-    const pillClasses = [
-      null,
-      ["hidden md:inline-flex", "hidden xl:inline"],
-      ["hidden min-[850px]:max-lg:inline-flex xl:inline-flex", "hidden xl:inline"],
-    ];
-    for (const [count, classes] of pillClasses.entries()) {
-      for (const width of [640, 768, 1024, 1280]) {
-        await page.setViewportSize({ width, height: 800 });
-        await page.evaluate(([count, classes]) => {
-          document.querySelector("#test-pills")?.remove();
-          if (!count) return;
-          const button = document.querySelector("#open-token-usage");
-          button.className = button.className.replace(/ hidden .*$/, " " + classes[0]);
-          button.lastElementChild.className = classes[1];
-          const pill = (text) => `<button class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium"><span class="size-1.5 rounded-full"></span>${text}</button>`;
-          button.insertAdjacentHTML("beforebegin",
-            `<div id="test-pills" class="hidden sm:flex items-center gap-1 mr-0.5">${["12 attention", "12 working"].slice(0, count).map(pill).join("")}</div>`);
-        }, [count, classes]);
-        const right = await page.getByTestId("logout-btn").evaluate((el) => el.getBoundingClientRect().right);
-        expect(right, `${count} pills at ${width}`).toBeLessThanOrEqual(width);
-        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-        if (count === 0) {
-          await expect(button).toBeVisible();
-          const [logo, rate] = await Promise.all([page.locator("header img").boundingBox(), button.boundingBox()]);
-          expect(logo.x + logo.width).toBeLessThanOrEqual(rate.x);
-        }
+  claude = { input: 12_400, output: 12_400 };
+  await expect(button).toHaveText(/↑\s*12\.4k\s*↓\s*12\.4k/, { timeout: 15_000 });
+  // The backend of this test has no agents, so the pills are put in here, with the classes
+  // that the button gets beside them. A component test checks those.
+  const pillClasses = [
+    null,
+    ["hidden md:inline-flex", "hidden xl:inline"],
+    ["hidden min-[850px]:max-lg:inline-flex xl:inline-flex", "hidden xl:inline"],
+  ];
+  for (const [count, classes] of pillClasses.entries()) {
+    for (const width of [640, 768, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.evaluate(([count, classes]) => {
+        document.querySelector("#test-pills")?.remove();
+        if (!count) return;
+        const button = document.querySelector("#open-token-usage");
+        button.className = button.className.replace(/ hidden .*$/, " " + classes[0]);
+        button.lastElementChild.className = classes[1];
+        const pill = (text) => `<button class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium"><span class="size-1.5 rounded-full"></span>${text}</button>`;
+        button.insertAdjacentHTML("beforebegin",
+          `<div id="test-pills" class="hidden sm:flex items-center gap-1 mr-0.5">${["12 attention", "12 working"].slice(0, count).map(pill).join("")}</div>`);
+      }, [count, classes]);
+      const right = await page.getByTestId("logout-btn").evaluate((el) => el.getBoundingClientRect().right);
+      expect(right, `${count} pills at ${width}`).toBeLessThanOrEqual(width);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      if (count === 0) {
+        await expect(button).toBeVisible();
+        const [logo, rate] = await Promise.all([page.locator("header img").boundingBox(), button.boundingBox()]);
+        expect(logo.x + logo.width).toBeLessThanOrEqual(rate.x);
       }
     }
-    await page.evaluate(() => document.querySelector("#test-pills").remove());
-
-    await page.setViewportSize({ width: 639, height: 800 });
-    await expect(button).toBeHidden();
-    await undisturbed();
-
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await button.click();
-    const total = page.locator("#token-usage-total");
-    await expect(total).toContainText(/Last 1h\s*1\.5k\s*tokens/);
-    await drawer.getByText("24h", { exact: true }).click();
-    await expect(page.locator("#token-usage-chart")).toHaveAttribute("data-range", "24h");
-    await expect(total).toContainText(/Last 24h\s*36\.5k\s*tokens/);
-
-    tokenFlow.closeAllConnections();
-    tokenFlow.close();
-    await expect(drawer).toContainText("doesn't answer, so its usage is missing.", { timeout: 20_000 });
-    await expect(total).toContainText(/Last 24h\s*–\s*tokens/);
-    await expect(drawer).toContainText("No numbers right now. The notes below say why.");
-    await expect(page.locator("#token-usage-now")).toContainText(/–.*–\s*tok\/s/s, { timeout: 45_000 });
-    // The timeframe is remembered, and other tests expect the first one.
-    await drawer.getByText("1h", { exact: true }).click();
-    await expect(drawer.getByRole("radio", { name: "1h" })).toBeChecked();
-    await close.click();
-    await expect(drawer).toHaveCount(0);
-    await expect(button).toHaveText(/↑\s*–\s*↓\s*–/);
-    await undisturbed();
-  } finally {
-    await page.setViewportSize({ width: 1280, height: 900 });
-    if (await drawer.isVisible()) await close.click({ timeout: 2000 }).catch(() => {});
-    if (!(await page.getByTestId("edit-host-local").isVisible())) {
-      await page.keyboard.press("Escape");
-      await page.getByTestId("open-activity-btn").click({ timeout: 2000 }).catch(() => {});
-    }
-    await page.getByTestId("edit-host-local").click({ timeout: 2000 }).catch(() => {});
-    await page.getByTestId("host-input-token-flow-remove").check({ timeout: 2000 }).catch(() => {});
-    await page.getByTestId("save-host-btn").click({ timeout: 2000 }).catch(() => {});
-    await expect(button).toHaveCount(0);
-    tokenFlow.close();
   }
+  await page.evaluate(() => document.querySelector("#test-pills").remove());
+
+  await page.setViewportSize({ width: 639, height: 800 });
+  await expect(button).toBeHidden();
+  await undisturbed();
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await button.click();
+  const total = page.locator("#token-usage-total");
+  await expect(total).toContainText(/Last 1h\s*1\.5k\s*tokens/);
+  await drawer.getByText("24h", { exact: true }).click();
+  await expect(page.locator("#token-usage-chart")).toHaveAttribute("data-range", "24h");
+  await expect(total).toContainText(/Last 24h\s*36\.5k\s*tokens/);
+
+  tokenFlow.closeAllConnections();
+  tokenFlow.close();
+  await expect(drawer).toContainText("doesn't answer, so its usage is missing.", { timeout: 20_000 });
+  await expect(total).toContainText(/Last 24h\s*–\s*tokens/);
+  await expect(drawer).toContainText("No numbers right now. The notes below say why.");
+  await expect(page.locator("#token-usage-now")).toContainText(/–.*–\s*tok\/s/s, { timeout: 45_000 });
+  await close.click();
+  await expect(drawer).toHaveCount(0);
+  await expect(button).toHaveText(/↑\s*–\s*↓\s*–/);
+  await undisturbed();
 });
 
-test("draws the usage chart, with a tooltip for mouse, touch and keyboard", async ({ page }) => {
+usageTest("draws the usage chart, with a tooltip for mouse, touch and keyboard", async ({ page, tokenFlow }) => {
   // New numbers and a new bar come all the time, as the bars of 5m have ten seconds.
   const counts = (n) => ({ input: n, cache_write: n, cache_read: 100 * n, output: n });
   let used = 1000;
-  const tokenFlow = createServer((request, response) => {
+  tokenFlow.on("request", (request, response) => {
     const now = Math.floor(Date.now() / 1000);
     const { pathname, searchParams } = new URL(request.url, "http://localhost");
     const range = searchParams.get("range");
@@ -999,7 +1028,6 @@ test("draws the usage chart, with a tooltip for mouse, touch and keyboard", asyn
       : { range, from, to: newest + bar, bar_seconds: bar, bars, ...status,
           totals: { claude: counts(used * count), codex: counts(used * 10) } }));
   });
-  await new Promise((done) => tokenFlow.listen(0, "127.0.0.1", done));
   const drawer = page.getByRole("dialog", { name: "Token usage" });
   const bars = page.locator("[data-usage-bar]");
   const tooltip = page.locator(".rex-usage-tooltip");
@@ -1016,129 +1044,118 @@ test("draws the usage chart, with a tooltip for mouse, touch and keyboard", asyn
     return `${time(bar.dataset.start)} – ${time(bar.dataset.stop)}`;
   });
 
-  try {
-    await login(page);
-    await connected(page);
-    await page.getByTestId("open-activity-btn").click();
-    await page.getByTestId("toggle-add-host-btn").click();
-    const form = page.getByTestId("host-profile-form");
-    await form.getByLabel("Connection Kind").selectOption("local_unix");
-    await expect(form.getByLabel("Host ID")).toHaveCount(1);
-    await form.getByLabel("Host ID").fill("e2e-chart");
-    await form.getByLabel("Display Name").fill("Chart");
-    await form.getByLabel("token_flow URL").fill(`http://127.0.0.1:${tokenFlow.address().port}`);
-    await form.getByLabel("Access token").fill("e2e-token-0123456789-0123456789-0123456789");
-    await form.getByLabel("Access token").press("Enter");
-    await expect(form).toHaveCount(0);
-    await page.keyboard.press("Escape");
+  await login(page);
+  await connected(page);
+  await page.getByTestId("open-activity-btn").click();
+  await page.getByTestId("toggle-add-host-btn").click();
+  const form = page.getByTestId("host-profile-form");
+  await form.getByLabel("Connection Kind").selectOption("local_unix");
+  await expect(form.getByLabel("Host ID")).toHaveCount(1);
+  await form.getByLabel("Host ID").fill("e2e-chart");
+  await form.getByLabel("Display Name").fill("Chart");
+  await form.getByLabel("token_flow URL").fill(`http://127.0.0.1:${tokenFlow.address().port}`);
+  await form.getByLabel("Access token").fill("e2e-token-0123456789-0123456789-0123456789");
+  await form.getByLabel("Access token").press("Enter");
+  await expect(form).toHaveCount(0);
+  await page.keyboard.press("Escape");
 
-    await page.locator("#open-token-usage").click();
-    await expect(bars).toHaveCount(30);
-    await drawer.getByText("5m", { exact: true }).click();
-    await expect(page.locator("#token-usage-chart")).toHaveAttribute("data-range", "5m");
-    expect(await bars.first().getAttribute("aria-label")).toContain(`${await localTimes()}: `);
-    await expect(drawer.locator("[data-usage-axis] time").first()).not.toContainText("UTC");
+  await page.locator("#open-token-usage").click();
+  await expect(bars).toHaveCount(30);
+  await drawer.getByText("5m", { exact: true }).click();
+  await expect(page.locator("#token-usage-chart")).toHaveAttribute("data-range", "5m");
+  expect(await bars.first().getAttribute("aria-label")).toContain(`${await localTimes()}: `);
+  await expect(drawer.locator("[data-usage-axis] time").first()).not.toContainText("UTC");
 
-    // The mouse opens it over the whole column, and leaving closes it.
-    const box = await plot.boundingBox();
-    await page.mouse.move(box.x + box.width / 2, box.y + 12);
+  // The mouse opens it over the whole column, and leaving closes it.
+  const box = await plot.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + 12);
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText(/Claude.*Total.*New input.*Output.*Cache reads/);
+  await inDrawer();
+  await page.mouse.move(box.x + box.width / 2, box.y - 60);
+  await expect(tooltip).toBeHidden();
+
+  // With the keyboard there is one tab stop, which starts at the newest bar.
+  await drawer.getByRole("radio", { name: "5m" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(tooltip).toContainText("so far");
+  await page.keyboard.press("Home");
+  await expect(tooltip).toContainText(await localTimes());
+  await inDrawer();
+  await page.keyboard.press("End");
+  for (let i = 0; i < 10; i++) await page.keyboard.press("ArrowLeft");
+  await inDrawer();
+  const focused = () => page.evaluate(() => document.activeElement.dataset.start);
+  const start = await focused();
+  const span = (await tooltip.locator("p").textContent());
+  const usage = await tooltip.locator("dl").first().textContent();
+
+  // Both stay with their bar while new numbers and bars arrive.
+  const newest = await bars.last().getAttribute("data-start");
+  await expect(bars.last()).not.toHaveAttribute("data-start", newest, { timeout: 25_000 });
+  await expect(tooltip.locator("dl").first()).not.toHaveText(usage, { timeout: 15_000 });
+  expect(await focused()).toBe(start);
+  await expect(tooltip.locator("p")).toHaveText(span);
+  await expect(bars.and(page.locator("[tabindex='0']"))).toHaveCount(1);
+
+  // The first Escape closes the tooltip, and the second one the drawer.
+  await page.keyboard.press("Escape");
+  await expect(tooltip).toBeHidden();
+  expect(await focused()).toBe(start);
+  await page.keyboard.press("ArrowRight");
+  await expect(tooltip).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(tooltip).toBeHidden();
+
+  // It closes the tooltip of the mouse without going back to that of the focus.
+  await page.keyboard.press("ArrowLeft");
+  await expect(tooltip).toBeVisible();
+  const plotBox = await plot.boundingBox();
+  await page.mouse.move(plotBox.x + 5, plotBox.y + 12);
+  await expect(tooltip.locator("p")).not.toHaveText(span);
+  await page.keyboard.press("Escape");
+  await expect(tooltip).toBeHidden();
+  await page.mouse.move(plotBox.x + 5, plotBox.y - 60);
+  await expect(tooltip).toBeHidden();
+  expect(await focused()).toBe(start);
+
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+
+  // The timeframe is remembered. A finger opens the tooltip, and elsewhere closes it.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.keyboard.press("Control+Shift+P");
+  await page.locator("#command-palette-dialog input").first().fill("token usage");
+  await page.getByText("Open Token Usage").click();
+  await expect(drawer.getByRole("radio", { name: "5m" })).toBeChecked();
+  await expect(bars).toHaveCount(30);
+  const touch = (locator, x) => locator.evaluate((element, x) => {
+    const { left, top, width } = element.getBoundingClientRect();
+    const at = { bubbles: true, pointerId: 7, pointerType: "touch", clientX: left + x * width, clientY: top + 20 };
+    for (const type of ["pointerdown", "pointerup", "pointerleave"]) element.dispatchEvent(new PointerEvent(type, at));
+  }, x);
+  for (const x of [0.01, 0.25, 0.5, 0.75, 0.99]) {
+    await touch(plot, x);
     await expect(tooltip).toBeVisible();
-    await expect(tooltip).toContainText(/Claude.*Total.*New input.*Output.*Cache reads/);
     await inDrawer();
-    await page.mouse.move(box.x + box.width / 2, box.y - 60);
-    await expect(tooltip).toBeHidden();
-
-    // With the keyboard there is one tab stop, which starts at the newest bar.
-    await drawer.getByRole("radio", { name: "5m" }).focus();
-    await page.keyboard.press("Tab");
-    await expect(tooltip).toContainText("so far");
-    await page.keyboard.press("Home");
-    await expect(tooltip).toContainText(await localTimes());
-    await inDrawer();
-    await page.keyboard.press("End");
-    for (let i = 0; i < 10; i++) await page.keyboard.press("ArrowLeft");
-    await inDrawer();
-    const focused = () => page.evaluate(() => document.activeElement.dataset.start);
-    const start = await focused();
-    const span = (await tooltip.locator("p").textContent());
-    const usage = await tooltip.locator("dl").first().textContent();
-
-    // Both stay with their bar while new numbers and bars arrive.
-    const newest = await bars.last().getAttribute("data-start");
-    await expect(bars.last()).not.toHaveAttribute("data-start", newest, { timeout: 25_000 });
-    await expect(tooltip.locator("dl").first()).not.toHaveText(usage, { timeout: 15_000 });
-    expect(await focused()).toBe(start);
-    await expect(tooltip.locator("p")).toHaveText(span);
-    await expect(bars.and(page.locator("[tabindex='0']"))).toHaveCount(1);
-
-    // The first Escape closes the tooltip, and the second one the drawer.
-    await page.keyboard.press("Escape");
-    await expect(tooltip).toBeHidden();
-    expect(await focused()).toBe(start);
-    await page.keyboard.press("ArrowRight");
-    await expect(tooltip).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(tooltip).toBeHidden();
-
-    // It closes the tooltip of the mouse without going back to that of the focus.
-    await page.keyboard.press("ArrowLeft");
-    await expect(tooltip).toBeVisible();
-    const plotBox = await plot.boundingBox();
-    await page.mouse.move(plotBox.x + 5, plotBox.y + 12);
-    await expect(tooltip.locator("p")).not.toHaveText(span);
-    await page.keyboard.press("Escape");
-    await expect(tooltip).toBeHidden();
-    await page.mouse.move(plotBox.x + 5, plotBox.y - 60);
-    await expect(tooltip).toBeHidden();
-    expect(await focused()).toBe(start);
-
-    await page.keyboard.press("Escape");
-    await expect(drawer).toHaveCount(0);
-
-    // The timeframe is remembered. A finger opens the tooltip, and elsewhere closes it.
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.keyboard.press("Control+Shift+P");
-    await page.locator("#command-palette-dialog input").first().fill("token usage");
-    await page.getByText("Open Token Usage").click();
-    await expect(drawer.getByRole("radio", { name: "5m" })).toBeChecked();
-    await expect(bars).toHaveCount(30);
-    const touch = (locator, x) => locator.evaluate((element, x) => {
-      const { left, top, width } = element.getBoundingClientRect();
-      const at = { bubbles: true, pointerId: 7, pointerType: "touch", clientX: left + x * width, clientY: top + 20 };
-      for (const type of ["pointerdown", "pointerup", "pointerleave"]) element.dispatchEvent(new PointerEvent(type, at));
-    }, x);
-    for (const x of [0.01, 0.25, 0.5, 0.75, 0.99]) {
-      await touch(plot, x);
-      await expect(tooltip).toBeVisible();
-      await inDrawer();
-    }
-    await touch(drawer.locator("h2"), 0.5);
-    await expect(tooltip).toBeHidden();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
-
-    await drawer.getByText("7d", { exact: true }).click();
-    await expect(bars).toHaveCount(28);
-    await expect(drawer).toContainText("UTC days");
-    expect(await bars.first().getAttribute("aria-label")).toMatch(/^\w{3} \d+, \d\d:00 – \d\d:00 UTC: /);
-
-    // Without a chart the timeframes are the last tab stop.
-    used = 0;
-    await drawer.getByText("1h", { exact: true }).click();
-    await expect(drawer).toContainText("No usage in this timeframe.");
-    await drawer.getByRole("radio", { name: "1h" }).focus();
-    await page.keyboard.press("Tab");
-    await expect(drawer.getByRole("button", { name: "Close", exact: true })).toBeFocused();
-    await expect(page.getByTestId(/^pane-status-/).first()).toHaveText("Connected");
-  } finally {
-    await page.setViewportSize({ width: 1280, height: 900 });
-    page.once("dialog", (dialog) => dialog.accept());
-    if (await drawer.isVisible()) await drawer.getByRole("button", { name: "Close", exact: true }).click();
-    await page.getByTestId("open-activity-btn").click({ timeout: 2000 }).catch(() => {});
-    await page.getByTestId("remove-host-e2e-chart").click({ timeout: 2000 }).catch(() => {});
-    await expect(page.locator("#open-token-usage")).toHaveCount(0);
-    tokenFlow.closeAllConnections();
-    tokenFlow.close();
   }
+  await touch(drawer.locator("h2"), 0.5);
+  await expect(tooltip).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+
+  await drawer.getByText("7d", { exact: true }).click();
+  await expect(bars).toHaveCount(28);
+  await expect(drawer).toContainText("UTC days");
+  expect(await bars.first().getAttribute("aria-label")).toMatch(/^\w{3} \d+, \d\d:00 – \d\d:00 UTC: /);
+
+  // Without a chart the timeframes are the last tab stop.
+  used = 0;
+  await drawer.getByText("1h", { exact: true }).click();
+  await expect(drawer).toContainText("No usage in this timeframe.");
+  await drawer.getByRole("radio", { name: "1h" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(drawer.getByRole("button", { name: "Close", exact: true })).toBeFocused();
+  await expect(page.getByTestId(/^pane-status-/).first()).toHaveText("Connected");
 });
 
 test("interactive UI panels: hosts/activity drawer, forwards/downloads, and mobile toolbar", async ({ page }) => {
