@@ -36,6 +36,13 @@ Native `https://`/Tailscale Rex transport in `rex_ex` remains gated (see [ADR 00
 1. **SSH tunnel (recommended):** `ssh -L 4000:127.0.0.1:4000 user@rex-host` and browse `http://127.0.0.1:4000`.
 2. **Private HTTPS reverse proxy:** Terminate TLS on a trusted private reverse proxy (e.g., Tailscale/WireGuard), forward WebSocket upgrades for `/live/websocket` and `/ws/terminal`, set `REXWEB_ALLOWED_ORIGINS=https://rex.private.example`, and set `REXWEB_SECURE_COOKIES=true`.
 
+## Token Usage Tokens and `SECRET_KEY_BASE`
+
+The token_flow access tokens typed in **Hosts & Activity** are stored encrypted with a key derived from `SECRET_KEY_BASE`.
+
+- **After a change of `SECRET_KEY_BASE`** RexWeb starts as usual, but can't read those tokens. The URLs stay. Edit each such host, enter its token again and save. Tokens that the hosts config file names are read from their files and are not affected.
+- **Backups:** A backup of the database is only useful for these tokens together with the same `SECRET_KEY_BASE`. Keep a copy of the key, but not beside the database backup: who has both can read the tokens.
+
 ## Upgrades and Rollback
 
 1. Build the new release: `MIX_ENV=prod mix assets.deploy && MIX_ENV=prod mix release --overwrite`.

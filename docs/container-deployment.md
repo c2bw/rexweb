@@ -54,11 +54,106 @@ Invalid entries, duplicate IDs, inline private keys/passwords, or unknown/disabl
       "ssh_port": 22,
       "remote_socket_path": "/run/user/1000/rex/rex.sock",
       "identity_file": "/run/secrets/build_id_ed25519",
-      "known_hosts_path": "/var/lib/rexweb/known_hosts"
+      "known_hosts_path": "/var/lib/rexweb/known_hosts",
+      "token_flow_url": "https://tokens.build.internal",
+      "token_flow_token_file": "/run/keys/token_flow_build"
     }
   ]
 }
 ```
+
+`token_flow_url` and `token_flow_token_file` are optional and only work together, see [Token usage](#token-usage).
+
+## Token usage
+
+RexWeb can show the [token usage](../README.md#token-usage) that a token_flow reports for a host. Enter its URL and token in **Hosts & Activity**, or set both fields of the host in the config file:
+
+| Field | Meaning |
+| --- | --- |
+| `token_flow_url` | Address of that host's token_flow, `http` or `https` |
+| `token_flow_token_file` | Absolute path, in RexWeb's container, of a file that holds its access token (32 to 512 characters, without spaces) |
+
+RexWeb reads the file when it starts, and does not start if a field or the file is missing or bad. Such settings can't be edited in the browser. After the token changes, mount a fresh copy and recreate the container.
+
+### Token and config file
+
+token_flow keeps its token readable for its own user only. Give RexWeb a private copy that its UID can read: `10001:10001` with the remote example, your `REXWEB_UID:REXWEB_GID` with the local one.
+
+```sh
+install -m 0400 /path/to/token_flow/secrets/token secrets/token_flow_build
+sudo chown 10001:10001 secrets/token_flow_build
+```
+
+```yaml
+# compose.override.yml (add to the one you have, if any)
+services:
+  rexweb:
+    environment:
+      REXWEB_HOSTS_CONFIG: /run/config/hosts.json
+    volumes:
+      - type: bind
+        source: ./hosts.json
+        target: /run/config/hosts.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./secrets/token_flow_build
+        target: /run/keys/token_flow_build
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+`hosts.json` must be readable by that UID too. A token typed in the browser needs neither file.
+
+### Reaching token_flow from the container
+
+Inside RexWeb's container, `127.0.0.1` is that container itself, not your machine. The address `http://127.0.0.1:4100`, where token_flow publishes by default, therefore doesn't work.
+
+**token_flow on the same machine:** put both containers on a Docker network of their own and use token_flow's service name. Nothing more has to be published. Create the network once:
+
+```sh
+docker network create token-usage
+```
+
+Add this next to token_flow's `compose.yml`:
+
+```yaml
+# compose.override.yml of token_flow
+services:
+  token_flow:
+    networks: [default, usage]
+networks:
+  usage:
+    name: token-usage
+    external: true
+```
+
+and this to RexWeb's override:
+
+```yaml
+# compose.override.yml of RexWeb
+services:
+  rexweb:
+    networks: [default, usage]
+networks:
+  usage:
+    name: token-usage
+    external: true
+```
+
+Run `docker compose up -d` in both folders and use `http://token_flow:4100` as the URL. The host form warns about plain `http://` here too; this traffic stays on that Docker network.
+
+**token_flow on another machine:** there, publish it on an address that RexWeb can reach, by setting `TOKEN_FLOW_ADDRESS` in token_flow's `.env` and running `docker compose up -d`:
+
+```sh
+TOKEN_FLOW_ADDRESS=192.168.1.10
+```
+
+Use `http://192.168.1.10:4100` as the URL. **Plain `http://` sends the token and the counts unencrypted**, and whoever can read the traffic can take the token. Do this only on a network you trust, and note that Docker's published ports pass by firewalls such as `ufw`. Otherwise leave the address at `127.0.0.1`, put a reverse proxy with HTTPS in front of token_flow and use its `https://` URL.
+
+A RexWeb that runs without a container on the same machine as token_flow uses `http://127.0.0.1:4100`.
 
 ## Health & Readiness Probes
 
@@ -189,8 +284,9 @@ Safe ways to access a forwarded service:
 
 ## Upgrades, Backups & Restoration
 
-- **Persistent state:** All persisted host profiles, default-host selection, operator preferences, and SSH `known_hosts` live in `/var/lib/rexweb` (`rexweb.db` + `known_hosts`).
+- **Persistent state:** All persisted host profiles, their token usage settings, default-host selection, operator preferences, and SSH `known_hosts` live in `/var/lib/rexweb` (`rexweb.db` + `known_hosts`).
 - **Backup:** Stop the container cleanly (`docker compose stop` — `SIGTERM` flushes SQLite WAL) and archive the `rexweb_data` volume (e.g. `tar -czf rexweb-backup.tar.gz -C /var/lib/rexweb .`).
+- **Tokens:** Saved token_flow tokens can only be read with the same `SECRET_KEY_BASE`, see [Operations](operations.md#token-usage-tokens-and-secret_key_base).
 - **Restore:** Extract the archive into `/var/lib/rexweb` with `0700` directory / `0600` file permissions before starting the container.
 - **Upgrade:** Pull/build the new image tag and run `docker compose up -d`. Borrowed Rex sessions on local or remote Rex hosts remain running across RexWeb container restarts and upgrades.
 - **Native Phoenix releases:** Non-containerized Linux release tarballs (`MIX_ENV=prod mix release`) remain fully supported and continue defaulting to `127.0.0.1:4000`.
