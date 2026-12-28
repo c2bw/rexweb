@@ -389,6 +389,19 @@ defmodule RexWebWeb.Icons do
     """
   end
 
+  def ui_icon(%{name: :working_spinner} = assigns) do
+    ~H"""
+    <svg class={@class} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <circle cx="8" cy="2.6" r="1.55" />
+      <circle cx="3.32" cy="5.3" r="1.55" opacity="0.8" />
+      <circle cx="3.32" cy="10.7" r="1.55" opacity="0.6" />
+      <circle cx="8" cy="13.4" r="1.55" opacity="0.4" />
+      <circle cx="12.68" cy="10.7" r="1.55" opacity="0.24" />
+      <circle cx="12.68" cy="5.3" r="1.55" opacity="0.12" />
+    </svg>
+    """
+  end
+
   def ui_icon(%{name: :sound} = assigns) do
     ~H"""
     <svg

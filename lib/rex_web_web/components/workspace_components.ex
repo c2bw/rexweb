@@ -420,8 +420,14 @@ defmodule RexWebWeb.WorkspaceComponents do
       title={"Agent: #{String.capitalize(to_string(@state))}"}
       class="rex-activity-badge inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.25 text-[10px] font-medium"
     >
+      <.ui_icon
+        :if={@state == :working}
+        name={:working_spinner}
+        class="rex-working-spinner size-2.5 shrink-0"
+      />
       <span
-        class={["size-1.5 rounded-full bg-current", if(@state == :working, do: "animate-pulse")]}
+        :if={@state != :working}
+        class="size-1.5 rounded-full bg-current"
         aria-hidden="true"
       />
       {String.capitalize(to_string(@state))}

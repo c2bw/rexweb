@@ -1873,7 +1873,7 @@ defmodule RexWebWeb.WorkspaceLive do
               title="View working agents"
               class="rex-badge-info inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
             >
-              <span class="size-1.5 rounded-full bg-current animate-pulse" aria-hidden="true" />
+              <.ui_icon name={:working_spinner} class="rex-working-spinner size-3 shrink-0" />
               {@activity_counts.working} working
             </button>
           </div>

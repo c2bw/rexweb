@@ -135,6 +135,11 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
         assert has_element?(view, pane, expected)
         assert has_element?(view, tab, expected)
         assert has_element?(view, session_badge, expected)
+        assert has_element?(view, "#{pane} .rex-working-spinner") == (expected == "Working")
+        assert has_element?(view, "#{tab} .rex-working-spinner") == (expected == "Working")
+
+        assert has_element?(view, "#{session_badge} .rex-working-spinner") ==
+                 (expected == "Working")
       else
         refute has_element?(view, pane)
         refute has_element?(view, tab)
@@ -232,6 +237,7 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
     assert page_title(view) == "[1] working · RexWeb"
     assert has_element?(view, ~s(#rexweb-workspace[data-page-title="[1] working · RexWeb"]))
     assert html =~ "1 working"
+    assert has_element?(view, "[data-testid='topbar-activity-pill'] .rex-working-spinner")
 
     # Global poll with the same active session + another session/host avoids double counting,
     # even when a single background pane reports multiple program keys (e.g. Claude + shell)

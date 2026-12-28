@@ -1555,13 +1555,14 @@ defmodule RexWebWeb.WorkspacePanels do
                     data-testid={"activity-state-#{entry.block_id}"}
                     class="rex-activity-badge inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium capitalize"
                   >
+                    <.ui_icon
+                      :if={activity_state_key(entry.state) == "working" && not entry.stale?}
+                      name={:working_spinner}
+                      class="rex-working-spinner size-2.5 shrink-0"
+                    />
                     <span
-                      class={[
-                        "size-1.5 rounded-full bg-current",
-                        if(activity_state_key(entry.state) == "working" && not entry.stale?,
-                          do: "animate-pulse"
-                        )
-                      ]}
+                      :if={activity_state_key(entry.state) != "working" || entry.stale?}
+                      class="size-1.5 rounded-full bg-current"
                       aria-hidden="true"
                     />
                     {entry.state}

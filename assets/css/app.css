@@ -244,6 +244,15 @@
   }
 }
 
+@keyframes rex-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 html, body {
   margin: 0;
   padding: 0;
@@ -883,6 +892,10 @@ button, a, select, input, [role="button"] {
     color: var(--rex-info-text);
   }
 
+  .rex-working-spinner {
+    animation: rex-spin 0.6s steps(6, end) infinite;
+  }
+
   .rex-activity-badge[data-state="done"] {
     border-color: var(--rex-mint-border);
     background: var(--rex-mint-bg);
@@ -1149,7 +1162,8 @@ button, a, select, input, [role="button"] {
   .rex-sign-in-card,
   .rex-panel,
   .rex-drawer-panel,
-  .rex-backdrop {
+  .rex-backdrop,
+  .rex-working-spinner {
     animation: none;
   }
 }
