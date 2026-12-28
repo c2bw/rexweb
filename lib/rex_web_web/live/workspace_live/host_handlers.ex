@@ -6,6 +6,7 @@ defmodule RexWebWeb.WorkspaceLive.HostHandlers do
 
   alias RexWeb.SSH.Manager, as: SSHManager
   alias RexWeb.{HostProfile, HostRegistry, WorkspaceController}
+  alias RexWebWeb.WorkspaceLive.TokenUsageHandlers
 
   @events [
     "open_add_host_form",
@@ -61,6 +62,7 @@ defmodule RexWebWeb.WorkspaceLive.HostHandlers do
      |> assign(:host_form_editing_revision, nil)
      |> assign(:host_form_kind, "ssh")
      |> assign(:host_form, blank_host_form("ssh"))
+     |> TokenUsageHandlers.reset()
      |> assign(:panel_error, nil)
      |> assign(:panel_notice, nil)}
   end
@@ -99,6 +101,7 @@ defmodule RexWebWeb.WorkspaceLive.HostHandlers do
          |> assign(:host_form_editing_revision, profile.revision)
          |> assign(:host_form_kind, kind_str)
          |> assign(:host_form, form)
+         |> TokenUsageHandlers.reset(profile.id)
          |> assign(:panel_error, nil)
          |> assign(:panel_notice, nil)}
 
@@ -113,26 +116,43 @@ defmodule RexWebWeb.WorkspaceLive.HostHandlers do
      |> assign(:host_form_open, false)
      |> assign(:host_form_editing_id, nil)
      |> assign(:host_form_editing_revision, nil)
+     |> TokenUsageHandlers.reset()
      |> assign(:panel_error, nil)}
   end
 
-  def handle_event("change_host_form_kind", %{"host" => params}, socket) when is_map(params) do
+  def handle_event("change_host_form_kind", %{"host" => params} = event, socket)
+      when is_map(params) do
+    {usage, params} = TokenUsageHandlers.split(params)
     kind = Map.get(params, "kind", socket.assigns.host_form_kind)
+    kind_changed? = kind != socket.assigns.host_form_kind
 
     {:noreply,
      socket
+     |> TokenUsageHandlers.change(usage, event["_target"], kind_changed?)
      |> assign(:host_form_kind, kind)
      |> assign(:host_form, to_form(params, as: :host))}
   end
 
+  # The Test button of the usage fields sends the form too.
+  def handle_event("save_host_profile", %{"host" => params, "test_token_flow" => _}, socket)
+      when is_map(params) do
+    {usage, params} = TokenUsageHandlers.split(params)
+
+    {:noreply,
+     socket
+     |> assign(:host_form, to_form(params, as: :host))
+     |> TokenUsageHandlers.test(usage)}
+  end
+
   def handle_event("save_host_profile", %{"host" => params}, socket) when is_map(params) do
+    {usage, params} = TokenUsageHandlers.split(params)
     editing_id = socket.assigns.host_form_editing_id
     editing_rev = socket.assigns.host_form_editing_revision
 
-    {merged, save_fn} =
+    merged =
       case editing_id && HostRegistry.fetch(editing_id) do
         {:ok, existing} ->
-          attrs = %{
+          %{
             "id" => existing.id,
             "name" => Map.get(params, "name", existing.name),
             "kind" => Map.get(params, "kind", Atom.to_string(existing.kind)),
@@ -164,33 +184,37 @@ defmodule RexWebWeb.WorkspaceLive.HostHandlers do
             "use_ssh_agent" => Map.get(params, "use_ssh_agent") in ["true", true]
           }
 
-          {attrs, fn a -> HostRegistry.put_profile_if_current(a, editing_rev) end}
-
         _ ->
-          attrs =
-            Map.put(params, "use_ssh_agent", Map.get(params, "use_ssh_agent") in ["true", true])
-
-          {attrs, &HostRegistry.put_profile/1}
+          Map.put(params, "use_ssh_agent", Map.get(params, "use_ssh_agent") in ["true", true])
       end
 
-    case save_fn.(merged) do
-      {:ok, profile} ->
-        {:noreply,
-         socket
-         |> assign(:hosts, HostRegistry.list_public())
-         |> assign(:ssh_statuses, safe_ssh_statuses())
-         |> assign(:host_form_open, false)
-         |> assign(:host_form_editing_id, nil)
-         |> assign(:host_form_editing_revision, nil)
-         |> assign(:panel_error, nil)
-         |> assign(:host_test_results, Map.delete(socket.assigns.host_test_results, profile.id))
-         |> assign(:panel_notice, "Saved host '#{profile.name}'.")}
-
+    with {:ok, usage_attrs} <-
+           TokenUsageHandlers.save_attrs(socket.assigns.token_usage_form, usage),
+         {:ok, profile} <- HostRegistry.save_host(merged, editing_rev, usage_attrs) do
+      {:noreply,
+       socket
+       |> assign(:hosts, HostRegistry.list_public())
+       |> assign(:ssh_statuses, safe_ssh_statuses())
+       |> assign(:host_form_open, false)
+       |> assign(:host_form_editing_id, nil)
+       |> assign(:host_form_editing_revision, nil)
+       |> TokenUsageHandlers.reset()
+       |> assign(:panel_error, nil)
+       |> assign(:host_test_results, Map.delete(socket.assigns.host_test_results, profile.id))
+       |> assign(:panel_notice, "Saved host '#{profile.name}'.")}
+    else
       {:error, reason} ->
+        {usage_error?, socket} = TokenUsageHandlers.save_failed(socket, usage, reason)
+
+        error =
+          if usage_error?,
+            do: "Nothing was saved. Check the token usage fields.",
+            else: format_host_error(reason)
+
         {:noreply,
          socket
          |> assign(:host_form, to_form(params, as: :host))
-         |> assign(:panel_error, format_host_error(reason))
+         |> assign(:panel_error, error)
          |> assign(:panel_notice, nil)}
     end
   end

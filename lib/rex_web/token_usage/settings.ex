@@ -53,6 +53,31 @@ defmodule RexWeb.TokenUsage.Settings do
     end
   end
 
+  @doc "Whether the address is this machine itself (or, in a container, that container)."
+  @spec loopback?(String.t()) :: boolean()
+  def loopback?(url), do: match?({_scheme, true}, scheme_and_loopback(url))
+
+  @doc "Whether the token would cross the network without encryption."
+  @spec unencrypted?(String.t()) :: boolean()
+  def unencrypted?(url), do: scheme_and_loopback(url) == {"http", false}
+
+  defp scheme_and_loopback(url) do
+    with {:ok, url} when is_binary(url) <- cast_url(url) do
+      %URI{scheme: scheme, host: host} = URI.parse(url)
+      {scheme, loopback_host?(String.trim_trailing(host, "."))}
+    end
+  end
+
+  defp loopback_host?("localhost"), do: true
+
+  defp loopback_host?(host) do
+    case :inet.parse_strict_address(String.to_charlist(host)) do
+      {:ok, {127, _, _, _}} -> true
+      {:ok, {0, 0, 0, 0, 0, 0, 0, 1}} -> true
+      _ -> false
+    end
+  end
+
   @doc """
   Reads `token_flow_url` and `token_flow_token_file` of a host in the config file.
   Errors never contain the content of either.

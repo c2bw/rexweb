@@ -166,6 +166,15 @@ defmodule RexWeb.HostRegistry do
   end
 
   @doc """
+  The usage settings of a host with the token, for use on the server only, or `nil`. The
+  token is `nil` if it can't be decrypted.
+  """
+  @spec token_usage(String.t(), GenServer.server()) :: Settings.t() | nil
+  def token_usage(host_id, server \\ __MODULE__) when is_binary(host_id) do
+    GenServer.call(server, {:token_usage, host_id})
+  end
+
+  @doc """
   The usage settings of all enabled hosts, with their tokens, for use on the server only.
   Hosts whose token can't be decrypted are left out.
   """
@@ -491,6 +500,9 @@ defmodule RexWeb.HostRegistry do
 
     {:reply, public, state}
   end
+
+  def handle_call({:token_usage, host_id}, _from, state),
+    do: {:reply, usage_settings(state, host_id), state}
 
   def handle_call(:list_token_usage, _from, state) do
     list =

@@ -128,16 +128,17 @@ defmodule RexWeb.TokenUsage.Service do
 
   @doc """
   Asks a token_flow once, with settings that needn't be saved, and returns the states of
-  its readers. This can take as long as two requests.
+  its readers. This can take as long as two requests. `:service_down` means that nothing
+  was asked, or that this service ended meanwhile.
   """
   @spec test(Settings.t(), GenServer.server()) ::
-          {:ok, Reply.by_harness(Reply.state())} | {:error, Summary.reason()}
+          {:ok, Reply.by_harness(Reply.state())} | {:error, Summary.reason() | :service_down}
   def test(settings, server \\ __MODULE__)
   def test(%Settings{token: nil}, _server), do: {:error, :token_unreadable}
 
   # The service always answers in time, or ends.
   def test(%Settings{token: %Secret{}} = settings, server),
-    do: call(server, {:test, settings}, :infinity, {:error, :unavailable})
+    do: call(server, {:test, settings}, :infinity, {:error, :service_down})
 
   defp call(server, message, timeout, otherwise) do
     GenServer.call(server, message, timeout)

@@ -8,6 +8,7 @@ defmodule RexWebWeb.WorkspacePanels do
   use Phoenix.Component
 
   import RexWebWeb.Icons
+  import RexWebWeb.TokenUsageFields
 
   alias RexWeb.Actions.Keymap
   alias RexWeb.{CustomScripts, Preferences}
@@ -924,6 +925,8 @@ defmodule RexWebWeb.WorkspacePanels do
   attr :host_form_editing_id, :string, default: nil
   attr :host_form_kind, :string, default: "ssh"
   attr :host_form, :any, default: nil
+  attr :token_usage_form, :map, required: true
+  attr :token_usage_problems, :map, default: %{}
   attr :host_test_results, :map, default: %{}
   attr :ssh_statuses, :map, default: %{}
   attr :panel_error, :string, default: nil
@@ -1007,6 +1010,8 @@ defmodule RexWebWeb.WorkspacePanels do
             phx-submit="save_host_profile"
             class="rex-card rounded-xl p-3.5 space-y-2.5"
           >
+            <%!-- Enter uses the first submit button, which must not be a Test button. --%>
+            <button type="submit" class="hidden" tabindex="-1" aria-hidden="true">Save Host</button>
             <div class="text-[11px] font-semibold">
               {if @host_form_editing_id,
                 do: "Edit Host (#{@host_form_editing_id})",
@@ -1226,6 +1231,8 @@ defmodule RexWebWeb.WorkspacePanels do
               </label>
             </div>
 
+            <.token_usage_fields form={@token_usage_form} />
+
             <div class="flex justify-end gap-2 pt-1">
               <button
                 type="button"
@@ -1297,6 +1304,16 @@ defmodule RexWebWeb.WorkspacePanels do
                     <span class="font-mono rex-text-secondary">{@ssh_statuses[host.id].status}</span>
                     <span :if={@ssh_statuses[host.id].error} class="text-[var(--rex-danger-text)]">
                       ({format_ssh_status_error(@ssh_statuses[host.id].error)})
+                    </span>
+                  </div>
+                  <div
+                    :if={@token_usage_problems[host.id]}
+                    data-testid={"token-usage-problem-#{host.id}"}
+                    class="text-[10px] rex-text-muted mt-0.5"
+                  >
+                    Token usage:
+                    <span class="text-[var(--rex-danger-text)]">
+                      {@token_usage_problems[host.id]}
                     </span>
                   </div>
                 </div>

@@ -1,4 +1,5 @@
 import { test, expect, chromium } from "../assets/node_modules/@playwright/test/index.mjs";
+import { createServer } from "node:http";
 import { connected, host, login, observeWire, pane, paste, screen, tabs, upgradeStatus } from "./browser.mjs";
 
 test("reorders sessions by dragging up and down and keeps the order after reload", async ({ page }) => {
@@ -758,6 +759,74 @@ test("repaints the attached terminal for the toolbar toggle, curated themes and 
   await page.getByTestId("pref-reset-btn").click();
   await expect.poll(background).toEqual([17, 21, 25, 255]);
   await expect(toggle).toHaveText("Dark");
+});
+
+test("keeps a typed token_flow token only in its field", async ({ page }) => {
+  const token = "e2e-token-0123456789-0123456789-0123456789";
+  const authorizations = [];
+  const readers = { claude: { state: "ok" }, agy: { state: "not_found" } };
+  const tokenFlow = createServer((request, response) => {
+    authorizations.push(request.headers.authorization);
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ at: 1, rates: {}, readers, store: { state: "ok" }, importing: false }));
+  });
+  await new Promise((done) => tokenFlow.listen(0, "127.0.0.1", done));
+
+  try {
+    await login(page);
+    await connected(page);
+    await page.getByTestId("open-activity-btn").click();
+    await page.getByTestId("toggle-add-host-btn").click();
+    const form = page.getByTestId("host-profile-form");
+    const field = form.getByLabel("Access token");
+    const url = form.getByLabel("token_flow URL");
+    const result = form.getByRole("status");
+
+    // Updates of the form while another field has the focus don't empty the token.
+    await field.fill(token);
+    await url.fill("http://build.lan:4100");
+    await expect(form.getByText("Without HTTPS the token crosses the network unencrypted.")).toBeVisible();
+    await expect(field).toHaveValue(token);
+    await url.fill(`http://127.0.0.1:${tokenFlow.address().port}`);
+    await expect(form.getByText("Without HTTPS")).toHaveCount(0);
+
+    // Required fields of the host needn't be filled in for a test.
+    await form.getByRole("button", { name: "Test token_flow" }).click();
+    await expect(result).toHaveText("✓ Claude · AGY not found");
+    await expect(field).toHaveValue(token);
+    expect(authorizations).toEqual([`Bearer ${token}`]);
+
+    await form.getByLabel("Connection Kind").selectOption("local_unix");
+    await expect(form.getByText("Enter the token again.")).toBeVisible();
+    await expect(field).toHaveValue("");
+    await expect(result).toHaveText("");
+
+    // Enter saves. After an error the empty field has the focus.
+    await form.getByLabel("Host ID").fill("e2e-usage");
+    await form.getByLabel("Display Name").fill("Usage");
+    await field.fill("too-short");
+    await field.press("Enter");
+    await expect(page.getByRole("alert")).toContainText("Nothing was saved.");
+    await expect(field).toHaveValue("");
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAccessibleDescription(/32 to 512 characters/);
+    await field.fill(token);
+    await field.press("Enter");
+    await expect(form).toHaveCount(0);
+
+    // A form that replaces another one doesn't take over what was typed.
+    await page.getByTestId("edit-host-e2e-usage").click();
+    await expect(form).toContainText("saved — leave blank to keep");
+    await field.fill(token);
+    await page.getByTestId("edit-host-local").click();
+    await expect(form).toContainText("Edit Host (local)");
+    await expect(field).toHaveValue("");
+    expect(await page.content()).not.toContain(token);
+  } finally {
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByTestId("remove-host-e2e-usage").click({ timeout: 2000 }).catch(() => {});
+    tokenFlow.close();
+  }
 });
 
 test("interactive UI panels: hosts/activity drawer, forwards/downloads, and mobile toolbar", async ({ page }) => {

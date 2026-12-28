@@ -19,6 +19,7 @@ defmodule RexWebWeb.WorkspaceLive do
   alias RexWeb.Activity.Reducer, as: ActivityReducer
   alias RexWeb.Activity.Service, as: ActivityService
   alias RexWeb.Forwards.Manager, as: ForwardManager
+  alias RexWeb.TokenUsage.Service, as: TokenUsageService
   alias RexWeb.Transfers.Manager, as: TransferManager
 
   alias RexWeb.{
@@ -30,7 +31,7 @@ defmodule RexWebWeb.WorkspaceLive do
     WorkspaceController
   }
 
-  alias RexWebWeb.WorkspaceLive.{HostHandlers, PortDiscovery, ScriptHandlers}
+  alias RexWebWeb.WorkspaceLive.{HostHandlers, PortDiscovery, ScriptHandlers, TokenUsageHandlers}
 
   @script_events ScriptHandlers.events()
   @host_events HostHandlers.events()
@@ -114,6 +115,8 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:host_form_editing_revision, nil)
       |> assign(:host_form_kind, "ssh")
       |> assign(:host_form, HostHandlers.blank_host_form())
+      |> assign(:token_usage_form, TokenUsageHandlers.blank_form())
+      |> assign(:token_usage_problems, %{})
       |> assign(:host_test_results, %{})
       |> assign(:ssh_statuses, %{})
       |> put_page_title()
@@ -144,8 +147,10 @@ defmodule RexWebWeb.WorkspaceLive do
 
       Phoenix.PubSub.subscribe(RexWeb.PubSub, ActivityService.topic())
       :ok = HostRegistry.subscribe()
+      Phoenix.PubSub.subscribe(RexWeb.PubSub, TokenUsageService.topic())
+      problems = TokenUsageHandlers.problems(TokenUsageService.snapshot())
 
-      {:ok, assign(socket, :controller, ctrl)}
+      {:ok, socket |> assign(:controller, ctrl) |> assign(:token_usage_problems, problems)}
     else
       {:ok, socket}
     end
@@ -253,6 +258,10 @@ defmodule RexWebWeb.WorkspaceLive do
     HostHandlers.handle_async(name, outcome, socket)
   end
 
+  def handle_async({:test_token_usage, _ref} = name, outcome, socket) do
+    TokenUsageHandlers.handle_async(name, outcome, socket)
+  end
+
   def handle_async({:load_detected_ports, key}, result, socket) do
     {:noreply, PortDiscovery.complete(socket, key, result)}
   end
@@ -339,6 +348,13 @@ defmodule RexWebWeb.WorkspaceLive do
      |> assign(:hosts, HostRegistry.list_public())
      |> assign(:ssh_statuses, HostHandlers.safe_ssh_statuses())}
   end
+
+  def handle_info({:token_usage_snapshot, snapshot}, socket) do
+    {:noreply, assign(socket, :token_usage_problems, TokenUsageHandlers.problems(snapshot))}
+  end
+
+  # A snapshot follows.
+  def handle_info(:token_usage_started, socket), do: {:noreply, socket}
 
   def handle_info({:global_activity_update, reducer}, socket) do
     reconcile_pane_statuses(socket.assigns, reducer)
@@ -1333,6 +1349,7 @@ defmodule RexWebWeb.WorkspaceLive do
      socket
      |> assign(:active_panel, nil)
      |> assign(script_selection: nil, script_form: nil, script_mode: nil)
+     |> TokenUsageHandlers.reset()
      |> assign(:panel_error, nil)
      |> assign(:panel_notice, nil)
      |> assign(:ghostty_import_error, nil)
@@ -2707,6 +2724,8 @@ defmodule RexWebWeb.WorkspaceLive do
         host_form_editing_id={@host_form_editing_id}
         host_form_kind={@host_form_kind}
         host_form={@host_form}
+        token_usage_form={@token_usage_form}
+        token_usage_problems={@token_usage_problems}
         host_test_results={@host_test_results}
         ssh_statuses={@ssh_statuses}
         panel_error={@panel_error}
@@ -2924,6 +2943,7 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:host_form_editing_revision, nil)
       |> assign(:host_form_kind, "ssh")
       |> assign(:host_form, HostHandlers.blank_host_form())
+      |> TokenUsageHandlers.reset()
       |> assign(:host_test_results, %{})
       |> assign(:ssh_statuses, %{})
 

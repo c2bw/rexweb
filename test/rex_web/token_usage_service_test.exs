@@ -848,7 +848,7 @@ defmodule RexWeb.TokenUsageServiceTest do
     assert Service.snapshot(down) == %{configured?: false, rates: nil, expires_at: nil, hosts: []}
     assert Service.watch("1h", down) == :ok
     assert Service.unwatch(down) == :ok
-    assert Service.test(settings, down) == {:error, :unavailable}
+    assert Service.test(settings, down) == {:error, :service_down}
   end
 
   test "a caller survives the end of the service during its call", ctx do
@@ -866,7 +866,7 @@ defmodule RexWeb.TokenUsageServiceTest do
 
     capture_log(fn ->
       Process.exit(service, :kill)
-      assert Task.await(task) == {:error, :unavailable}
+      assert Task.await(task) == {:error, :service_down}
     end)
   end
 

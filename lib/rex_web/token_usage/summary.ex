@@ -125,10 +125,25 @@ defmodule RexWeb.TokenUsage.Summary do
         installed ++ Map.keys(usage.totals) ++ in_bars
       end)
 
-    (from_usages ++ Enum.flat_map(rates, &Map.keys/1))
-    |> Enum.uniq()
-    |> Enum.sort_by(&{Enum.find_index(@known_harnesses, fn known -> known == &1 end), &1})
+    (from_usages ++ Enum.flat_map(rates, &Map.keys/1)) |> Enum.uniq() |> order_harnesses()
   end
+
+  @doc "Harnesses in the order to show them: known ones first."
+  @spec order_harnesses([String.t()]) :: [String.t()]
+  def order_harnesses(harnesses) do
+    Enum.sort_by(
+      harnesses,
+      &{Enum.find_index(@known_harnesses, fn known -> known == &1 end), &1}
+    )
+  end
+
+  @doc "The name to show. One that RexWeb doesn't know is shown as it is."
+  @spec harness_name(String.t()) :: String.t()
+  def harness_name("claude"), do: "Claude"
+  def harness_name("codex"), do: "Codex"
+  def harness_name("agy"), do: "AGY"
+  def harness_name("pi"), do: "Pi"
+  def harness_name(other), do: other
 
   # The usages that the chart is made of, and its first and last start. Clocks can differ by
   # a bar, so there can be one more than each host has.

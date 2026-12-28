@@ -58,7 +58,16 @@ config :logger, :default_formatter,
 # Use Jason for JSON parsing in Phoenix
 config :phoenix,
   json_library: Jason,
-  filter_parameters: ["password", "token", "script_prompt", "script_messages", "cli_flags"]
+  filter_parameters: [
+    "password",
+    "token",
+    # LiveView gets a form as one encoded string. A crash report shows it as the last message,
+    # and there `host[token_flow_token]=...` looks like this.
+    "token%5D",
+    "script_prompt",
+    "script_messages",
+    "cli_flags"
+  ]
 
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.
