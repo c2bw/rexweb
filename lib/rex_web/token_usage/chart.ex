@@ -40,12 +40,20 @@ defmodule RexWeb.TokenUsage.Chart do
           so_far?: boolean()
         }
 
+  @type model_total :: %{
+          model: Summary.model(),
+          series: series(),
+          label: String.t(),
+          counts: Summary.counts()
+        }
+
   @type t :: %{
           height: pos_integer(),
           bar_seconds: pos_integer(),
           grid: [%{value: non_neg_integer(), y: float()}],
           legend: [{series(), label :: String.t()}],
           totals: %{series() => non_neg_integer()} | nil,
+          models: [model_total()] | nil,
           bars: [bar()]
         }
 
@@ -65,7 +73,7 @@ defmodule RexWeb.TokenUsage.Chart do
         %{start: bar.start, all: bar.all, rows: rows, series: series(bar.harnesses, folded)}
       end
 
-    draw(bars, bar_seconds, legend(names, folded), nil)
+    draw(bars, bar_seconds, legend(names, folded), nil, nil)
   end
 
   @doc """
@@ -118,7 +126,24 @@ defmodule RexWeb.TokenUsage.Chart do
         Map.update(sums, name, usage, &(&1 + usage))
       end)
 
-    {draw(bars, bar_seconds, legend, by_series), slots}
+    models =
+      totals
+      |> Enum.filter(fn {_model, %{usage: usage, cache_read: cache_read}} ->
+        usage + cache_read > 0
+      end)
+      |> Enum.sort_by(fn {model, %{usage: usage, cache_read: cache_read}} ->
+        {-usage, -cache_read, model}
+      end)
+      |> Enum.map(fn {model, counts} ->
+        %{
+          model: model,
+          series: if(model in top, do: series[model], else: "other"),
+          label: model_label(model, totals),
+          counts: counts
+        }
+      end)
+
+    {draw(bars, bar_seconds, legend, by_series, models), slots}
   end
 
   # A model that comes new takes a free colour, or else that of one no longer drawn.
@@ -148,7 +173,7 @@ defmodule RexWeb.TokenUsage.Chart do
   end
 
   # Each bar has its `series` with their usage, from the bottom up.
-  defp draw(bars, bar_seconds, legend, totals) do
+  defp draw(bars, bar_seconds, legend, totals, models) do
     case bars |> Enum.map(& &1.all.usage) |> Enum.max(fn -> 0 end) do
       0 ->
         nil
@@ -167,6 +192,7 @@ defmodule RexWeb.TokenUsage.Chart do
             ),
           legend: legend,
           totals: totals,
+          models: models,
           bars: place(bars, bar_seconds, step * steps)
         }
     end

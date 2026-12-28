@@ -32,6 +32,13 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
           failing?: boolean()
         }
 
+  @type model_row :: %{
+          series: Chart.series(),
+          label: String.t(),
+          counts: numbers() | nil,
+          failing?: boolean()
+        }
+
   @typedoc """
   `missing` says whether the total lacks something: `:pending` if hosts are only slow.
   `without_models` are the hosts missing in `model_chart`, as their token_flow is too old.
@@ -55,6 +62,7 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
               chart_range: String.t(),
               chart_failing?: boolean(),
               rows: [row()],
+              model_rows: [model_row()],
               notes: [Summary.note()]
             }
 
@@ -218,6 +226,7 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
         }
 
     rows = rows(summary, failing, shown.harnesses)
+    model_rows = model_rows(shown.model_chart, failing, loading?)
 
     view = %{
       range: panel.range,
@@ -233,6 +242,7 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
       chart_range: shown.range,
       chart_failing?: shown.failing?,
       rows: rows,
+      model_rows: model_rows,
       notes: if(loading?, do: notes, else: summary.notes)
     }
 
@@ -283,6 +293,21 @@ defmodule RexWebWeb.WorkspaceLive.TokenUsagePanel do
         row
         | rate: Summary.known(row.rate, row.failing?),
           counts: Summary.known(row.counts, row.failing?)
+      }
+    end
+  end
+
+  defp model_rows(nil, _failing, _loading?), do: []
+
+  defp model_rows(%{models: models}, failing, loading?) when is_list(models) do
+    for %{model: {harness, _}, series: series, label: label, counts: counts} <- models do
+      failing? = harness in failing
+
+      %{
+        series: series,
+        label: label,
+        counts: unless(loading?, do: Summary.known(counts, failing?)),
+        failing?: failing?
       }
     end
   end

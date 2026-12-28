@@ -117,7 +117,9 @@ defmodule RexWebWeb.TokenUsageDrawer do
               loading?={@view.loading?}
               total={@view.total}
               failing?={@view.chart_failing?}
-            />
+            >
+              <.usage_table :if={@view.rows != []} rows={@view.rows} />
+            </.usage_chart>
             <.usage_chart
               :if={@view.chart && @view.model_chart}
               id="token-usage-models"
@@ -128,7 +130,9 @@ defmodule RexWebWeb.TokenUsageDrawer do
               loading?={@view.loading?}
               total={@view.total}
               failing?={@view.chart_failing?}
-            />
+            >
+              <.model_usage_table :if={@view.model_rows != []} rows={@view.model_rows} />
+            </.usage_chart>
             <p
               :if={@view.chart && @view.without_models != []}
               id="token-usage-without-models"
@@ -136,7 +140,6 @@ defmodule RexWebWeb.TokenUsageDrawer do
             >
               {without_models(@view.without_models)}
             </p>
-            <.usage_table :if={@view.rows != []} rows={@view.rows} />
             <.usage_notes :if={@view.notes != []} notes={@view.notes} />
           <% end %>
         </div>

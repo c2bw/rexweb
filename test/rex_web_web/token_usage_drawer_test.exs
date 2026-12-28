@@ -395,30 +395,92 @@ defmodule RexWebWeb.TokenUsageDrawerTest do
 
   describe "the chart by model" do
     @models "#token-usage-models"
+    @models_table "#token-usage-models-table"
 
     # Usage whose models are the same in each bar.
-    defp with_models(range, models) do
-      {:ok, usage} = usage(range, %{"claude" => 3})
-      counts = &%RexWeb.TokenUsage.Counts{input: &1, cache_write: 0, cache_read: 0, output: 0}
-      models = %{"claude" => for({name, n} <- models, do: {name, counts.(n)})}
+    defp with_models(range, models, changes \\ []) do
+      {:ok, usage} = usage(range, %{"claude" => 3}, changes)
+
+      counts = fn
+        %RexWeb.TokenUsage.Counts{} = c ->
+          c
+
+        n ->
+          %RexWeb.TokenUsage.Counts{input: n, cache_write: 0, cache_read: 0, output: 0}
+      end
+
+      models =
+        case models do
+          %{} = by_harness ->
+            Map.new(by_harness, fn {harness, list} ->
+              {harness, for({name, n} <- list, do: {name, counts.(n)})}
+            end)
+
+          list when is_list(list) ->
+            %{"claude" => for({name, n} <- list, do: {name, counts.(n)})}
+        end
+
       {:ok, %{usage | bars: Enum.map(usage.bars, &%{&1 | models: models})}}
     end
 
-    test "has the models with their totals, and bars like the first chart", %{conn: conn} do
+    test "has the models with their totals, bars and a table right below each chart", %{
+      conn: conn
+    } do
       view = open(conn)
-      answer(view, "1h", box: with_models("1h", [{"opus", 6_000}, {"<i>x</i>", 3_000}]))
+
+      opus = %RexWeb.TokenUsage.Counts{
+        input: 4_000,
+        cache_write: 1_000,
+        cache_read: 50_000,
+        output: 1_000
+      }
+
+      answer(view, "1h", box: with_models("1h", [{"opus", opus}, {"<i>x</i>", 3_000}]))
 
       assert text(view, "#token-usage-models-heading") == "Usage by model"
 
       assert text(view, "#{@models} [data-usage-legend]") ==
                "opus 180k <i>x</i> 90k Tokens per 2 min"
 
+      assert text(view, "#{@models_table} thead") == "Model Total New input Output Cache reads"
+
+      assert text(view, "#{@models_table} tbody") ==
+               "opus 180k 150k 30k 1.5M <i>x</i> 90k 90k 0 0"
+
+      assert has_element?(view, "#{@models_table} td[title='180,000']", "180k")
+      assert has_element?(view, "#{@models_table} td[title='1,500,000']", "1.5M")
+
+      assert attributes(view, "#{@models_table} tbody [data-usage-series]", "data-usage-series") ==
+               ["model-1", "model-2"]
+
+      # Each table stays inside its own section, directly below its bar chart.
+      assert has_element?(view, "section[aria-labelledby='token-usage-chart-heading'] #{@table}")
+
+      assert has_element?(
+               view,
+               "section[aria-labelledby='token-usage-models-heading'] #{@models_table}"
+             )
+
+      order =
+        attributes(
+          view,
+          "#token-usage-chart, #token-usage-table, #token-usage-models, #token-usage-models-table",
+          "id"
+        )
+
+      assert order == [
+               "token-usage-chart",
+               "token-usage-table",
+               "token-usage-models",
+               "token-usage-models-table"
+             ]
+
       starts = attributes(view, "#{@chart} [data-usage-bar]", "data-start")
       assert length(starts) == 30
       assert attributes(view, "#{@models} [data-usage-bar]", "data-start") == starts
 
       assert hd(attributes(view, "#{@models} [data-usage-bar]", "aria-label")) =~
-               ": 9k tokens. opus 6k, <i>x</i> 3k. New input 9k, output 0, cache reads 0."
+               ": 9k tokens. opus 6k, <i>x</i> 3k. New input 8k, output 1k, cache reads 50k."
 
       details = hd(attributes(view, "#{@models} [data-usage-bar]", "data-details"))
       assert [["model-1", "opus", "6k"], ["model-2", _, "3k"]] = Jason.decode!(details)["rows"]
@@ -428,11 +490,31 @@ defmodule RexWebWeb.TokenUsageDrawerTest do
       refute has_element?(view, "#token-usage-without-models")
     end
 
-    test "keeps colours and stays while another timeframe loads", %{conn: conn} do
+    test "lists every model in the table, including those folded into Other in the chart", %{
+      conn: conn
+    } do
+      view = open(conn, [hd(@two)])
+      models = for {name, n} <- Enum.zip(~w(m1 m2 m3 m4 m5 m6 m7), 7..1//-1), do: {name, n * 10}
+      answer(view, "1h", box: with_models("1h", models))
+
+      assert text(view, "#{@models} [data-usage-legend]") =~ "Other (2 models)"
+
+      assert attributes(view, "#{@models_table} tbody [data-usage-series]", "data-usage-series") ==
+               ~w(model-1 model-2 model-3 model-4 model-5 other other)
+
+      assert text(view, "#{@models_table} tbody") =~ "m6 600 600 0 0 m7 300 300 0 0"
+    end
+
+    test "keeps colours and stays while another timeframe loads, clearing old table numbers", %{
+      conn: conn
+    } do
       view = open(conn, [hd(@two)])
       answer(view, "1h", box: with_models("1h", [{"opus", 2}, {"haiku", 1}]))
+      assert text(view, "#{@models_table} tbody") == "opus 60 60 0 0 haiku 30 30 0 0"
+
       select_range(view, "24h")
       assert has_element?(view, "#{@models}[data-range='1h'] [inert] [data-usage-bar]")
+      assert text(view, "#{@models_table} tbody") == "opus – – – – haiku – – – –"
 
       answer(view, "24h", box: with_models("24h", [{"haiku", 5}, {"new", 1}]))
       assert has_element?(view, "#{@models}[data-range='24h']")
@@ -443,20 +525,47 @@ defmodule RexWebWeb.TokenUsageDrawerTest do
                "data-usage-series"
              ) ==
                ["model-2", "model-3"]
+
+      assert attributes(view, "#{@models_table} tbody [data-usage-series]", "data-usage-series") ==
+               ["model-2", "model-3"]
+
+      assert text(view, "#{@models_table} tbody") == "haiku 120 120 0 0 new 24 24 0 0"
+    end
+
+    test "marks model rows of a failing harness incomplete and hides zeros", %{conn: conn} do
+      view = open(conn, [hd(@two)])
+
+      readers = %{
+        "claude" => %{state: "failing", reason: "unexpected_format"},
+        "codex" => %{state: "ok"}
+      }
+
+      answer(view, "1h",
+        box:
+          with_models("1h", %{"claude" => [{"opus", 2}], "codex" => [{"gpt", 1}]},
+            readers: readers
+          )
+      )
+
+      assert text(view, "#{@models_table} tbody") ==
+               "opus incomplete 60 60 – – gpt 30 30 0 0"
     end
 
     test "is left out for a token_flow that is too old, which is said", %{conn: conn} do
       view = open(conn)
       answer(view, "1h", box: with_models("1h", [{"opus", 2}]), lap: usage("1h", %{"codex" => 1}))
       assert has_element?(view, @models)
+      assert has_element?(view, @models_table)
       assert text(view, "#token-usage-without-models") =~ "Update token_flow on Laptop to see"
 
       answer(view, "1h", box: usage("1h", %{"claude" => 1}), lap: usage("1h", %{"codex" => 1}))
       refute has_element?(view, @models)
+      refute has_element?(view, @models_table)
       assert text(view, "#token-usage-without-models") =~ "on Build Box, Laptop to see"
 
       # Without any usage there is nothing to miss.
       answer(view, "1h", box: usage("1h", %{"claude" => 0}), lap: usage("1h", %{}))
+      refute has_element?(view, @models_table)
       refute has_element?(view, "#token-usage-without-models")
     end
   end

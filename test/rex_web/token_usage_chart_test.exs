@@ -135,6 +135,21 @@ defmodule RexWeb.TokenUsageChartTest do
     assert chart.legend == [{"model-1", "b"}, {"model-2", "a"}]
     assert chart.totals == %{"model-1" => 9, "model-2" => 6}
 
+    assert chart.models == [
+             %{
+               model: {"claude", "b"},
+               series: "model-1",
+               label: "b",
+               counts: %{new_input: 9, output: 0, cache_read: 14, usage: 9}
+             },
+             %{
+               model: {"claude", "a"},
+               series: "model-2",
+               label: "a",
+               counts: %{new_input: 6, output: 0, cache_read: 14, usage: 6}
+             }
+           ]
+
     assert [first, second, empty, zero] = chart.bars
     assert Enum.map(first.segments, & &1.series) == ~w(model-1 model-2)
     assert Enum.map(first.segments, & &1.top?) == [false, true]
@@ -150,6 +165,17 @@ defmodule RexWeb.TokenUsageChartTest do
     {chart, _} = build_models([seven, [{"f", 5}]])
     assert Enum.map(chart.legend, &elem(&1, 1)) == ~w(a b c d e) ++ ["Other (2 models)"]
     assert chart.totals["other"] == 35
+
+    assert Enum.map(chart.models, &{&1.series, &1.label, &1.counts.usage}) == [
+             {"model-1", "a", 70},
+             {"model-2", "b", 60},
+             {"model-3", "c", 50},
+             {"model-4", "d", 40},
+             {"model-5", "e", 30},
+             {"other", "f", 25},
+             {"other", "g", 10}
+           ]
+
     [first, second] = chart.bars
     assert List.last(first.segments).series == "other"
     assert {"other", "Other (2 models)", %{usage: 30, cache_read: 14}} = List.last(first.rows)
@@ -189,7 +215,9 @@ defmodule RexWeb.TokenUsageChartTest do
   end
 
   test "the legend leaves out what has no usage, and without any there is no chart" do
-    assert build([[{"claude", 0}, {"codex", 3}]]).legend == [{"codex", "Codex"}]
+    chart = build([[{"claude", 0}, {"codex", 3}]])
+    assert chart.legend == [{"codex", "Codex"}]
+    assert chart.models == nil
     assert build([[{"claude", 0}], []]) == nil
     assert Chart.build([], nil) == nil
   end

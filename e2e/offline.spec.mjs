@@ -1035,8 +1035,22 @@ usageTest("draws a second chart by model, with its own tooltip", async ({ page, 
 
   const chart = page.locator("#token-usage-models");
   const legend = chart.locator("[data-usage-legend]");
+  const modelTable = page.locator("#token-usage-models-table");
   await expect(legend).toContainText(/claude-opus\s*210k/);
   await expect(legend).toContainText(/Other \(2 models\)\s*90k/);
+  await expect(modelTable.locator("tbody tr")).toHaveCount(7);
+  await expect(modelTable).toContainText(/claude-opus\s*210k/);
+  await expect(modelTable).toContainText(/older-one\s*30k/);
+  // Each table sits below its bar graph: harness chart -> harness table -> model chart -> model table.
+  const boxes = await Promise.all([
+    page.locator("#token-usage-chart").boundingBox(),
+    page.locator("#token-usage-table").boundingBox(),
+    chart.boundingBox(),
+    modelTable.boundingBox(),
+  ]);
+  expect(boxes[0].y + boxes[0].height).toBeLessThanOrEqual(boxes[1].y);
+  expect(boxes[1].y + boxes[1].height).toBeLessThanOrEqual(boxes[2].y);
+  expect(boxes[2].y + boxes[2].height).toBeLessThanOrEqual(boxes[3].y);
   // Five colours and the one of the others, none of them a colour of the first chart.
   const colours = (within) => within.locator("[data-usage-legend] .rex-usage-mark")
     .evaluateAll((marks) => marks.map((mark) => getComputedStyle(mark).backgroundColor));

@@ -26,12 +26,16 @@ defmodule RexWebWeb.TokenUsageChart do
   attr :loading?, :boolean, required: true
   attr :total, :any, required: true
   attr :failing?, :boolean, required: true, doc: "whether a reader of these hosts fails"
+  slot :inner_block
 
   def usage_chart(assigns) do
     ~H"""
-    <section aria-labelledby={"#{@id}-heading"}>
-      <h3 id={"#{@id}-heading"} class="mb-1.5 font-semibold">Usage by {@by}</h3>
-      <.chart {assigns} />
+    <section aria-labelledby={"#{@id}-heading"} class="space-y-3">
+      <div>
+        <h3 id={"#{@id}-heading"} class="mb-1.5 font-semibold">Usage by {@by}</h3>
+        <.chart {assigns} />
+      </div>
+      {render_slot(@inner_block)}
     </section>
     """
   end
@@ -132,7 +136,7 @@ defmodule RexWebWeb.TokenUsageChart do
           width="100%"
           height={@svg_height}
           role="group"
-          aria-label={"Tokens per #{@unit} in the last #{@range}, stacked by #{@by}. The arrow keys move between the bars. #{totals_place(@chart)}"}
+          aria-label={"Tokens per #{@unit} in the last #{@range}, stacked by #{@by}. The arrow keys move between the bars. The table below has the totals."}
           class="min-w-0 flex-1 touch-pan-y"
         >
           <g transform={"translate(0 #{@headroom})"}>
@@ -171,9 +175,6 @@ defmodule RexWebWeb.TokenUsageChart do
     </div>
     """
   end
-
-  defp totals_place(%{totals: nil}), do: "The table below has the totals."
-  defp totals_place(_chart), do: "The legend has the totals."
 
   attr :id, :string, required: true
   attr :bar, :map, required: true
