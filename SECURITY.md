@@ -11,7 +11,7 @@ RexWeb is a single-operator, self-hosted browser client for local and SSH-bridge
 
 ## Stored Secrets and Outgoing Requests
 
-If you set up token usage, the SQLite database holds the token_flow access tokens, encrypted with a key derived from `SECRET_KEY_BASE`. That protects a copied database or backup without the key, not a compromised server. RexWeb then also sends HTTP requests, with the token, to the addresses you enter. Over plain `http://` the token travels unencrypted.
+The token_flow access tokens for token usage that are typed in the host form are stored in the SQLite database, encrypted with a key derived from `SECRET_KEY_BASE`. That protects a copied database or backup without the key, not a compromised server. Tokens from a `token_flow_token_file` are never stored. With token usage RexWeb also sends HTTP requests, with the token, to the addresses you enter. Over plain `http://` the token travels unencrypted.
 
 ## Reporting a Vulnerability
 

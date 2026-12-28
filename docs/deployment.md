@@ -23,7 +23,7 @@ Optional variables:
 - `REXWEB_SECURE_COOKIES` (default: `false`; set `true` behind HTTPS reverse proxies)
 - `REXWEB_DATA_DIR` (default: unset; SQLite persistence directory for host profiles and preferences)
 - `REXWEB_NO_LOCAL_HOST` (default: `false`; set `1` to disable seeding the default `"local"` host)
-- `REXWEB_REX_SOCKET` (default: RexEx local Unix socket discovery, e.g. `/run/user/1000/rex/server.sock`)
+- `REXWEB_REX_SOCKET` (default: RexEx local Unix socket discovery, e.g. `/run/user/1000/rex/server.sock`). Both only apply until **Local Rex** is saved, see [Local Rex after saving](container-deployment.md#local-rex-after-saving)
 - `REXWEB_HOSTS_CONFIG` / `REXWEB_HOSTS_JSON` — declarative JSON host configuration file or inline JSON
 - `REXWEB_SCROLLBACK_LINES` (default `5000`, accepted range `0..20000`)
 

@@ -50,3 +50,5 @@ The token_flow access tokens typed in **Hosts & Activity** are stored encrypted 
 3. Replace the release directory and start the service (`systemctl --user start rexweb`).
 4. Active browser tabs will detect disconnect, require reauthentication if session tokens rotated, and reattach with fresh verified `GHOSTSNP` snapshots.
 5. **Rollback:** Stop the service, restore the previous release artifact, and start the service; Rex sessions remain unaffected.
+
+**Token usage after a rollback:** A version without token usage leaves the saved token_flow URLs and tokens in the database, also when you remove a host there. If you then add a host with the same ID, a later upgrade gives it the old settings again. Remove the token usage of such a host in **Hosts & Activity** before the rollback, or check it after the upgrade.

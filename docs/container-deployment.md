@@ -25,8 +25,8 @@ RexWeb ships a multi-stage `Dockerfile` that builds the Phoenix production relea
 | `PORT` | No | `4000` | HTTP listener port |
 | `REXWEB_SCROLLBACK_LINES` | No | `5000` | Terminal scrollback cap (`0..20000`) |
 | `REXWEB_DATA_DIR` | No | unset (`/var/lib/rexweb` in Docker) | Persistent data directory (`rexweb.db` SQLite WAL store, `0700`/`0600`) |
-| `REXWEB_NO_LOCAL_HOST` | No | `false` | Set `1` to disable seeding a default `"local"` Unix socket host |
-| `REXWEB_REX_SOCKET` | No | Rex default | Explicit Unix socket path for the `"local"` host profile |
+| `REXWEB_NO_LOCAL_HOST` | No | `false` | Set `1` to disable seeding a default `"local"` Unix socket host, [unless it was saved](#local-rex-after-saving) |
+| `REXWEB_REX_SOCKET` | No | Rex default | Explicit Unix socket path for the `"local"` host profile, [until it is saved](#local-rex-after-saving) |
 | `REXWEB_HOSTS_CONFIG` | No | — | Path to a declarative JSON host configuration file |
 | `REXWEB_HOSTS_JSON` | No | — | Inline declarative JSON host configuration |
 
@@ -55,7 +55,7 @@ Invalid entries, duplicate IDs, inline private keys/passwords, or unknown/disabl
       "remote_socket_path": "/run/user/1000/rex/rex.sock",
       "identity_file": "/run/secrets/build_id_ed25519",
       "known_hosts_path": "/var/lib/rexweb/known_hosts",
-      "token_flow_url": "https://tokens.build.internal",
+      "token_flow_url": "https://tokens.example.com",
       "token_flow_token_file": "/run/keys/token_flow_build"
     }
   ]
@@ -151,9 +151,46 @@ Run `docker compose up -d` in both folders and use `http://token_flow:4100` as t
 TOKEN_FLOW_ADDRESS=192.168.1.10
 ```
 
-Use `http://192.168.1.10:4100` as the URL. **Plain `http://` sends the token and the counts unencrypted**, and whoever can read the traffic can take the token. Do this only on a network you trust, and note that Docker's published ports pass by firewalls such as `ufw`. Otherwise leave the address at `127.0.0.1`, put a reverse proxy with HTTPS in front of token_flow and use its `https://` URL.
+Use `http://192.168.1.10:4100` as the URL. **Plain `http://` sends the token and the counts unencrypted**, and whoever can read the traffic can take the token. Do this only on a network you trust, and note that Docker's published ports pass by firewalls such as `ufw`. Otherwise leave the address at `127.0.0.1`, put a reverse proxy with HTTPS in front of token_flow and use its `https://` URL. RexWeb must trust its certificate, see [below](#https-with-a-private-ca).
 
 A RexWeb that runs without a container on the same machine as token_flow uses `http://127.0.0.1:4100`.
+
+### HTTPS with a private CA
+
+RexWeb accepts a certificate only if the system store of its container trusts it. The image has the usual public CAs. These issue nothing for private names such as `tokens.build.internal`, so there the certificate comes from a CA of your own, for example the one that Caddy creates. Until the container trusts it, RexWeb says that the certificate isn't trusted.
+
+RexWeb reads the store from the single file `/etc/ssl/certs/ca-certificates.crt`. Mounting your CA certificate next to it or in `/usr/local/share/ca-certificates`, or setting `SSL_CERT_FILE`, has no effect. Make a copy of that file with your CA certificate (PEM) added, next to `compose.yml`:
+
+```sh
+docker run --rm --entrypoint cat ghcr.io/c2bw/rexweb:main /etc/ssl/certs/ca-certificates.crt > ca-certificates.crt
+cat /path/to/private-ca.crt >> ca-certificates.crt
+chmod 0644 ca-certificates.crt
+```
+
+```yaml
+# compose.override.yml (add to the one you have, if any)
+services:
+  rexweb:
+    volumes:
+      - type: bind
+        source: ./ca-certificates.crt
+        target: /etc/ssl/certs/ca-certificates.crt
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+Then run `docker compose up -d --force-recreate rexweb`, as RexWeb reads the file only once. Repeat all of it after an image update, so that the public CAs stay current.
+
+If you build an image of your own anyway, add the CA there instead. The name must end in `.crt`:
+
+```dockerfile
+FROM ghcr.io/c2bw/rexweb:main
+USER root
+COPY private-ca.crt /usr/local/share/ca-certificates/private-ca.crt
+RUN update-ca-certificates
+USER 10001:10001
+```
 
 ## Health & Readiness Probes
 
@@ -237,9 +274,16 @@ bash setup.sh
 docker compose up -d
 ```
 
-Keep the directory mounted across Rex restarts. Rex can recreate `rex.sock` inside it and RexWeb will resolve the new socket inode. If your Rex socket uses a different filename, update `REXWEB_REX_SOCKET` in Compose. For declarative bridge hosts, mount their dedicated socket directories using the same bind mount pattern.
+Keep the directory mounted across Rex restarts. Rex can recreate `rex.sock` inside it and RexWeb will resolve the new socket inode. If your Rex socket uses a different filename, set `REXWEB_REX_SOCKET` in Compose before you save **Local Rex** for the first time, see [below](#local-rex-after-saving). For declarative bridge hosts, mount their dedicated socket directories using the same bind mount pattern.
 
 Select **Local Rex** in **Hosts & Activity**. If your saved host list already has other profiles and **Local Rex** is missing, add a **Local Unix Socket** profile with the container path `/run/rex/rex.sock`.
+
+### Local Rex after saving
+
+At first **Local Rex** isn't stored, and each start creates it from `REXWEB_REX_SOCKET`. **Save Host** in its form stores it with that socket path, also if you only filled in its token usage. From then on, later changes of `REXWEB_REX_SOCKET` and `REXWEB_NO_LOCAL_HOST` don't affect it. Only if `REXWEB_REX_SOCKET` was unset when you saved, a path set later still counts.
+
+- **To change the socket path:** **Edit** the host, enter the new container path as its socket path and save.
+- **To get rid of the host:** make another host the default, then remove **Local Rex**.
 
 ## Private HTTPS Deployment (Caddy, Nginx, Tailscale Serve)
 
