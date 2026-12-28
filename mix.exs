@@ -57,6 +57,7 @@ defmodule RexWeb.MixProject do
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:jason, "~> 1.2"},
+      {:mint, "~> 1.12"},
       {:bandit, "~> 1.5"},
       {:websock, "~> 0.5.3"},
       {:websock_adapter, "~> 0.5.8"},

@@ -1,0 +1,80 @@
+defmodule RexWeb.TokenUsage.Usage do
+  @moduledoc """
+  The tokens that a token_flow counted in a range of time, checked.
+
+  Times are in Unix seconds. The bars are in order and start within `from` and `to`, where
+  `to` is the end of the newest bar. A harness can be missing in a bar.
+  """
+
+  alias RexWeb.TokenUsage.{Counts, Reply}
+
+  @ranges ~w(5m 30m 1h 6h 24h 7d 30d 1y)
+  @max_bars 400
+
+  @enforce_keys [:range, :from, :to, :bar_seconds, :totals, :bars, :readers, :store, :importing?]
+  defstruct @enforce_keys
+
+  @type bar :: %{start: integer(), harnesses: Reply.by_harness(Counts.t())}
+  @type t :: %__MODULE__{
+          range: String.t(),
+          from: integer(),
+          to: integer(),
+          bar_seconds: pos_integer(),
+          totals: Reply.by_harness(Counts.t()),
+          bars: [bar()],
+          readers: Reply.by_harness(Reply.state()),
+          store: Reply.state(),
+          importing?: boolean()
+        }
+
+  @doc "The ranges that token_flow knows, the shortest first."
+  @spec ranges() :: [String.t()]
+  def ranges, do: @ranges
+
+  @doc "Checks the decoded JSON of `/v1/usage` for the range that was asked for."
+  @spec cast(term(), String.t()) :: {:ok, t()} | :error
+  def cast(
+        %{
+          "range" => range,
+          "from" => from,
+          "to" => to,
+          "bar_seconds" => bar_seconds,
+          "totals" => totals,
+          "bars" => bars
+        } = reply,
+        range
+      ) do
+    with true <- Reply.time?(from) and Reply.time?(to) and from < to,
+         true <- Reply.integer_in?(bar_seconds, 1, to - from),
+         {:ok, totals} <- Reply.by_harness(totals, &Counts.cast/1),
+         true <- is_list(bars) and length(bars) <= @max_bars,
+         {:ok, bars} <- cast_bars(bars, from, to, []),
+         {:ok, status} <- Reply.status(reply) do
+      usage = %{
+        range: range,
+        from: from,
+        to: to,
+        bar_seconds: bar_seconds,
+        totals: totals,
+        bars: bars
+      }
+
+      {:ok, struct!(__MODULE__, Map.merge(status, usage))}
+    else
+      _ -> :error
+    end
+  end
+
+  def cast(_reply, _range), do: :error
+
+  # `earliest` moves on with each bar, so that they are in order and none comes twice.
+  defp cast_bars([], _earliest, _to, acc), do: {:ok, Enum.reverse(acc)}
+
+  defp cast_bars([%{"start" => start, "harnesses" => harnesses} | rest], earliest, to, acc)
+       when is_integer(start) and start >= earliest and start < to do
+    with {:ok, harnesses} <- Reply.by_harness(harnesses, &Counts.cast/1),
+         do: cast_bars(rest, start + 1, to, [%{start: start, harnesses: harnesses} | acc])
+  end
+
+  defp cast_bars(_, _, _, _), do: :error
+end
