@@ -116,6 +116,8 @@ defmodule RexWebWeb.WorkspaceLive do
       |> assign(:hosts, HostRegistry.list_public())
       |> assign(:activity_index, initial_activity)
       |> assign(:activity_sound_states, ActivityReducer.pane_groups(initial_activity))
+      |> assign(:recent_done, %{})
+      |> assign(:recent_done_timer, nil)
       |> assign(:activity_filter, "all")
       |> assign(:forwards, [])
       |> assign(:detected_ports, [])
@@ -346,6 +348,7 @@ defmodule RexWebWeb.WorkspaceLive do
         |> assign(:activity_index, activity_index)
         |> assign(:activity_sound_states, sound_states)
         |> assign(:stale?, ws_state.stale?)
+        |> update_recent_done(sound_states, sound_transitions)
         |> put_page_title()
         |> maybe_push_activity_sound(sound_transitions)
         |> then(fn s -> if context_changed?, do: assign(s, :pending_confirm, nil), else: s end)
@@ -406,8 +409,20 @@ defmodule RexWebWeb.WorkspaceLive do
      socket
      |> assign(:activity_index, reducer)
      |> assign(:activity_sound_states, sound_states)
+     |> update_recent_done(sound_states, sound_transitions)
      |> put_page_title()
      |> maybe_push_activity_sound(sound_transitions)}
+  end
+
+  def handle_info(:expire_recent_done, socket) do
+    now = System.monotonic_time(:millisecond)
+
+    next =
+      socket.assigns.recent_done
+      |> Enum.filter(fn {_pane_key, %{expires_at: exp}} -> exp > now end)
+      |> Map.new()
+
+    {:noreply, put_recent_done(assign(socket, :recent_done_timer, nil), next, now)}
   end
 
   def handle_info({:transfer_update, _transfer}, socket) do
@@ -1739,11 +1754,30 @@ defmodule RexWebWeb.WorkspaceLive do
         []
       end
 
+    recent_done_panes = MapSet.new(Map.keys(assigns.recent_done))
+
+    recent_done_blocks =
+      MapSet.new(
+        for {{hid, bid}, _info} <- assigns.recent_done,
+            hid == assigns.selected_host_id,
+            do: bid
+      )
+
+    recent_done_sessions =
+      MapSet.new(
+        for {{hid, _bid}, %{session_id: sid}} <- assigns.recent_done,
+            hid == assigns.selected_host_id and is_binary(sid),
+            do: sid
+      )
+
     assigns =
       assign_derived(assigns,
         overlay_id: workspace_overlay(assigns),
         pane_statuses: pane_statuses,
         session_statuses: session_statuses,
+        recent_done_panes: recent_done_panes,
+        recent_done_blocks: recent_done_blocks,
+        recent_done_sessions: recent_done_sessions,
         visible_sessions: filter_sessions(assigns.sessions, assigns.session_filter),
         selected_host: Enum.find(assigns.hosts, &(&1.id == assigns.selected_host_id)),
         enabled_hosts: enabled_hosts,
@@ -2219,6 +2253,7 @@ defmodule RexWebWeb.WorkspaceLive do
                 <span class="flex shrink-0 items-center gap-1">
                   <.agent_status
                     state={Map.get(@session_statuses, session.id)}
+                    recent_done?={MapSet.member?(@recent_done_sessions, session.id)}
                     test_id={"session-agent-status-#{session.id}"}
                   />
                   <span
@@ -2374,6 +2409,9 @@ defmodule RexWebWeb.WorkspaceLive do
                     state={
                       ProgramStatus.highest(Enum.map(win.terminal_ids, &Map.get(@pane_statuses, &1)))
                     }
+                    recent_done?={
+                      Enum.any?(win.terminal_ids, &MapSet.member?(@recent_done_blocks, &1))
+                    }
                     test_id={"tab-agent-status-#{win.id}"}
                   />
                 </span>
@@ -2467,6 +2505,7 @@ defmodule RexWebWeb.WorkspaceLive do
                 Pane {idx}
                 <.agent_status
                   state={Map.get(@pane_statuses, bid)}
+                  recent_done?={MapSet.member?(@recent_done_blocks, bid)}
                   test_id={"mobile-agent-status-#{bid}"}
                 />
               </button>
@@ -2550,6 +2589,7 @@ defmodule RexWebWeb.WorkspaceLive do
               session_id={@selected_session_id}
               focused_block_id={@effective_tiled_focus_id}
               program_statuses={@pane_statuses}
+              recent_done_blocks={@recent_done_blocks}
               search_block_id={@search_block_id}
               search_query={@search_query}
               mobile_focus_only={not @mobile_tiled_view}
@@ -2623,6 +2663,7 @@ defmodule RexWebWeb.WorkspaceLive do
                   session_id={@selected_session_id}
                   focused_block_id={@active_window.focused_block_id}
                   program_statuses={@pane_statuses}
+                  recent_done_blocks={@recent_done_blocks}
                   search_block_id={@search_block_id}
                   search_query={@search_query}
                 />
@@ -2754,6 +2795,7 @@ defmodule RexWebWeb.WorkspaceLive do
         activity_entries={@activity_entries}
         activity_counts={@activity_counts}
         activity_filter={@activity_filter}
+        recent_done_panes={@recent_done_panes}
         host_form_open={@host_form_open}
         host_form_editing_id={@host_form_editing_id}
         host_form_kind={@host_form_kind}
@@ -3066,6 +3108,56 @@ defmodule RexWebWeb.WorkspaceLive do
     |> Enum.filter(&(&1.host_id == host and &1.session_id == session and not &1.stale?))
     |> Enum.group_by(& &1.block_id, &{ProgramStatus.from_string(&1.state), &1.reported_at})
     |> Map.new(fn {block, reports} -> {block, ProgramStatus.latest(reports)} end)
+  end
+
+  defp recent_done_ms, do: Application.get_env(:rex_web, :recent_done_ms, 15_000)
+
+  defp update_recent_done(socket, sound_states, sound_transitions) do
+    now = System.monotonic_time(:millisecond)
+    expires_at = now + recent_done_ms()
+
+    kept =
+      socket.assigns.recent_done
+      |> Enum.filter(fn {pane_key, %{expires_at: exp}} ->
+        exp > now and Map.get(sound_states, pane_key) == :finished
+      end)
+      |> Map.new()
+
+    next =
+      Enum.reduce(sound_transitions, kept, fn
+        %{cue: "done", host_id: hid, session_id: sid, block_id: bid}, acc
+        when is_binary(hid) and is_binary(bid) ->
+          Map.put(acc, {hid, bid}, %{session_id: sid, expires_at: expires_at})
+
+        _, acc ->
+          acc
+      end)
+
+    put_recent_done(socket, next, now)
+  end
+
+  defp put_recent_done(socket, next, now) do
+    prev = socket.assigns.recent_done
+    timer = socket.assigns.recent_done_timer
+
+    if next == prev and (map_size(next) == 0 or not is_nil(timer)) do
+      socket
+    else
+      if is_reference(timer), do: Process.cancel_timer(timer)
+
+      next_timer =
+        case Enum.min_by(next, fn {_k, %{expires_at: exp}} -> exp end, fn -> nil end) do
+          nil ->
+            nil
+
+          {_k, %{expires_at: earliest}} ->
+            Process.send_after(self(), :expire_recent_done, max(earliest - now, 1))
+        end
+
+      socket
+      |> assign(:recent_done, next)
+      |> assign(:recent_done_timer, next_timer)
+    end
   end
 
   defp maybe_push_activity_sound(socket, []), do: socket

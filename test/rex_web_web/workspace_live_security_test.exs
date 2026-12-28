@@ -443,6 +443,86 @@ defmodule RexWebWeb.WorkspaceLiveSecurityTest do
     })
   end
 
+  test "highlights newly done badges with data-recent-done until they leave done or expire", %{
+    conn: conn,
+    password: password
+  } do
+    previous = Application.get_env(:rex_web, :recent_done_ms)
+    Application.put_env(:rex_web, :recent_done_ms, 80)
+
+    on_exit(fn ->
+      if is_nil(previous),
+        do: Application.delete_env(:rex_web, :recent_done_ms),
+        else: Application.put_env(:rex_web, :recent_done_ms, previous)
+    end)
+
+    {view, _} = mount_workspace(conn, password)
+
+    %{controller: ctrl, selected_session_id: sid, active_window: window} =
+      :sys.get_state(view.pid).socket.assigns
+
+    %{event_ref: ref, event_seq: seq} = :sys.get_state(ctrl)
+    [bid] = window.terminal_ids
+    pane = "[data-testid='program-status-#{bid}']"
+    tab = "[data-testid='tab-agent-status-#{window.id}']"
+    session_badge = "[data-testid='session-agent-status-#{sid}']"
+
+    # Going straight to done (not from working) does not trigger the recent-done highlight
+    send_status_event(ctrl, ref, sid, bid, seq + 1, "agent", "done")
+    _ = render(view)
+    assert has_element?(view, pane, "Done")
+    refute has_element?(view, "#{pane}[data-recent-done]")
+    refute has_element?(view, "#{tab}[data-recent-done]")
+    refute has_element?(view, "#{session_badge}[data-recent-done]")
+
+    # Live working -> done triggers data-recent-done on pane, tab, and session badges
+    send_status_event(ctrl, ref, sid, bid, seq + 2, "agent", "working")
+    _ = render(view)
+    send_status_event(ctrl, ref, sid, bid, seq + 3, "agent", "done")
+    _ = render(view)
+    assert has_element?(view, "#{pane}[data-recent-done]")
+    assert has_element?(view, "#{tab}[data-recent-done]")
+    assert has_element?(view, "#{session_badge}[data-recent-done]")
+
+    # Leaving done immediately clears the highlight
+    send_status_event(ctrl, ref, sid, bid, seq + 4, "agent", "working")
+    _ = render(view)
+    refute has_element?(view, "#{pane}[data-recent-done]")
+    refute has_element?(view, "#{session_badge}[data-recent-done]")
+
+    # Background working -> done highlights the Activity drawer entry and expires via timer
+    view |> element("[data-testid='open-activity-btn']") |> render_click()
+
+    bg_working =
+      RexWeb.Activity.Reducer.new()
+      |> RexWeb.Activity.Reducer.put_record("remote", "s-old", "b-old", "claude", %{
+        "state" => "done",
+        "updated_at" => "2026-01-01T00:00:01Z"
+      })
+      |> RexWeb.Activity.Reducer.put_record("remote", "s-bg", "b-bg", "claude", %{
+        "state" => "working",
+        "updated_at" => "2026-01-01T00:00:01Z"
+      })
+
+    send(view.pid, {:global_activity_update, bg_working})
+    _ = render(view)
+
+    bg_done =
+      RexWeb.Activity.Reducer.put_record(bg_working, "remote", "s-bg", "b-bg", "claude", %{
+        "state" => "done",
+        "updated_at" => "2026-01-01T00:00:02Z"
+      })
+
+    send(view.pid, {:global_activity_update, bg_done})
+    _ = render(view)
+    assert has_element?(view, "[data-testid='activity-state-b-bg'][data-recent-done]")
+    refute has_element?(view, "[data-testid='activity-state-b-old'][data-recent-done]")
+
+    Process.sleep(120)
+    _ = :sys.get_state(view.pid)
+    refute has_element?(view, "[data-testid='activity-state-b-bg'][data-recent-done]")
+  end
+
   defp send_status_event(ctrl, ref, sid, bid, seq, id, state) do
     event = %RexEx.Event{
       type: "session_event",

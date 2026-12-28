@@ -15,6 +15,7 @@ defmodule RexWebWeb.WorkspaceComponents do
   attr :session_id, :string, required: true
   attr :focused_block_id, :string, default: nil
   attr :program_statuses, :map, default: %{}
+  attr :recent_done_blocks, :any, default: MapSet.new()
   attr :search_block_id, :string, default: nil
   attr :search_query, :string, default: ""
   attr :mobile_focus_only, :boolean, default: false
@@ -72,7 +73,11 @@ defmodule RexWebWeb.WorkspaceComponents do
           <span class="min-w-0 truncate font-medium" title={@block.id}>
             {@block.label}
           </span>
-          <.agent_status state={@program_status} test_id={"program-status-#{@block.id}"} />
+          <.agent_status
+            state={@program_status}
+            recent_done?={MapSet.member?(@recent_done_blocks, @block.id)}
+            test_id={"program-status-#{@block.id}"}
+          />
           <span
             :if={@block.terminal?}
             id={"pane-permission-#{@block.id}"}
@@ -354,6 +359,7 @@ defmodule RexWebWeb.WorkspaceComponents do
           session_id={@session_id}
           focused_block_id={@focused_block_id}
           program_statuses={@program_statuses}
+          recent_done_blocks={@recent_done_blocks}
           search_block_id={@search_block_id}
           search_query={@search_query}
           mobile_focus_only={@mobile_focus_only}
@@ -396,6 +402,7 @@ defmodule RexWebWeb.WorkspaceComponents do
           session_id={@session_id}
           focused_block_id={@focused_block_id}
           program_statuses={@program_statuses}
+          recent_done_blocks={@recent_done_blocks}
           search_block_id={@search_block_id}
           search_query={@search_query}
           mobile_focus_only={@mobile_focus_only}
@@ -408,6 +415,7 @@ defmodule RexWebWeb.WorkspaceComponents do
   end
 
   attr :state, :atom, required: true
+  attr :recent_done?, :boolean, default: false
   attr :test_id, :string, required: true
 
   def agent_status(assigns) do
@@ -417,6 +425,7 @@ defmodule RexWebWeb.WorkspaceComponents do
       data-testid={@test_id}
       data-agent-state={@state}
       data-state={to_string(@state)}
+      data-recent-done={@state == :done && @recent_done?}
       title={"Agent: #{String.capitalize(to_string(@state))}"}
       class="rex-activity-badge inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.25 text-[10px] font-medium"
     >

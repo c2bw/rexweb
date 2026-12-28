@@ -253,6 +253,15 @@
   }
 }
 
+@keyframes rex-done-drain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
 html, body {
   margin: 0;
   padding: 0;
@@ -884,6 +893,7 @@ button, a, select, input, [role="button"] {
     border: 1px solid var(--rex-border-strong);
     background: var(--rex-elevated);
     color: var(--rex-text-secondary);
+    transition: border-color 300ms var(--rex-ease), box-shadow 300ms var(--rex-ease);
   }
 
   .rex-activity-badge[data-state="working"] {
@@ -900,6 +910,29 @@ button, a, select, input, [role="button"] {
     border-color: var(--rex-mint-border);
     background: var(--rex-mint-bg);
     color: var(--rex-mint-text);
+  }
+
+  .rex-activity-badge[data-state="done"][data-recent-done] {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+    border-color: var(--rex-mint);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--rex-mint) 35%, transparent);
+  }
+
+  .rex-activity-badge[data-state="done"][data-recent-done]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--rex-mint) 48%, transparent),
+      color-mix(in srgb, var(--rex-mint-hover) 26%, transparent)
+    );
+    transform-origin: left center;
+    pointer-events: none;
+    animation: rex-done-drain 15s linear forwards;
   }
 
   .rex-activity-badge[data-state="blocked"] {
@@ -1163,7 +1196,8 @@ button, a, select, input, [role="button"] {
   .rex-panel,
   .rex-drawer-panel,
   .rex-backdrop,
-  .rex-working-spinner {
+  .rex-working-spinner,
+  .rex-activity-badge[data-state="done"][data-recent-done]::before {
     animation: none;
   }
 }

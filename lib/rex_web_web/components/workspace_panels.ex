@@ -921,6 +921,7 @@ defmodule RexWebWeb.WorkspacePanels do
   attr :activity_entries, :list, default: []
   attr :activity_counts, :map, default: %{working: 0, attention: 0, finished: 0}
   attr :activity_filter, :string, default: "all"
+  attr :recent_done_panes, :any, default: MapSet.new()
   attr :host_form_open, :boolean, default: false
   attr :host_form_editing_id, :string, default: nil
   attr :host_form_kind, :string, default: "ssh"
@@ -1552,6 +1553,10 @@ defmodule RexWebWeb.WorkspacePanels do
                 <div class="flex flex-wrap items-center gap-1.5">
                   <span
                     data-state={activity_state_key(entry.state)}
+                    data-recent-done={
+                      activity_state_key(entry.state) == "done" && not entry.stale? &&
+                        MapSet.member?(@recent_done_panes, {entry.host_id, entry.block_id})
+                    }
                     data-testid={"activity-state-#{entry.block_id}"}
                     class="rex-activity-badge inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium capitalize"
                   >
