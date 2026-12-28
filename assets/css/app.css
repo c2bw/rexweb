@@ -1191,17 +1191,6 @@ button, a, select, input, [role="button"] {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .rex-sign-in-card,
-  .rex-panel,
-  .rex-drawer-panel,
-  .rex-backdrop,
-  .rex-working-spinner,
-  .rex-activity-badge[data-state="done"][data-recent-done]::before {
-    animation: none;
-  }
-}
-
 [data-preserve-scroll] {
   overflow-anchor: none;
 }
