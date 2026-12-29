@@ -255,6 +255,45 @@ defmodule RexWeb.ActivityBridgeDeepLinkTest do
              RexWeb.Activity.Service.sync_host("nonexistent-host", server: svc)
   end
 
+  test "default polling caps cover 23 sessions with 4 panes each in every poll" do
+    sessions = for i <- 1..23, do: "many-s#{i}"
+    panes = for sid <- sessions, n <- 1..4, do: {sid, "#{sid}-b#{n}"}
+
+    :persistent_term.put(
+      {MockActivityBackend, :sessions},
+      Enum.map(sessions, &%{"session_id" => &1})
+    )
+
+    :persistent_term.put(
+      {MockActivityBackend, :blocks},
+      Enum.group_by(panes, &elem(&1, 0), &%{"block_id" => elem(&1, 1)})
+    )
+
+    :persistent_term.put(
+      {MockActivityBackend, :statuses},
+      Map.new(panes, &{&1, %{"root" => %{"state" => "working", "seq" => 1}}})
+    )
+
+    on_exit(fn ->
+      for key <- [:sessions, :blocks, :statuses],
+          do: :persistent_term.erase({MockActivityBackend, key})
+    end)
+
+    {:ok, svc} =
+      RexWeb.Activity.Service.start_link(
+        name: nil,
+        backend: MockActivityBackend,
+        poll_interval_ms: nil
+      )
+
+    for _poll <- 1..3 do
+      assert :ok == RexWeb.Activity.Service.sync_host("local", server: svc)
+      snap = RexWeb.Activity.Service.snapshot(svc)
+      assert Reducer.session_statuses(snap, "local") == Map.new(sessions, &{&1, :working})
+      assert Reducer.counts(snap).working == 92
+    end
+  end
+
   defmodule SlowActivityBackend do
     def start_client(_opts) do
       case :persistent_term.get({__MODULE__, :mode}, :hang) do

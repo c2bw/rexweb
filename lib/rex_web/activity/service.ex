@@ -25,9 +25,9 @@ defmodule RexWeb.Activity.Service do
   alias RexWeb.{Config, HostRegistry}
 
   @topic "rexweb:activity"
-  @default_max_sessions_per_host 16
+  @default_max_sessions_per_host 64
   @default_max_blocks_per_session 32
-  @default_max_blocks_per_poll 64
+  @default_max_blocks_per_poll 256
   @default_poll_interval_ms 15_000
   @default_host_timeout_ms 5_000
   @default_max_concurrency 4
