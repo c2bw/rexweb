@@ -539,7 +539,7 @@ defmodule RexWeb.Activity.Service do
             session_offset = Map.get(cursor, :session_offset, 0)
             block_offsets = Map.get(cursor, :block_offsets, %{})
 
-            {sessions, truncated_sessions?, next_session_offset} =
+            {sessions, truncated_sessions?} =
               take_fair_slice(raw_sessions, session_offset, max_sessions)
 
             live_session_ids =
@@ -551,33 +551,43 @@ defmodule RexWeb.Activity.Service do
             pruned_block_offsets =
               Map.filter(block_offsets, fn {sid, _} -> MapSet.member?(live_session_ids, sid) end)
 
-            {records, complete?, next_block_offsets, _budget} =
-              Enum.reduce(
+            {records, complete?, next_block_offsets, _budget, visited} =
+              Enum.reduce_while(
                 sessions,
-                {[], not truncated_sessions?, pruned_block_offsets, max_total_blocks},
-                fn s, {rec_acc, comp_acc, b_offs, budget} ->
+                {[], not truncated_sessions?, pruned_block_offsets, max_total_blocks, 0},
+                fn s, {rec_acc, comp_acc, b_offs, budget, visited} ->
                   if budget <= 0 or System.monotonic_time(:millisecond) >= soft_deadline do
-                    {rec_acc, false, b_offs, 0}
+                    {:halt, {rec_acc, false, b_offs, budget, visited}}
                   else
                     sid = Map.get(s, "session_id") || Map.get(s, :id)
 
-                    poll_session(
-                      backend,
-                      client,
-                      sid,
-                      min(max_blocks, budget),
-                      soft_deadline,
-                      rec_acc,
-                      comp_acc,
-                      b_offs,
-                      budget
-                    )
+                    {status, next_records, next_complete?, next_b_offs, next_budget} =
+                      poll_session(
+                        backend,
+                        client,
+                        sid,
+                        min(max_blocks, budget),
+                        soft_deadline,
+                        rec_acc,
+                        comp_acc,
+                        b_offs,
+                        budget
+                      )
+
+                    # A session whose panes were all cut off by the deadline goes first
+                    # next time, unless it already went first (never pin the cursor).
+                    if status == :starved and visited > 0 do
+                      {:halt, {next_records, false, next_b_offs, next_budget, visited}}
+                    else
+                      {:cont,
+                       {next_records, next_complete?, next_b_offs, next_budget, visited + 1}}
+                    end
                   end
                 end
               )
 
             next_cursor = %{
-              session_offset: next_session_offset,
+              session_offset: advance_offset(raw_sessions, session_offset, visited),
               block_offsets: next_block_offsets
             }
 
@@ -617,55 +627,56 @@ defmodule RexWeb.Activity.Service do
 
         offset = Map.get(block_offsets, sid, 0)
 
-        {sliced_blocks, truncated_blocks?, next_offset} =
-          take_fair_slice(terminal_blocks, offset, max_blocks)
+        {sliced_blocks, truncated_blocks?} = take_fair_slice(terminal_blocks, offset, max_blocks)
 
-        next_block_offsets =
-          if truncated_blocks?,
-            do: Map.put(block_offsets, sid, next_offset),
-            else: Map.delete(block_offsets, sid)
-
-        {next_records, next_complete?, rem_budget} =
-          Enum.reduce(
+        {next_records, next_complete?, polled} =
+          Enum.reduce_while(
             sliced_blocks,
-            {records, complete? and not truncated_blocks?, budget},
-            fn b, {rec_acc, comp_acc, b_left} ->
-              if b_left <= 0 or System.monotonic_time(:millisecond) >= soft_deadline do
-                {rec_acc, false, 0}
+            {records, complete? and not truncated_blocks?, 0},
+            fn b, {rec_acc, comp_acc, polled} ->
+              if System.monotonic_time(:millisecond) >= soft_deadline do
+                {:halt, {rec_acc, false, polled}}
               else
                 bid = Map.get(b, "block_id") || Map.get(b, :id)
                 {r, c} = poll_block(backend, client, sid, bid, rec_acc, comp_acc)
-                {r, c, b_left - 1}
+                {:cont, {r, c, polled + 1}}
               end
             end
           )
 
-        {next_records, next_complete?, next_block_offsets, rem_budget}
+        next_block_offsets =
+          if polled < length(terminal_blocks),
+            do: Map.put(block_offsets, sid, advance_offset(terminal_blocks, offset, polled)),
+            else: Map.delete(block_offsets, sid)
+
+        status = if polled == 0 and sliced_blocks != [], do: :starved, else: :polled
+
+        {status, next_records, next_complete?, next_block_offsets, budget - polled}
 
       _ ->
-        {records, false, block_offsets, budget}
+        {:polled, records, false, block_offsets, budget}
     end
   end
 
   defp poll_session(_, _, _, _, _, records, complete?, block_offsets, budget),
-    do: {records, complete?, block_offsets, budget}
+    do: {:polled, records, complete?, block_offsets, budget}
+
+  # Rotates `list` to start at `offset` and takes up to `limit` items. The rotation
+  # applies even when everything fits, since the pane budget or the soft deadline can
+  # still end a poll early. Callers advance the cursor by what they actually polled.
+  defp take_fair_slice([], _offset, _limit), do: {[], false}
 
   defp take_fair_slice(list, offset, limit)
        when is_list(list) and is_integer(limit) and limit > 0 do
     total = length(list)
-
-    if total <= limit do
-      {list, false, 0}
-    else
-      start = rem(max(offset, 0), total)
-      {head_part, tail_part} = Enum.split(list, start)
-      slice = Enum.take(tail_part ++ head_part, limit)
-      next_offset = rem(start + limit, total)
-      {slice, true, next_offset}
-    end
+    {head_part, tail_part} = Enum.split(list, rem(max(offset, 0), total))
+    {Enum.take(tail_part ++ head_part, limit), total > limit}
   end
 
-  defp take_fair_slice(list, _offset, _limit) when is_list(list), do: {list, false, 0}
+  defp take_fair_slice(list, _offset, _limit) when is_list(list), do: {list, false}
+
+  defp advance_offset([], _offset, _count), do: 0
+  defp advance_offset(list, offset, count), do: rem(max(offset, 0) + count, length(list))
 
   defp poll_block(backend, client, sid, bid, records, complete?)
        when is_binary(bid) do

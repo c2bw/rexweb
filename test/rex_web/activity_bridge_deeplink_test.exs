@@ -453,8 +453,109 @@ defmodule RexWeb.ActivityBridgeDeepLinkTest do
     def bind_target(_, sid, bid), do: {:ok, {sid, bid}}
 
     def program_status(_, {sid, bid}) do
+      Process.sleep(:persistent_term.get({__MODULE__, :status_delay_ms}, 0))
       {:ok, Map.get(:persistent_term.get({__MODULE__, :statuses}, %{}), {sid, bid}, %{})}
     end
+  end
+
+  defp start_starvation_service(host_id, blocks_by_session, opts) do
+    statuses =
+      for {sid, bids} <- blocks_by_session, bid <- bids, into: %{} do
+        {{sid, bid}, %{"root" => %{"state" => "working", "summary" => bid, "seq" => 1}}}
+      end
+
+    put = fn key, value -> :persistent_term.put({ControlledActivityBackend, key}, value) end
+    put.(:gate_pid, nil)
+    put.(:status_delay_ms, Keyword.get(opts, :status_delay_ms, 0))
+    put.(:sessions, for({sid, _} <- blocks_by_session, do: %{"session_id" => sid}))
+    put.(:statuses, statuses)
+
+    put.(
+      :blocks,
+      Map.new(blocks_by_session, fn {sid, bids} ->
+        {sid, Enum.map(bids, &%{"block_id" => &1})}
+      end)
+    )
+
+    {:ok, _} =
+      RexWeb.HostRegistry.put_profile(%{
+        id: host_id,
+        label: host_id,
+        kind: :local_unix,
+        socket_path: "/tmp/#{host_id}.sock",
+        enabled?: true
+      })
+
+    on_exit(fn ->
+      _ = RexWeb.HostRegistry.remove_profile(host_id)
+
+      for k <- [:gate_pid, :status_delay_ms, :sessions, :blocks, :statuses] do
+        :persistent_term.erase({ControlledActivityBackend, k})
+      end
+    end)
+
+    {:ok, svc} =
+      RexWeb.Activity.Service.start_link(
+        [name: nil, backend: ControlledActivityBackend] ++ Keyword.delete(opts, :status_delay_ms)
+      )
+
+    svc
+  end
+
+  # Syncs once and returns the {session_id, block_id} pairs that poll refreshed.
+  defp poll_fresh_blocks(svc, host_id) do
+    assert :ok == RexWeb.Activity.Service.sync_host(host_id, server: svc)
+
+    for {{^host_id, sid, bid, _}, %{stale?: false}} <-
+          RexWeb.Activity.Service.snapshot(svc).entries,
+        do: {sid, bid}
+  end
+
+  test "Activity.Service resumes from the first session skipped by the pane budget" do
+    svc =
+      start_starvation_service(
+        "budget-host",
+        [{"s1", ["a", "b"]}, {"s2", ["c", "d"]}, {"s3", ["e"]}, {"s4", ["f"]}],
+        max_blocks_per_poll: 2
+      )
+
+    assert Enum.sort(poll_fresh_blocks(svc, "budget-host")) == [{"s1", "a"}, {"s1", "b"}]
+    assert Enum.sort(poll_fresh_blocks(svc, "budget-host")) == [{"s2", "c"}, {"s2", "d"}]
+    assert Enum.sort(poll_fresh_blocks(svc, "budget-host")) == [{"s3", "e"}, {"s4", "f"}]
+    assert Enum.sort(poll_fresh_blocks(svc, "budget-host")) == [{"s1", "a"}, {"s1", "b"}]
+  end
+
+  test "Activity.Service does not jump over budget-skipped sessions when the session cap also applies" do
+    svc =
+      start_starvation_service(
+        "budget-cap-host",
+        for(n <- 1..4, do: {"s#{n}", ["a", "b"]}),
+        max_sessions_per_host: 2,
+        max_blocks_per_poll: 2
+      )
+
+    polled =
+      for _ <- 1..4 do
+        svc |> poll_fresh_blocks("budget-cap-host") |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+      end
+
+    assert polled == [["s1"], ["s2"], ["s3"], ["s4"]]
+  end
+
+  test "Activity.Service eventually polls every pane when the soft deadline cuts polls short" do
+    # At most two 410 ms status reads start before the 800 ms soft deadline.
+    svc =
+      start_starvation_service(
+        "deadline-host",
+        [{"s1", ["a", "b", "c"]}, {"s2", ["d"]}],
+        host_timeout_ms: 1_000,
+        status_delay_ms: 410
+      )
+
+    polled = Enum.flat_map(1..4, fn _ -> poll_fresh_blocks(svc, "deadline-host") end)
+
+    assert polled |> Enum.uniq() |> Enum.sort() ==
+             [{"s1", "a"}, {"s1", "b"}, {"s1", "c"}, {"s2", "d"}]
   end
 
   test "v0.1.0: Activity.Service rotates fairly beyond session/block caps and rejects in-flight results from removed/disabled/reconfigured hosts" do
