@@ -6,6 +6,8 @@ defmodule RexWeb.RexBackend.SDK do
 
   @behaviour RexWeb.RexBackend
 
+  require Logger
+
   alias RexWeb.Config
 
   @impl true
@@ -151,7 +153,9 @@ defmodule RexWeb.RexBackend.SDK do
       |> Keyword.take([:focus, :idempotency_key, :window_label])
       |> maybe_put_window_label(Keyword.get(opts, :label))
 
-    RexEx.Windows.create(client, session_id, terminal_layout(opts), win_opts)
+    client
+    |> RexEx.Windows.create(session_id, terminal_layout(opts), win_opts)
+    |> release_created_blocks(client)
   end
 
   defp maybe_put_window_label(opts, label) when is_binary(label) and byte_size(label) > 0 do
@@ -210,7 +214,28 @@ defmodule RexWeb.RexBackend.SDK do
       when direction in [:horizontal, :vertical] do
     {cwd, split_opts} = Keyword.pop(opts, :cwd)
     layout_opts = maybe_put_cwd([], cwd)
-    RexEx.Blocks.split(client, target, direction, RexEx.Layout.terminal(layout_opts), split_opts)
+
+    client
+    |> RexEx.Blocks.split(target, direction, RexEx.Layout.terminal(layout_opts), split_opts)
+    |> release_created_blocks(client)
+  end
+
+  # Rex makes the creating client own a block, and only the owner sets its PTY size.
+  # Terminals attach through their own clients, so give up ownership before the pane
+  # is announced. Otherwise their resize requests are accepted but never applied.
+  defp release_created_blocks({:ok, %{blocks: blocks}} = created, client) do
+    Enum.each(blocks, &release_block(client, &1))
+    created
+  end
+
+  defp release_created_blocks(result, _client), do: result
+
+  # The pane already exists, so a failed release must not report its creation as failed.
+  defp release_block(client, target) do
+    case RexEx.Blocks.release(client, target) do
+      {:ok, _owner} -> :ok
+      {:error, %{kind: kind}} -> Logger.warning("Could not release Rex block ownership: #{kind}")
+    end
   end
 
   @impl true
@@ -290,8 +315,29 @@ defmodule RexWeb.RexBackend.SDK do
 
   @impl true
   def undo_close(client) do
-    RexEx.Clients.undo_close(client)
+    # Reopening a pane or tab makes this client the owner again, even after a release.
+    with {:ok, reopened} <- RexEx.Clients.undo_close(client) do
+      release_reopened_blocks(client, reopened)
+      {:ok, reopened}
+    end
   end
+
+  defp release_reopened_blocks(client, %{"session_id" => sid} = reopened)
+       when is_binary(sid) and sid != "" do
+    with {:ok, view} <- session_view(client, sid) do
+      for window <- view["windows"] || [],
+          reopened["window_id"] in [nil, "", window["window_id"]],
+          layer <- window["layers"] || [],
+          %{"block_id" => block_id} <- layer["blocks"] || [],
+          {:ok, target} <- [bind_target(client, sid, block_id)] do
+        release_block(client, target)
+      end
+    end
+
+    :ok
+  end
+
+  defp release_reopened_blocks(_client, _reopened), do: :ok
 
   @impl true
   def reply_client_event(client, call_id, opts) do

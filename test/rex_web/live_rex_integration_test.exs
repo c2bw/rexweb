@@ -62,6 +62,46 @@ defmodule RexWeb.LiveRexIntegrationTest do
     end
   end
 
+  test "terminal clients can size panes the workspace client splits, opens and reopens", %{
+    client: client,
+    socket: socket
+  } do
+    {:ok, %{"session_id" => sid, "session" => session}} =
+      SDK.create_session(client, label: "rexweb-size-#{System.unique_integer([:positive])}")
+
+    {:ok, terminal} = SDK.start_client(socket: socket)
+    :ok = SDK.await_ready(terminal, timeout: 5_000)
+
+    assert_resizable = fn %{block_id: block_id}, cols, rows ->
+      {:ok, target} = SDK.bind_target(terminal, sid, block_id)
+      assert :ok = SDK.request_size(terminal, target, cols, rows, [])
+
+      assert {:ok, %{"columns" => ^cols, "rows" => ^rows}} =
+               SDK.terminal_size(terminal, target)
+    end
+
+    try do
+      first = session.initial_windows |> hd() |> Map.fetch!(:blocks) |> hd()
+
+      {:ok, %{blocks: [split]}} = SDK.split_block(client, first, :horizontal, focus: true)
+      assert_resizable.(split, 111, 33)
+      {:ok, _} = SDK.close_block(client, split)
+      {:ok, _} = SDK.undo_close(client)
+      assert_resizable.(split, 112, 34)
+
+      {:ok, %{id: window_id, blocks: [tab]}} = SDK.create_window(client, sid, focus: true)
+      {:ok, %{blocks: [tab_split]}} = SDK.split_block(client, tab, :vertical, focus: true)
+      assert_resizable.(tab, 113, 35)
+      {:ok, _} = SDK.close_window(client, sid, window_id)
+      {:ok, _} = SDK.undo_close(client)
+      assert_resizable.(tab, 114, 36)
+      assert_resizable.(tab_split, 115, 37)
+    after
+      SDK.stop_client(terminal)
+      assert :ok = SDK.destroy_session(client, sid)
+    end
+  end
+
   test "P0 #1 routes WorkspaceController cleanly between two isolated Rex servers without silent fallback",
        %{client: client1} do
     # Start a second disposable isolated Rex server on its own temporary directory & socket

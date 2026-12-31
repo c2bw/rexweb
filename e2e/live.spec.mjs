@@ -251,6 +251,51 @@ test("renames a disposable Rex session and splits, resizes, zooms and closes its
   await expect(tabs(page)).toHaveCount(1);
 });
 
+test("fits split, new tab and reopened terminals to their panes without a page refresh", async ({ page }) => {
+  await start(page, "pane-fit");
+  // The host clips an oversized canvas and leaves a gap around an undersized one.
+  // Less than two cells of slack on each axis means the PTY size matches its pane.
+  const slack = (terminal) => terminal.evaluate((el) => {
+    const term = window.__rexwebTerminals?.[el.dataset.blockId];
+    const canvas = el.querySelector("canvas");
+    if (!term || !canvas) return null;
+    const { cols, rows } = term.getDimensions();
+    const box = canvas.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    const width = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const height = el.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    return Math.max(
+      Math.abs(width - 15 - box.width) / (box.width / cols),
+      Math.abs(height - box.height) / (box.height / rows)
+    );
+  });
+  const fits = async (count) => {
+    await expect(host(page)).toHaveCount(count);
+    for (let index = 0; index < count; index++) {
+      await expect(pane(page).nth(index).getByTestId(/^pane-status-/)).toHaveText("Connected");
+      await expect.poll(() => slack(host(page).nth(index)), { timeout: 8000 }).toBeLessThan(2);
+    }
+  };
+
+  await fits(1);
+  await pane(page).first().getByTitle("Split Right").click();
+  await fits(2);
+  await pane(page).last().getByTitle("Split Down").click();
+  await fits(3);
+
+  await pane(page).last().getByTitle("Close pane").click();
+  await page.getByTestId("confirm-accept-btn").click();
+  await fits(2);
+  await page.setViewportSize({ width: 1130, height: 760 });
+  await fits(2);
+  await page.keyboard.press("Control+Shift+U");
+  await fits(3);
+
+  await page.getByTestId("new-window-btn").click();
+  await expect(tabs(page)).toHaveCount(2);
+  await fits(1);
+});
+
 test("checks one PTY query response, arrow and control keys, bracketed paste and SGR mouse", async ({ page }) => {
   test.skip(!executable(["python3"]), "Python 3 PTY fixture unavailable");
   await start(page, "input");

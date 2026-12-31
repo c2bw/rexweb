@@ -25,4 +25,6 @@ M7 adds bounded reconnect with a fresh terminal attachment and a fresh control c
 
 The sessions sidebar uses the connected Rex host's session order. A reorder is a control-plane mutation through `RexEx.Sessions.move/3`, followed by a fresh session list. The workspace keeps its current session attachment during the move.
 
+Rex assigns block ownership to the client that creates or reopens a block, and only the owner sets the PTY size. `RexWeb.RexBackend.SDK` releases that ownership with `RexEx.Blocks.release/2` after each split, new tab and undo-close, because terminals are sized by their own dedicated clients. RexWeb releases instead of having terminals take ownership, so it never overrides another Rex client that owns the block.
+
 Floating layers are repositioned through the control plane with `RexEx.Layers.resize/4`. Docking uses `RexEx.Blocks.move/4` beside a tiled pane and preserves the original block and its process. When the current tab has an empty tiled layout, RexWeb creates a tab with a shell to provide the required tiled anchor.
