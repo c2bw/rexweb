@@ -233,7 +233,8 @@ test("renames a disposable Rex session and splits, resizes, zooms and closes its
   await page.mouse.move(x + 115, y, { steps: 4 });
   await page.mouse.up();
   await page.reload();
-  await page.getByRole("button", { name: renamed, exact: true }).click();
+  // The selected session's button also names its tab count, so find it by its ID.
+  await page.getByTestId(`session-item-${sessionId}`).click();
   await expect(divider.locator("xpath=preceding-sibling::*[1]")).toHaveCSS("flex-grow", /^0\.[6-9]/);
 
   await pane(page).first().getByTitle("Toggle zoom").click();
