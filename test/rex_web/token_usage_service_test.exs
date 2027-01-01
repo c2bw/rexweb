@@ -427,7 +427,10 @@ defmodule RexWeb.TokenUsageServiceTest do
     test "run at once, and dead hosts leave one place for quick ones", ctx do
       live = names("live", 3)
       start_with(ctx, live, 60_000)
-      assert Enum.sort(serve(3, now_reply())) == live
+      # All are asked before the first answer, after which that host is soon due again.
+      first = for _ <- 1..3, do: next_asked()
+      assert Enum.sort(Enum.map(first, &elem(&1, 0))) == live
+      for {_, pid} <- first, do: send(pid, {:reply, now_reply()})
 
       add_all(ctx, names("dead", 12))
       held = hold_dead(3)
@@ -447,9 +450,13 @@ defmodule RexWeb.TokenUsageServiceTest do
       start_with(ctx, dead, 0)
       first = for _ <- 1..3, do: next_asked()
       refute_receive {:asked, _, _, _, _}, 100
-      for {_, pid} <- first, do: send(pid, {:reply, {:error, :timeout}})
+      # With two held, the others are asked one by one. Requests that run at the same time
+      # can report in any order, and a failed host is soon due again.
+      [{_, one} | held] = first
+      send(one, {:reply, {:error, :timeout}})
       asked = Enum.map(first, &elem(&1, 0)) ++ serve(9, {:error, :timeout})
       assert Enum.sort(asked) == Enum.sort(dead)
+      for {_, pid} <- held, do: send(pid, {:reply, {:error, :timeout}})
 
       [one | _] = hold_dead(3)
       add_all(ctx, live)
