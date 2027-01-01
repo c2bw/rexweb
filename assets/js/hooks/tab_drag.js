@@ -11,7 +11,7 @@ export const TabDragHook = {
 
     this.clearDropIndicators = () => {
       this.el.querySelectorAll("[data-window-id]").forEach((el) => {
-        el.classList.remove("border-l-2", "border-l-emerald-400", "border-r-2", "border-r-emerald-400");
+        el.removeAttribute("data-tab-drop");
       });
     };
 
@@ -42,11 +42,7 @@ export const TabDragHook = {
       this.clearDropIndicators();
       const rect = tab.getBoundingClientRect();
       const dropAfter = e.clientX > rect.left + rect.width / 2;
-      if (dropAfter) {
-        tab.classList.add("border-r-2", "border-r-emerald-400");
-      } else {
-        tab.classList.add("border-l-2", "border-l-emerald-400");
-      }
+      tab.dataset.tabDrop = dropAfter ? "after" : "before";
     };
 
     this.onDrop = (e) => {

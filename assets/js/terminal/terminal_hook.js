@@ -83,16 +83,16 @@ function parseHexColor(hex) {
 
 const TERMINAL_THEMES = {
   dark: {
-    background: "#111519",
-    foreground: "#e6ecef",
-    cursor: "#63d4aa",
-    selectionBackground: "#26333d",
+    background: "#15191f",
+    foreground: "#e6e8ec",
+    cursor: "#e6e8ec",
+    selectionBackground: "#343a46",
   },
   light: {
-    background: "#fcfdfd",
-    foreground: "#162220",
-    cursor: "#167d5b",
-    selectionBackground: "#d2e5dd",
+    background: "#ffffff",
+    foreground: "#1f1d24",
+    cursor: "#1f1d24",
+    selectionBackground: "#d9d5e0",
   },
   "high-contrast": {
     background: "#000000",

@@ -190,7 +190,7 @@ defmodule RexWebWeb.WorkspacePanels do
           <div :if={is_nil(@mode)} class="space-y-5">
             <section class="space-y-2.5">
               <div class="flex items-center justify-between gap-2">
-                <h3 class="text-[11px] font-semibold uppercase tracking-wider rex-text-muted">
+                <h3 class="text-[11px] font-semibold rex-text-muted">
                   Saved scripts
                 </h3>
                 <button
@@ -249,7 +249,7 @@ defmodule RexWebWeb.WorkspacePanels do
               <div class="flex items-center justify-between gap-2">
                 <h3
                   id="script-harnesses-heading"
-                  class="text-[11px] font-semibold uppercase tracking-wider rex-text-muted"
+                  class="text-[11px] font-semibold rex-text-muted"
                 >
                   Coding harnesses
                 </h3>
@@ -298,7 +298,7 @@ defmodule RexWebWeb.WorkspacePanels do
             phx-submit="save_script_harness"
             class="space-y-3.5"
           >
-            <h3 class="text-xs font-semibold uppercase tracking-wider rex-text-muted">
+            <h3 class="text-xs font-semibold rex-text-muted">
               {if @selection, do: "Edit harness", else: "Add harness"}
             </h3>
             <div class="grid gap-3 sm:grid-cols-2">
@@ -386,7 +386,7 @@ defmodule RexWebWeb.WorkspacePanels do
             phx-submit="save_custom_script"
             class="space-y-3.5"
           >
-            <h3 class="text-xs font-semibold uppercase tracking-wider rex-text-muted">
+            <h3 class="text-xs font-semibold rex-text-muted">
               {if @selection, do: "Edit script", else: "New script"}
             </h3>
             <label class="block space-y-1">
@@ -975,7 +975,7 @@ defmodule RexWebWeb.WorkspacePanels do
           class="p-5 border-b rex-border space-y-3 max-h-[58%] overflow-y-auto"
         >
           <div class="flex items-center justify-between">
-            <h3 class="text-xs font-semibold uppercase tracking-wider rex-text-muted">Hosts</h3>
+            <h3 class="text-xs font-semibold rex-text-muted">Hosts</h3>
             <button
               type="button"
               phx-click={if @host_form_open, do: "close_host_form", else: "open_add_host_form"}
@@ -1468,7 +1468,7 @@ defmodule RexWebWeb.WorkspacePanels do
 
         <div class="p-4 flex-1 flex flex-col min-h-0 space-y-3">
           <div class="flex items-center justify-between gap-2">
-            <h3 class="text-xs font-semibold uppercase tracking-wider rex-text-muted">
+            <h3 class="text-xs font-semibold rex-text-muted">
               Program Activity
             </h3>
             <div class="flex items-center gap-2">

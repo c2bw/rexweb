@@ -187,7 +187,7 @@ defmodule RexWebWeb.CommandPalette do
             >
               <div
                 id={"palette-group-#{section_idx}"}
-                class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider rex-text-muted"
+                class="px-3 py-1 text-[10px] font-medium rex-text-muted"
               >
                 {section_label}
               </div>
@@ -208,7 +208,7 @@ defmodule RexWebWeb.CommandPalette do
                   "w-full text-left px-3 py-2 flex items-center justify-between gap-3 transition-colors border-l-2",
                   if(!entry.available?, do: "opacity-50 cursor-not-allowed rex-text-muted"),
                   if(entry.id == @selected_id,
-                    do: "rex-session-selected border-[var(--rex-mint)]",
+                    do: "rex-session-selected",
                     else: "border-transparent enabled:hover:bg-[var(--rex-elevated)]"
                   )
                 ]}

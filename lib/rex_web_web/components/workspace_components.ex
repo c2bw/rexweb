@@ -43,7 +43,7 @@ defmodule RexWebWeb.WorkspaceComponents do
       data-testid={"pane-#{@block.id}"}
       data-pane-drop-target={unless @dockable, do: @block.id}
       class={[
-        "rex-pane group/pane relative flex-1 flex-col min-w-0 min-h-0 border-0 lg:border lg:rounded-xl lg:overflow-hidden",
+        "rex-pane relative flex-1 flex-col min-w-0 min-h-0 border-0 lg:border lg:rounded-xl lg:overflow-hidden",
         if(@mobile_focus_only && not @focused?, do: "hidden lg:flex", else: "flex"),
         if(@focused?, do: "rex-pane-focused")
       ]}
@@ -51,7 +51,7 @@ defmodule RexWebWeb.WorkspaceComponents do
       <div
         draggable="true"
         data-pane-drag-handle={@block.id}
-        class="rex-pane-header flex shrink-0 items-center justify-between gap-x-2 border-b px-2.5 text-xs select-none lg:cursor-grab lg:active:cursor-grabbing"
+        class="rex-pane-header flex shrink-0 items-center justify-between gap-x-2 border-b px-3 text-xs select-none lg:cursor-grab lg:active:cursor-grabbing"
       >
         <div class="rex-pane-meta flex min-w-0 items-center gap-2">
           <span
@@ -67,10 +67,10 @@ defmodule RexWebWeb.WorkspaceComponents do
             aria-hidden="true"
             class={[
               "inline-block size-1.5 rounded-full shrink-0",
-              if(@focused?, do: "bg-[var(--rex-mint)]", else: "bg-[var(--rex-text-muted)]")
+              if(@focused?, do: "bg-[var(--rex-text)]", else: "bg-[var(--rex-text-muted)]")
             ]}
           />
-          <span class="min-w-0 truncate font-medium" title={@block.id}>
+          <span class="rex-pane-label min-w-0 truncate text-[13px] font-medium" title={@block.id}>
             {@block.label}
           </span>
           <.agent_status
@@ -139,13 +139,7 @@ defmodule RexWebWeb.WorkspaceComponents do
         <div
           id={"pane-actions-#{@block.id}"}
           data-preserve-scroll
-          class={[
-            "rex-pane-actions rex-no-scrollbar flex shrink-0 items-center gap-0.5 transition-opacity",
-            if(not @focused?,
-              do:
-                "lg:opacity-60 lg:group-hover/pane:opacity-100 lg:group-focus-within/pane:opacity-100"
-            )
-          ]}
+          class="rex-pane-actions rex-no-scrollbar flex shrink-0 items-center gap-0.5 transition-opacity"
         >
           <button
             :if={@dockable}
@@ -382,7 +376,7 @@ defmodule RexWebWeb.WorkspaceComponents do
         aria-valuemax="90"
         aria-valuenow={round((@split.ratio || 0.5) * 100)}
         class={[
-          "rex-split-divider shrink-0 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--rex-mint)]",
+          "rex-split-divider shrink-0 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--rex-focus)]",
           if(@mobile_focus_only, do: "hidden lg:block", else: "block"),
           if(@vertical?, do: "h-2 cursor-row-resize", else: "w-2 cursor-col-resize")
         ]}

@@ -1819,7 +1819,7 @@ defmodule RexWebWeb.WorkspaceLive do
             aria-expanded={to_string(@mobile_nav_open)}
             aria-controls="workspace-sessions"
             data-testid="mobile-nav-btn"
-            class="rex-control lg:hidden inline-flex size-8 items-center justify-center rounded-lg"
+            class="rex-control lg:hidden inline-flex size-8 shrink-0 items-center justify-center rounded-full"
           >
             <.ui_icon name={:menu} class="size-4" />
           </button>
@@ -1831,7 +1831,7 @@ defmodule RexWebWeb.WorkspaceLive do
             aria-controls="workspace-sessions"
             data-testid="toggle-sidebar-btn"
             title={if @sidebar_collapsed, do: "Show sidebar", else: "Collapse sidebar"}
-            class="rex-quiet-control hidden lg:inline-flex size-7 items-center justify-center rounded-md"
+            class="rex-quiet-control hidden lg:inline-flex size-7 items-center justify-center rounded-full"
           >
             <.ui_icon name={:sidebar} class="size-4" />
           </button>
@@ -1923,7 +1923,7 @@ defmodule RexWebWeb.WorkspaceLive do
             id="open-custom-scripts"
             aria-haspopup="dialog"
             title="Custom scripts & coding harnesses"
-            class="rex-quiet-control inline-flex items-center gap-1.5 min-h-8 rounded-md px-2 py-1 lg:min-h-7 cursor-pointer"
+            class="rex-quiet-control inline-flex items-center gap-1.5 min-h-8 rounded-full px-2 py-1 lg:min-h-7 cursor-pointer"
           >
             <.ui_icon name={:script} class="size-3.5" />
             <span>Custom scripts</span>
@@ -1935,7 +1935,7 @@ defmodule RexWebWeb.WorkspaceLive do
             phx-value-panel="appearance"
             data-testid="open-appearance-btn"
             title="Appearance & Theme Settings"
-            class="rex-quiet-control hidden lg:inline-flex items-center gap-1.5 rounded-md px-2 py-1"
+            class="rex-quiet-control hidden lg:inline-flex items-center gap-1.5 rounded-full px-2 py-1"
           >
             <.ui_icon name={:theme} class="size-3.5" />
             <span>Theme</span>
@@ -1946,7 +1946,7 @@ defmodule RexWebWeb.WorkspaceLive do
             phx-value-panel="activity"
             data-testid="open-activity-btn"
             title="Hosts & Activity Center"
-            class="rex-quiet-control hidden lg:inline-flex items-center gap-1.5 rounded-md px-2 py-1"
+            class="rex-quiet-control hidden lg:inline-flex items-center gap-1.5 rounded-full px-2 py-1"
           >
             <.ui_icon name={:server} class="size-3.5" />
             <span>Hosts</span>
@@ -1957,7 +1957,7 @@ defmodule RexWebWeb.WorkspaceLive do
             phx-value-panel="forwards"
             data-testid="open-forwards-btn"
             title="Port Forwards & Downloads"
-            class="rex-quiet-control hidden lg:inline-flex items-center gap-1.5 rounded-md px-2 py-1"
+            class="rex-quiet-control hidden lg:inline-flex items-center gap-1.5 rounded-full px-2 py-1"
           >
             <.ui_icon name={:forwards} class="size-3.5" />
             <span>Forwards</span>
@@ -1968,7 +1968,7 @@ defmodule RexWebWeb.WorkspaceLive do
             id="workspace-palette-button"
             data-testid="open-palette-btn"
             title="Open Command Palette (Ctrl+Shift+P)"
-            class="rex-control flex min-h-8 items-center gap-1.5 rounded-md px-2.5 lg:min-h-7"
+            class="rex-control flex min-h-8 items-center gap-1.5 rounded-full px-2.5 lg:min-h-7"
           >
             <.ui_icon name={:command} class="size-3.5" />
             <span>Palette</span>
@@ -1982,7 +1982,7 @@ defmodule RexWebWeb.WorkspaceLive do
             data-testid="toggle-zen-btn"
             title="Zen Focus Mode (hide chrome)"
             aria-label="Enter Zen Focus Mode"
-            class="rex-quiet-control inline-flex size-8 lg:size-7 items-center justify-center rounded-md"
+            class="rex-quiet-control inline-flex size-8 lg:size-7 items-center justify-center rounded-full"
           >
             <.ui_icon name={:zen} class="size-3.5" />
           </button>
@@ -1992,7 +1992,7 @@ defmodule RexWebWeb.WorkspaceLive do
               type="submit"
               data-testid="logout-btn"
               title="Sign out"
-              class="rex-quiet-control inline-flex items-center gap-1 min-h-8 rounded-md px-2 lg:min-h-7 hover:text-rose-300"
+              class="rex-quiet-control inline-flex items-center gap-1 min-h-8 rounded-full px-2 lg:min-h-7 hover:text-rose-300"
             >
               <.ui_icon name={:logout} class="size-3.5" />
               <span class="hidden sm:inline">Sign out</span>
@@ -2055,7 +2055,7 @@ defmodule RexWebWeb.WorkspaceLive do
             class="rex-sidebar-heading border-b rex-border px-2.5 pb-2.5 space-y-1.5"
           >
             <div class="flex items-center justify-between gap-1">
-              <span class="text-[10px] font-semibold uppercase tracking-wider rex-text-muted">
+              <span class="text-[11px] font-medium rex-text-muted">
                 Host
               </span>
               <div class="flex items-center gap-1">
@@ -2143,7 +2143,7 @@ defmodule RexWebWeb.WorkspaceLive do
           </div>
 
           <div class="flex items-center justify-between gap-2 px-3 pt-2.5 pb-2">
-            <h2 class="text-[11px] font-semibold uppercase tracking-wider rex-text-muted">
+            <h2 class="text-[11px] font-medium rex-text-muted">
               Sessions
             </h2>
             <button
@@ -2151,7 +2151,7 @@ defmodule RexWebWeb.WorkspaceLive do
               type="button"
               phx-click="create_session"
               data-testid="new-session-btn"
-              class="rex-primary inline-flex items-center gap-1 min-h-7 rounded-md px-2 text-xs"
+              class="rex-primary inline-flex items-center gap-1 min-h-7 rounded-full px-2.5 text-xs"
             >
               <.ui_icon name={:plus} class="size-3" />
               <span>New</span>
@@ -2193,7 +2193,7 @@ defmodule RexWebWeb.WorkspaceLive do
               id={"session-row-#{session.id}"}
               data-session-row={session.id}
               class={[
-                "rex-session group relative flex min-w-0 items-stretch rounded-lg text-xs",
+                "rex-session group relative flex min-w-0 items-stretch rounded-lg text-[13px]",
                 if(@selected_session_id == session.id, do: "rex-session-selected")
               ]}
             >
@@ -2343,99 +2343,103 @@ defmodule RexWebWeb.WorkspaceLive do
             phx-hook="TabDragHook"
             class="rex-tab-bar min-w-0 shrink-0 border-b px-2 flex items-center justify-between gap-2 text-xs"
           >
-            <div
-              id="workspace-tabs"
-              role="tablist"
-              aria-label="Workspace tabs"
-              data-preserve-scroll={@selected_session_id}
-              class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rex-no-scrollbar"
-            >
+            <div class="flex min-w-0 flex-1 items-center gap-1.5">
               <div
-                :for={win <- @view.windows}
-                :key={win.id}
-                id={"workspace-tab-#{win.id}"}
-                draggable="true"
-                data-window-id={win.id}
-                class={[
-                  "rex-tab group flex h-7 items-stretch gap-0.5 rounded-md border pr-1 shrink-0 cursor-grab active:cursor-grabbing",
-                  if(@active_window && @active_window.id == win.id, do: "rex-tab-selected")
-                ]}
+                id="workspace-tabs"
+                role="tablist"
+                aria-label="Workspace tabs"
+                data-preserve-scroll={@selected_session_id}
+                class="rex-tab-track flex min-w-0 items-center gap-[3px] overflow-x-auto rex-no-scrollbar"
               >
-                <.form
-                  :if={@renaming_window_id == win.id}
-                  for={%{}}
-                  id={"rename-window-form-#{win.id}"}
-                  phx-submit="submit_rename_window"
-                  data-escape-scope
-                  class="flex items-center gap-1 pl-2"
+                <div
+                  :for={win <- @view.windows}
+                  :key={win.id}
+                  id={"workspace-tab-#{win.id}"}
+                  draggable="true"
+                  data-window-id={win.id}
+                  class={[
+                    "rex-tab group flex h-7.5 items-stretch gap-0.5 rounded-full border pr-1.5 shrink-0 text-[13px] cursor-grab active:cursor-grabbing",
+                    if(@active_window && @active_window.id == win.id, do: "rex-tab-selected")
+                  ]}
                 >
-                  <input type="hidden" name="window_id" value={win.id} />
-                  <input
-                    type="text"
-                    name="label"
-                    value={win.label}
-                    aria-label="Tab name"
-                    autofocus
-                    class="rex-input w-28 rounded px-1.5 py-0.5 text-xs"
-                  />
+                  <.form
+                    :if={@renaming_window_id == win.id}
+                    for={%{}}
+                    id={"rename-window-form-#{win.id}"}
+                    phx-submit="submit_rename_window"
+                    data-escape-scope
+                    class="flex items-center gap-1 pl-2"
+                  >
+                    <input type="hidden" name="window_id" value={win.id} />
+                    <input
+                      type="text"
+                      name="label"
+                      value={win.label}
+                      aria-label="Tab name"
+                      autofocus
+                      class="rex-input w-28 rounded px-1.5 py-0.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      phx-click="cancel_rename"
+                      data-escape-dismiss
+                      aria-label="Cancel rename"
+                      class="rex-quiet-control inline-flex size-5 items-center justify-center rounded"
+                    >
+                      <.ui_icon name={:close} class="size-3" />
+                    </button>
+                  </.form>
+                  <button
+                    :if={@renaming_window_id != win.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={
+                      to_string(not is_nil(@active_window) and @active_window.id == win.id)
+                    }
+                    phx-click="select_window"
+                    phx-value-window_id={win.id}
+                    id={"window-tab-#{win.id}"}
+                    data-testid={"window-tab-#{win.id}"}
+                    aria-current={if @active_window && @active_window.id == win.id, do: "true"}
+                    class="self-stretch flex items-center max-w-48 truncate pl-3 pr-1 text-left font-medium cursor-pointer"
+                  >
+                    {win.label}
+                  </button>
+                  <span class="flex items-center">
+                    <.agent_status
+                      state={
+                        ProgramStatus.highest(
+                          Enum.map(win.terminal_ids, &Map.get(@pane_statuses, &1))
+                        )
+                      }
+                      recent_done?={
+                        Enum.any?(win.terminal_ids, &MapSet.member?(@recent_done_blocks, &1))
+                      }
+                      test_id={"tab-agent-status-#{win.id}"}
+                    />
+                  </span>
+                  <button
+                    :if={@renaming_window_id != win.id}
+                    type="button"
+                    phx-click="start_rename_window"
+                    phx-value-window_id={win.id}
+                    title="Rename tab"
+                    aria-label="Rename tab"
+                    class="rex-quiet-control self-center inline-flex size-5 items-center justify-center rounded-full cursor-pointer lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
+                  >
+                    <.ui_icon name={:edit} class="size-3" />
+                  </button>
                   <button
                     type="button"
-                    phx-click="cancel_rename"
-                    data-escape-dismiss
-                    aria-label="Cancel rename"
-                    class="rex-quiet-control inline-flex size-5 items-center justify-center rounded"
+                    phx-click="close_window"
+                    phx-value-window_id={win.id}
+                    title="Close tab"
+                    aria-label="Close tab"
+                    class="rex-quiet-control self-center inline-flex size-5 items-center justify-center rounded-full cursor-pointer hover:text-rose-300"
                   >
                     <.ui_icon name={:close} class="size-3" />
                   </button>
-                </.form>
-                <button
-                  :if={@renaming_window_id != win.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={
-                    to_string(not is_nil(@active_window) and @active_window.id == win.id)
-                  }
-                  phx-click="select_window"
-                  phx-value-window_id={win.id}
-                  id={"window-tab-#{win.id}"}
-                  data-testid={"window-tab-#{win.id}"}
-                  aria-current={if @active_window && @active_window.id == win.id, do: "true"}
-                  class="self-stretch flex items-center max-w-40 truncate pl-2 pr-1 text-left font-medium cursor-pointer"
-                >
-                  {win.label}
-                </button>
-                <span class="flex items-center">
-                  <.agent_status
-                    state={
-                      ProgramStatus.highest(Enum.map(win.terminal_ids, &Map.get(@pane_statuses, &1)))
-                    }
-                    recent_done?={
-                      Enum.any?(win.terminal_ids, &MapSet.member?(@recent_done_blocks, &1))
-                    }
-                    test_id={"tab-agent-status-#{win.id}"}
-                  />
-                </span>
-                <button
-                  :if={@renaming_window_id != win.id}
-                  type="button"
-                  phx-click="start_rename_window"
-                  phx-value-window_id={win.id}
-                  title="Rename tab"
-                  aria-label="Rename tab"
-                  class="rex-quiet-control self-center inline-flex size-5 items-center justify-center rounded cursor-pointer lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
-                >
-                  <.ui_icon name={:edit} class="size-3" />
-                </button>
-                <button
-                  type="button"
-                  phx-click="close_window"
-                  phx-value-window_id={win.id}
-                  title="Close tab"
-                  aria-label="Close tab"
-                  class="rex-quiet-control self-center inline-flex size-5 items-center justify-center rounded cursor-pointer hover:text-rose-300"
-                >
-                  <.ui_icon name={:close} class="size-3" />
-                </button>
+                </div>
               </div>
 
               <button
@@ -2444,7 +2448,7 @@ defmodule RexWebWeb.WorkspaceLive do
                 data-testid="new-window-btn"
                 data-pane-new-tab-drop="true"
                 title="New tab (or drop a pane here to move it to a new tab)"
-                class="rex-quiet-control inline-flex items-center gap-1 min-h-7 shrink-0 rounded-md px-2"
+                class="rex-quiet-control inline-flex items-center gap-1 min-h-7 shrink-0 rounded-full px-2.5"
               >
                 <.ui_icon name={:plus} class="size-3" />
                 <span>Tab</span>
@@ -2540,7 +2544,7 @@ defmodule RexWebWeb.WorkspaceLive do
             </button>
           </div>
 
-          <div class="relative flex-1 flex min-w-0 min-h-0 lg:p-1.5">
+          <div class="relative flex-1 flex min-w-0 min-h-0 lg:px-2 lg:pt-0.5 lg:pb-1">
             <div
               :if={is_nil(@view)}
               class="flex flex-1 flex-col items-center justify-center overflow-y-auto p-5 text-center sm:p-8"

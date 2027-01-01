@@ -720,10 +720,10 @@ test("repaints the attached terminal for the toolbar toggle, curated themes and 
   );
   const toggle = page.getByTitle("Toggle terminal dark/light theme");
 
-  await expect.poll(background).toEqual([17, 21, 25, 255]);
+  await expect.poll(background).toEqual([21, 25, 31, 255]);
   await toggle.click();
   await expect(toggle).toHaveText("Light");
-  await expect.poll(background).toEqual([252, 253, 253, 255]);
+  await expect.poll(background).toEqual([255, 255, 255, 255]);
 
   await page.getByTestId("open-appearance-btn").click();
   const select = page.getByTestId("pref-theme-select");
@@ -757,7 +757,7 @@ test("repaints the attached terminal for the toolbar toggle, curated themes and 
   await expect.poll(background).toEqual([30, 30, 46, 255]);
   await page.getByTestId("open-appearance-btn").click();
   await page.getByTestId("pref-reset-btn").click();
-  await expect.poll(background).toEqual([17, 21, 25, 255]);
+  await expect.poll(background).toEqual([21, 25, 31, 255]);
   await expect(toggle).toHaveText("Dark");
 });
 
