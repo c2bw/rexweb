@@ -3110,7 +3110,7 @@ defmodule RexWebWeb.WorkspaceLive do
     |> Map.new(fn {block, reports} -> {block, ProgramStatus.latest(reports)} end)
   end
 
-  defp recent_done_ms, do: Application.get_env(:rex_web, :recent_done_ms, 15_000)
+  defp recent_done_ms, do: Application.get_env(:rex_web, :recent_done_ms, 30_000)
 
   defp update_recent_done(socket, sound_states, sound_transitions) do
     now = System.monotonic_time(:millisecond)

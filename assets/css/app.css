@@ -932,7 +932,7 @@ button, a, select, input, [role="button"] {
     );
     transform-origin: left center;
     pointer-events: none;
-    animation: rex-done-drain 15s linear forwards;
+    animation: rex-done-drain 30s linear forwards;
   }
 
   .rex-activity-badge[data-state="blocked"] {
