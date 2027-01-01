@@ -172,8 +172,19 @@ function selectedTerminalText(wasm, start, end) {
 }
 
 class RexWebTerminal extends Terminal {
+  // ghostty-web focuses every terminal that it opens, so the last pane of a layout would
+  // take the keyboard. The hook gives it to the focused pane instead.
+  focus() {
+    if (!this.opening) super.focus();
+  }
+
   open(element) {
-    super.open(element);
+    this.opening = true;
+    try {
+      super.open(element);
+    } finally {
+      this.opening = false;
+    }
     this.inputHandler?.encoder?.setOption?.(
       KeyEncoderOption.ALT_ESC_PREFIX,
       this.wasmTerm?.getMode?.(1036, false) ?? true
@@ -853,6 +864,7 @@ export const TerminalHook = {
     term.loadAddon(fitAddon);
     this.suppressTerminalQueryReplies(term);
     term.open(this.el);
+    if (this.el.dataset.focused === "true" && !this.hasActiveOverlay()) term.focus();
     this.el.style.backgroundColor = prefs.themeObj.background;
 
     this.term = term;
