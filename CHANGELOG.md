@@ -4,6 +4,12 @@ All notable changes to RexWeb are documented in this file.
 
 ## Unreleased
 
+### Interface
+
+- New look in the style of the native Rex client, with the layout unchanged. The bars and the sidebar share one surface with the panes floating on it, tabs sit in one rounded track, and selection and focus are neutral. Mint now marks only done, connected and the main action.
+- Panes without focus are slightly dimmed (not in High Contrast), and with a mouse their buttons appear on hover or keyboard focus. The Dark and Light terminal themes have new background, text, cursor and selection colours.
+- After a page load or a change of tab, the keyboard is in the focused pane. Before, the pane that opened last took it, so typed text could go to another terminal.
+
 ### Token usage
 
 - Optional token usage of coding harnesses, per host, from a separate token_flow service that you run ([ADR 0007](docs/adr/0007-token-usage-from-token-flow.md), [setup](README.md#token-usage)). The host form takes its URL and access token and can test them. The hosts config file takes `token_flow_url` and `token_flow_token_file`.

@@ -134,11 +134,9 @@ export const MobileToolbarHook = {
       const altBtn = this.el.querySelector('[data-mobile-mod="Alt"]');
       if (ctrlBtn) {
         ctrlBtn.setAttribute("aria-pressed", String(st.ctrl));
-        ctrlBtn.classList.toggle("bg-emerald-700", st.ctrl);
       }
       if (altBtn) {
         altBtn.setAttribute("aria-pressed", String(st.alt));
-        altBtn.classList.toggle("bg-emerald-700", st.alt);
       }
     };
 

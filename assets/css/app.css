@@ -9,23 +9,22 @@
   --rex-font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   --rex-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
-  /* Soothing deep charcoal-slate palette (low glare, soft contrast) */
-  --rex-bg: #0f1316;
-  --rex-terminal-bg: #111519;
-  --rex-stage-bg: #0c0f12;
-  --rex-surface: #14191e;
-  --rex-raised: #1a2127;
-  --rex-elevated: #212a32;
-  --rex-hover: #29343e;
-  --rex-border: rgb(215 230 240 / 8%);
-  --rex-border-strong: rgb(215 230 240 / 15%);
+  /* Near-black blue-grey, sampled from the native Rex client: one canvas, panes float on it */
+  --rex-bg: #0c0f17;
+  --rex-terminal-bg: #15191f;
+  --rex-surface: #15191f;
+  --rex-raised: #1a1e26;
+  --rex-elevated: #22262e;
+  --rex-hover: #2b3038;
+  --rex-border: rgb(255 255 255 / 8%);
+  --rex-border-strong: rgb(255 255 255 / 14%);
   --rex-inner-highlight: inset 0 1px 0 rgb(255 255 255 / 4%);
 
-  --rex-text: #e6ecef;
-  --rex-text-secondary: #b5c3ca;
-  --rex-text-muted: #7f919b;
+  --rex-text: #e6e8ec;
+  --rex-text-secondary: #b6bbc5;
+  --rex-text-muted: #878d99;
 
-  /* Calm sage-mint accent */
+  /* Mint marks done, connected and the primary action. Selection and focus are neutral. */
   --rex-mint: #63d4aa;
   --rex-mint-hover: #7de0bb;
   --rex-mint-ink: #0a2018;
@@ -33,15 +32,13 @@
   --rex-mint-border: rgb(99 212 170 / 32%);
   --rex-mint-text: #bcefdc;
 
-  --rex-pane-focus-bg: #182524;
-  --rex-pane-focus-border: rgb(99 212 170 / 42%);
-  --rex-pane-focus-ring: 0 0 0 1px rgb(99 212 170 / 14%), 0 8px 28px rgb(0 0 0 / 28%);
-  --rex-kbd-bg: #11161a;
-  --rex-backdrop: rgb(6 10 13 / 58%);
+  --rex-pane-focus-border: rgb(255 255 255 / 17%);
+  --rex-kbd-bg: rgb(255 255 255 / 6%);
+  --rex-backdrop: rgb(4 6 10 / 58%);
   --rex-shadow: 0 24px 64px rgb(0 0 0 / 46%), 0 2px 10px rgb(0 0 0 / 24%);
   --rex-shadow-sm: 0 4px 16px rgb(0 0 0 / 22%);
-  --rex-scrollbar-thumb: rgb(215 230 240 / 14%);
-  --rex-scrollbar-thumb-hover: rgb(215 230 240 / 26%);
+  --rex-scrollbar-thumb: rgb(255 255 255 / 14%);
+  --rex-scrollbar-thumb-hover: rgb(255 255 255 / 26%);
 
   /* Semantic tones */
   --rex-danger-bg: rgb(244 63 94 / 12%);
@@ -80,13 +77,21 @@
   --rex-usage-model-14: #47c16c;
   --rex-usage-model-15: #e8a87c;
   --rex-usage-other: var(--rex-text-muted);
+
+  /* Neutral selection, as in the native client's tab strip and sidebar */
+  --rex-track: #1e1f23;
+  --rex-selected: #343638;
+  --rex-selected-text: #f4f5f7;
+  --rex-selected-shadow: inset 0 0 0 1px rgb(255 255 255 / 7%), 0 1px 3px rgb(0 0 0 / 24%);
+  --rex-field: rgb(255 255 255 / 6%);
+  --rex-focus: #9aa3b2;
+  --rex-pane-dim: 0.72;
 }
 
 :root[data-rex-theme="nordic"] {
   color-scheme: dark;
   --rex-bg: #1f2430;
   --rex-terminal-bg: #191e29;
-  --rex-stage-bg: #161b24;
   --rex-surface: #242a38;
   --rex-raised: #2b3242;
   --rex-elevated: #333c4f;
@@ -106,20 +111,23 @@
   --rex-mint-border: rgb(136 192 208 / 36%);
   --rex-mint-text: #d4ecf3;
 
-  --rex-pane-focus-bg: #273445;
-  --rex-pane-focus-border: rgb(136 192 208 / 45%);
-  --rex-pane-focus-ring: 0 0 0 1px rgb(136 192 208 / 15%), 0 8px 28px rgb(8 12 20 / 32%);
-  --rex-kbd-bg: #1d222e;
+  --rex-pane-focus-border: rgb(216 226 244 / 24%);
+  --rex-kbd-bg: rgb(216 226 244 / 7%);
   --rex-backdrop: rgb(13 17 24 / 62%);
   --rex-scrollbar-thumb: rgb(216 226 244 / 16%);
   --rex-scrollbar-thumb-hover: rgb(216 226 244 / 28%);
+
+  --rex-track: #282f3e;
+  --rex-selected: #3d475d;
+  --rex-selected-text: #ffffff;
+  --rex-field: rgb(216 226 244 / 7%);
+  --rex-focus: #88c0d0;
 }
 
 :root[data-rex-theme="high-contrast"] {
   color-scheme: dark;
   --rex-bg: #000000;
   --rex-terminal-bg: #000000;
-  --rex-stage-bg: #000000;
   --rex-surface: #0a0a0d;
   --rex-raised: #131318;
   --rex-elevated: #1e1e26;
@@ -139,31 +147,36 @@
   --rex-mint-border: rgb(94 242 184 / 70%);
   --rex-mint-text: #dcfff0;
 
-  --rex-pane-focus-bg: #0f261d;
   --rex-pane-focus-border: #5ef2b8;
-  --rex-pane-focus-ring: 0 0 0 1px #5ef2b8;
   --rex-kbd-bg: #000000;
   --rex-backdrop: rgb(0 0 0 / 74%);
   --rex-scrollbar-thumb: rgb(255 255 255 / 30%);
   --rex-scrollbar-thumb-hover: rgb(255 255 255 / 50%);
+
+  --rex-track: #131318;
+  --rex-selected: #2a2a36;
+  --rex-selected-text: #ffffff;
+  --rex-selected-shadow: inset 0 0 0 1px #ffffff;
+  --rex-field: #0a0a0d;
+  --rex-focus: #5ef2b8;
+  --rex-pane-dim: 1;
 }
 
 :root[data-rex-theme="light"] {
   color-scheme: light;
-  --rex-bg: #f3f6f5;
-  --rex-terminal-bg: #fcfdfd;
-  --rex-stage-bg: #eaeff0;
-  --rex-surface: #f8fafa;
+  --rex-bg: #f5f2f7;
+  --rex-terminal-bg: #ffffff;
+  --rex-surface: #fdfcfe;
   --rex-raised: #ffffff;
-  --rex-elevated: #edf2f1;
-  --rex-hover: #e2eae8;
-  --rex-border: rgb(16 32 28 / 9%);
-  --rex-border-strong: rgb(16 32 28 / 17%);
+  --rex-elevated: #efecf2;
+  --rex-hover: #e4e0e8;
+  --rex-border: rgb(30 20 45 / 9%);
+  --rex-border-strong: rgb(30 20 45 / 17%);
   --rex-inner-highlight: inset 0 1px 0 rgb(255 255 255 / 80%);
 
-  --rex-text: #162220;
-  --rex-text-secondary: #394b47;
-  --rex-text-muted: #627571;
+  --rex-text: #1f1d24;
+  --rex-text-secondary: #46434e;
+  --rex-text-muted: #6a6674;
 
   --rex-mint: #167d5b;
   --rex-mint-hover: #11684b;
@@ -172,15 +185,13 @@
   --rex-mint-border: rgb(22 125 91 / 32%);
   --rex-mint-text: #0f5f44;
 
-  --rex-pane-focus-bg: #eef7f3;
-  --rex-pane-focus-border: rgb(22 125 91 / 42%);
-  --rex-pane-focus-ring: 0 0 0 1px rgb(22 125 91 / 14%), 0 6px 20px rgb(16 32 28 / 7%);
-  --rex-kbd-bg: #eff4f2;
-  --rex-backdrop: rgb(16 26 24 / 32%);
-  --rex-shadow: 0 24px 60px rgb(15 28 24 / 16%), 0 2px 8px rgb(15 28 24 / 8%);
-  --rex-shadow-sm: 0 2px 10px rgb(15 28 24 / 6%);
-  --rex-scrollbar-thumb: rgb(16 32 28 / 16%);
-  --rex-scrollbar-thumb-hover: rgb(16 32 28 / 28%);
+  --rex-pane-focus-border: rgb(30 20 45 / 18%);
+  --rex-kbd-bg: rgb(30 20 45 / 6%);
+  --rex-backdrop: rgb(30 24 40 / 30%);
+  --rex-shadow: 0 24px 60px rgb(30 20 45 / 16%), 0 2px 8px rgb(30 20 45 / 8%);
+  --rex-shadow-sm: 0 2px 10px rgb(30 20 45 / 7%);
+  --rex-scrollbar-thumb: rgb(30 20 45 / 16%);
+  --rex-scrollbar-thumb-hover: rgb(30 20 45 / 28%);
 
   --rex-danger-bg: rgb(225 29 72 / 9%);
   --rex-danger-border: rgb(225 29 72 / 28%);
@@ -211,6 +222,14 @@
   --rex-usage-model-13: #c44d80;
   --rex-usage-model-14: #1f8a4c;
   --rex-usage-model-15: #b36a3c;
+
+  --rex-track: #eae7ed;
+  --rex-selected: #ffffff;
+  --rex-selected-text: #1f1d24;
+  --rex-selected-shadow: 0 0 0 1px rgb(30 20 45 / 5%), 0 1px 3px rgb(30 20 45 / 14%);
+  --rex-field: rgb(30 20 45 / 5%);
+  --rex-focus: #6a6674;
+  --rex-pane-dim: 0.85;
 }
 
 @keyframes rex-fade-in {
@@ -330,8 +349,7 @@ button, a, select, input, [role="button"] {
   .rex-sign-in {
     background-color: var(--rex-bg);
     background-image:
-      radial-gradient(ellipse 68% 50% at 50% 18%, rgb(99 212 170 / 13%), transparent 65%),
-      radial-gradient(ellipse 46% 36% at 80% 82%, rgb(56 189 248 / 7%), transparent 70%);
+      radial-gradient(ellipse 68% 50% at 50% 18%, var(--rex-field), transparent 65%);
   }
 
   .rex-sign-in-card {
@@ -356,8 +374,8 @@ button, a, select, input, [role="button"] {
 
   .rex-filter,
   .rex-input {
-    border: 1px solid var(--rex-border-strong);
-    background: var(--rex-bg);
+    border: 1px solid var(--rex-border);
+    background: var(--rex-field);
     color: var(--rex-text);
     transition: border-color 160ms var(--rex-ease), box-shadow 160ms var(--rex-ease), background-color 160ms var(--rex-ease);
   }
@@ -377,8 +395,8 @@ button, a, select, input, [role="button"] {
   .rex-sign-in-field:focus,
   .rex-filter:focus,
   .rex-input:focus {
-    border-color: var(--rex-mint);
-    box-shadow: 0 0 0 3px var(--rex-mint-bg);
+    border-color: var(--rex-focus);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--rex-focus) 22%, transparent);
     outline: none;
   }
 
@@ -476,7 +494,7 @@ button, a, select, input, [role="button"] {
 
   .rex-sign-in button:focus-visible,
   .rex-workspace :is(button, a, select, input, textarea):focus-visible {
-    outline: 2px solid var(--rex-mint);
+    outline: 2px solid var(--rex-focus);
     outline-offset: -2px;
   }
 
@@ -489,8 +507,10 @@ button, a, select, input, [role="button"] {
     color: var(--rex-text);
   }
 
-  .rex-workspace-stage {
-    background: var(--rex-stage-bg);
+  /* Native selects draw their list on the canvas, so give it an opaque surface. */
+  .rex-input option {
+    background: var(--rex-raised);
+    color: var(--rex-text);
   }
 
   .rex-topbar,
@@ -498,30 +518,27 @@ button, a, select, input, [role="button"] {
   .rex-status-bar,
   .rex-mobile-drawer-actions,
   .rex-tab-bar,
-  .rex-pane-switcher,
-  .rex-pane-header,
-  .rex-panel {
-    border-color: var(--rex-border);
-    background: var(--rex-surface);
+  .rex-pane-switcher {
+    border-color: transparent;
+    background: var(--rex-bg);
     color: var(--rex-text);
   }
 
-  .rex-topbar {
-    background: var(--rex-surface);
-    box-shadow: inset 0 -1px 0 var(--rex-border);
-  }
-
   .rex-pane-header {
-    background: var(--rex-raised);
+    border-color: transparent;
+    color: var(--rex-text);
   }
 
   .rex-panel {
+    background: var(--rex-surface);
+    color: var(--rex-text);
     border-color: var(--rex-border-strong);
     box-shadow: var(--rex-shadow), var(--rex-inner-highlight);
     animation: rex-scale-in 180ms var(--rex-ease);
   }
 
   .rex-drawer-panel {
+    background: var(--rex-surface);
     border-color: var(--rex-border-strong);
     box-shadow: var(--rex-shadow);
     animation: rex-slide-in-right 200ms var(--rex-ease);
@@ -545,8 +562,8 @@ button, a, select, input, [role="button"] {
   }
 
   .rex-card-active {
-    border-color: var(--rex-mint-border);
-    background: var(--rex-mint-bg);
+    border-color: var(--rex-border-strong);
+    background: var(--rex-elevated);
     color: var(--rex-text);
   }
 
@@ -583,10 +600,9 @@ button, a, select, input, [role="button"] {
   }
 
   .rex-control {
-    border: 1px solid var(--rex-border-strong);
-    background: var(--rex-elevated);
+    border: 1px solid var(--rex-border);
+    background: var(--rex-field);
     color: var(--rex-text-secondary);
-    box-shadow: var(--rex-inner-highlight);
     transition: background-color 160ms var(--rex-ease), border-color 160ms var(--rex-ease), color 160ms var(--rex-ease), transform 120ms var(--rex-ease);
   }
 
@@ -608,9 +624,10 @@ button, a, select, input, [role="button"] {
   }
 
   .rex-control[aria-pressed="true"] {
-    border-color: var(--rex-mint-border);
-    background: var(--rex-mint-bg);
-    color: var(--rex-mint-text);
+    border-color: transparent;
+    background: var(--rex-selected);
+    color: var(--rex-selected-text);
+    box-shadow: var(--rex-selected-shadow);
   }
 
   .rex-session {
@@ -621,15 +638,26 @@ button, a, select, input, [role="button"] {
 
   .rex-session:hover,
   .rex-tab:hover {
-    background: var(--rex-elevated);
+    background: var(--rex-field);
     color: var(--rex-text);
   }
 
   .rex-session-selected,
   .rex-session-selected:hover {
-    border-color: var(--rex-mint-border);
-    background: var(--rex-mint-bg);
-    color: var(--rex-mint-text);
+    border-color: transparent;
+    background: var(--rex-selected);
+    color: var(--rex-selected-text);
+    box-shadow: var(--rex-selected-shadow);
+  }
+
+  /* A selected row in a list that fills its width is no pill, so it has no outline. */
+  .rex-session-selected[role="option"] {
+    box-shadow: none;
+  }
+
+  /* The quiet buttons inside a selected pill take its text colour. */
+  :is(.rex-session-selected, .rex-tab-selected) .rex-quiet-control:not(:hover) {
+    color: inherit;
   }
 
   .rex-session[data-session-dragging] {
@@ -637,18 +665,26 @@ button, a, select, input, [role="button"] {
   }
 
   .rex-session[data-session-drop="before"] {
-    box-shadow: inset 0 2px var(--rex-mint-text);
+    box-shadow: inset 0 2px var(--rex-focus);
   }
 
   .rex-session[data-session-drop="after"] {
-    box-shadow: inset 0 -2px var(--rex-mint-text);
+    box-shadow: inset 0 -2px var(--rex-focus);
   }
 
   .rex-tab-bar {
-    min-height: 2.5rem;
+    min-height: 2.75rem;
+  }
+
+  /* One rounded track holds all the tabs, and the selected one is a raised pill. */
+  .rex-tab-track:has(.rex-tab) {
+    padding: 2px;
+    border-radius: 9999px;
+    background: var(--rex-track);
   }
 
   .rex-tab {
+    position: relative;
     border-color: transparent;
     color: var(--rex-text-muted);
     transition: background-color 160ms var(--rex-ease), border-color 160ms var(--rex-ease), color 160ms var(--rex-ease);
@@ -656,16 +692,44 @@ button, a, select, input, [role="button"] {
 
   .rex-tab-selected,
   .rex-tab-selected:hover {
-    border-color: var(--rex-mint-border);
-    background: var(--rex-mint-bg);
-    color: var(--rex-mint-text);
+    border-color: transparent;
+    background: var(--rex-selected);
+    color: var(--rex-selected-text);
+    box-shadow: var(--rex-selected-shadow);
+  }
+
+  .rex-tab:not(.rex-tab-selected, :hover) + .rex-tab:not(.rex-tab-selected, :hover)::before {
+    content: "";
+    position: absolute;
+    inset-block: 0.4rem;
+    left: -2px;
+    width: 1px;
+    background: var(--rex-border-strong);
+  }
+
+  .rex-tab[data-tab-drop]::after {
+    content: "";
+    position: absolute;
+    inset-block: 0.45rem;
+    width: 2px;
+    border-radius: 9999px;
+    background: var(--rex-focus);
+    pointer-events: none;
+  }
+
+  .rex-tab[data-tab-drop="before"]::after {
+    left: 2px;
+  }
+
+  .rex-tab[data-tab-drop="after"]::after {
+    right: 2px;
   }
 
   .rex-pane {
     container-type: inline-size;
     border-color: var(--rex-border);
     background: var(--rex-terminal-bg);
-    transition: border-color 180ms var(--rex-ease), box-shadow 180ms var(--rex-ease);
+    transition: border-color 180ms var(--rex-ease);
   }
 
   .rex-pane-focused {
@@ -673,13 +737,22 @@ button, a, select, input, [role="button"] {
   }
 
   @media (min-width: 1024px) {
-    .rex-pane-focused {
-      box-shadow: var(--rex-pane-focus-ring);
+    /* Panes without focus recede, but only while another one has it. */
+    .rex-workspace-stage:has(.rex-pane-focused) .rex-pane:not(.rex-pane-focused) :is(.rex-pane-label, .rex-terminal-host canvas) {
+      opacity: var(--rex-pane-dim);
     }
   }
 
-  .rex-pane-focused .rex-pane-header {
-    background: var(--rex-pane-focus-bg);
+  .rex-pane-label,
+  .rex-terminal-host canvas {
+    transition: opacity 180ms var(--rex-ease);
+  }
+
+  /* Touch screens cannot hover, so there the buttons always stay visible. */
+  @media (min-width: 1024px) and (hover: hover) {
+    .rex-pane:not(.rex-pane-focused, :hover, :focus-within) .rex-pane-actions {
+      opacity: 0;
+    }
   }
 
   .rex-pane-dragging {
@@ -692,8 +765,8 @@ button, a, select, input, [role="button"] {
     z-index: 30;
     pointer-events: none;
     border-radius: 0.5rem;
-    border: 2px solid var(--rex-mint);
-    background: var(--rex-mint-bg);
+    border: 2px solid var(--rex-focus);
+    background: color-mix(in srgb, var(--rex-focus) 16%, transparent);
     transition: inset 90ms var(--rex-ease);
   }
 
@@ -719,25 +792,24 @@ button, a, select, input, [role="button"] {
   }
 
   [data-pane-dragging="true"] [data-pane-new-tab-drop] {
-    border: 1px dashed var(--rex-mint-border);
-    color: var(--rex-mint-text);
+    border: 1px dashed var(--rex-focus);
+    color: var(--rex-text);
   }
 
   [data-pane-drop-active="true"] {
-    border-color: var(--rex-mint) !important;
-    background: var(--rex-mint-bg) !important;
-    color: var(--rex-mint-text) !important;
-    box-shadow: 0 0 0 1px var(--rex-mint);
+    border-color: var(--rex-focus) !important;
+    background: var(--rex-selected) !important;
+    color: var(--rex-selected-text) !important;
+    box-shadow: 0 0 0 1px var(--rex-focus);
   }
 
   .rex-pane-header {
     min-height: 1.85rem;
-    transition: background-color 180ms var(--rex-ease);
   }
 
   @media (min-width: 1024px) {
     .rex-pane-header {
-      min-height: 2.05rem;
+      min-height: 2.25rem;
     }
   }
 
@@ -766,7 +838,6 @@ button, a, select, input, [role="button"] {
 
   .rex-pane-dot[data-pane-state="connected"] {
     background: var(--rex-mint);
-    box-shadow: 0 0 0 3px var(--rex-mint-bg);
   }
 
   .rex-pane-dot[data-pane-state="connecting"] {
@@ -825,7 +896,14 @@ button, a, select, input, [role="button"] {
     margin: auto;
     border-radius: 9999px;
     background: var(--rex-border);
-    transition: background-color 160ms var(--rex-ease), transform 160ms var(--rex-ease);
+    transition: background-color 160ms var(--rex-ease);
+  }
+
+  /* On wide screens the gap between two panes is the divider until it is hovered. */
+  @media (min-width: 1024px) {
+    .rex-split-divider::after {
+      background: transparent;
+    }
   }
 
   .rex-split-divider[aria-orientation="vertical"]::after {
@@ -840,7 +918,7 @@ button, a, select, input, [role="button"] {
 
   .rex-split-divider:hover::after,
   .rex-split-divider:active::after {
-    background: var(--rex-mint);
+    background: var(--rex-focus);
   }
 
   @media (pointer: coarse) {
@@ -881,7 +959,6 @@ button, a, select, input, [role="button"] {
 
   .rex-status-online {
     background: var(--rex-mint);
-    box-shadow: 0 0 0 3px var(--rex-mint-bg);
   }
 
   .rex-status-connecting {
@@ -988,13 +1065,14 @@ button, a, select, input, [role="button"] {
   }
 
   .rex-usage-range:has(:checked) {
-    border-color: var(--rex-mint-border);
-    background: var(--rex-mint-bg);
-    color: var(--rex-mint-text);
+    border-color: transparent;
+    background: var(--rex-selected);
+    color: var(--rex-selected-text);
+    box-shadow: var(--rex-selected-shadow);
   }
 
   .rex-usage-range:has(:focus-visible) {
-    outline: 2px solid var(--rex-mint);
+    outline: 2px solid var(--rex-focus);
     outline-offset: -2px;
   }
 
@@ -1115,7 +1193,7 @@ button, a, select, input, [role="button"] {
   }
 
   [data-usage-bar]:focus-visible .rex-usage-hit {
-    stroke: var(--rex-mint);
+    stroke: var(--rex-focus);
   }
 
   .rex-usage-tooltip {

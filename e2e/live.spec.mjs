@@ -114,7 +114,7 @@ test("renders shell ANSI/Unicode, resizes the PTY and retains its process across
   await page.getByTitle("Toggle terminal dark/light theme").click();
   await expect.poll(() => host(page).locator("canvas").evaluate((canvas) =>
     Array.from(canvas.getContext("2d").getImageData(0, 0, 1, 1).data)
-  )).toEqual([252, 253, 253, 255]);
+  )).toEqual([255, 255, 255, 255]);
   await connected(page);
   await rendered(page, `${marker}${original} 日本語`);
   await command(page, "printf 'M6_THEME_PID:%s\\n' \"$$\"");
@@ -233,7 +233,8 @@ test("renames a disposable Rex session and splits, resizes, zooms and closes its
   await page.mouse.move(x + 115, y, { steps: 4 });
   await page.mouse.up();
   await page.reload();
-  await page.getByRole("button", { name: renamed, exact: true }).click();
+  // The selected session's button also names its tab count, so find it by its ID.
+  await page.getByTestId(`session-item-${sessionId}`).click();
   await expect(divider.locator("xpath=preceding-sibling::*[1]")).toHaveCSS("flex-grow", /^0\.[6-9]/);
 
   await pane(page).first().getByTitle("Toggle zoom").click();

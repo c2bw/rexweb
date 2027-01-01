@@ -83,16 +83,16 @@ function parseHexColor(hex) {
 
 const TERMINAL_THEMES = {
   dark: {
-    background: "#111519",
-    foreground: "#e6ecef",
-    cursor: "#63d4aa",
-    selectionBackground: "#26333d",
+    background: "#15191f",
+    foreground: "#e6e8ec",
+    cursor: "#e6e8ec",
+    selectionBackground: "#343a46",
   },
   light: {
-    background: "#fcfdfd",
-    foreground: "#162220",
-    cursor: "#167d5b",
-    selectionBackground: "#d2e5dd",
+    background: "#ffffff",
+    foreground: "#1f1d24",
+    cursor: "#1f1d24",
+    selectionBackground: "#d9d5e0",
   },
   "high-contrast": {
     background: "#000000",
@@ -172,8 +172,19 @@ function selectedTerminalText(wasm, start, end) {
 }
 
 class RexWebTerminal extends Terminal {
+  // ghostty-web focuses every terminal that it opens, so the last pane of a layout would
+  // take the keyboard. The hook gives it to the focused pane instead.
+  focus() {
+    if (!this.opening) super.focus();
+  }
+
   open(element) {
-    super.open(element);
+    this.opening = true;
+    try {
+      super.open(element);
+    } finally {
+      this.opening = false;
+    }
     this.inputHandler?.encoder?.setOption?.(
       KeyEncoderOption.ALT_ESC_PREFIX,
       this.wasmTerm?.getMode?.(1036, false) ?? true
@@ -853,6 +864,7 @@ export const TerminalHook = {
     term.loadAddon(fitAddon);
     this.suppressTerminalQueryReplies(term);
     term.open(this.el);
+    if (this.el.dataset.focused === "true" && !this.hasActiveOverlay()) term.focus();
     this.el.style.backgroundColor = prefs.themeObj.background;
 
     this.term = term;

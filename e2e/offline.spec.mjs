@@ -288,6 +288,33 @@ test("switches and renames a session, creates a tab and mutates a nested layout"
   await expect(page.getByRole("button", { name: "Fixture 2", exact: true })).toBeVisible();
 });
 
+test("keeps the keyboard in the focused pane after a page load", async ({ page }) => {
+  await login(page);
+  await connected(page);
+  await page.getByTitle("Split Right").click();
+  await expect(pane(page)).toHaveCount(2);
+  const [first, second] = [host(page).first(), host(page).last()];
+  const ready = () => expect(page.locator('[data-pane-dot][data-pane-state="connected"]')).toHaveCount(2);
+  await expect(second).toBeFocused();
+  await ready();
+
+  await first.click();
+  await expect(first).toHaveAttribute("data-focused", "true");
+  await page.reload();
+  await ready();
+  await expect(first).toHaveAttribute("data-focused", "true");
+  await expect(first).toBeFocused();
+  await page.keyboard.type("FOCUS_INPUT");
+  const text = (terminal) => terminal.evaluate((el) =>
+    window.__rexwebTerminals[el.dataset.blockId].getViewportText());
+  await expect.poll(() => text(first)).toContain("FOCUS_INPUT");
+  expect(await text(second)).not.toContain("FOCUS_INPUT");
+
+  await pane(page).last().getByTitle("Close pane").click();
+  await page.getByTestId("confirm-accept-btn").click();
+  await expect(pane(page)).toHaveCount(1);
+});
+
 test("enforces socket upgrade and grants, writer takeover and immediate logout revocation", async ({ page, context }) => {
   const origin = process.env.REXWEB_E2E_URL;
   expect(await upgradeStatus({ origin })).toBe(401);
@@ -720,10 +747,10 @@ test("repaints the attached terminal for the toolbar toggle, curated themes and 
   );
   const toggle = page.getByTitle("Toggle terminal dark/light theme");
 
-  await expect.poll(background).toEqual([17, 21, 25, 255]);
+  await expect.poll(background).toEqual([21, 25, 31, 255]);
   await toggle.click();
   await expect(toggle).toHaveText("Light");
-  await expect.poll(background).toEqual([252, 253, 253, 255]);
+  await expect.poll(background).toEqual([255, 255, 255, 255]);
 
   await page.getByTestId("open-appearance-btn").click();
   const select = page.getByTestId("pref-theme-select");
@@ -757,7 +784,7 @@ test("repaints the attached terminal for the toolbar toggle, curated themes and 
   await expect.poll(background).toEqual([30, 30, 46, 255]);
   await page.getByTestId("open-appearance-btn").click();
   await page.getByTestId("pref-reset-btn").click();
-  await expect.poll(background).toEqual([17, 21, 25, 255]);
+  await expect.poll(background).toEqual([21, 25, 31, 255]);
   await expect(toggle).toHaveText("Dark");
 });
 
