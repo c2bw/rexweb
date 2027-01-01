@@ -11,9 +11,9 @@ import { Ghostty } from "ghostty-web";
 
 export const GHOSTTY_WEB_WASM_URL = "/wasm/ghostty-web-vt.wasm";
 export const GHOSTTY_WEB_WASM_SHA256 =
-  "466b669ea4539dff14988db36d1f7ac59b24ac817d63e364cf308b90934a851a";
+  "3b5b3d559fbda4e4de308cb27d1c326541d462f39f0051b95c6a00c0d02ad2b6";
 export const GHOSTTY_WEB_WASM_INTEGRITY =
-  "sha256-RmtmnqRTnf8UmI2zbR96xZskrIF9Y+NkzzCLkJNKhRo=";
+  "sha256-O1s9VZ+9pOTeMIyyfRwyZUHUYvOfAFG5XGoAwNAq0rY=";
 
 let modulePromise = null;
 

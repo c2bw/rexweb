@@ -1,0 +1,83 @@
+diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
+--- a/src/terminal/PageList.zig
++++ b/src/terminal/PageList.zig
+@@ -799,6 +799,9 @@ pub const Resize = struct {
+     pub const Cursor = struct {
+         x: size.CellCountInt,
+         y: size.CellCountInt,
++
++        /// The tracked pin of the cursor, which a reflow must not clamp.
++        pin: ?*Pin = null,
+     };
+ };
+ 
+@@ -927,7 +930,7 @@ fn resizeCols(
+     {
+         var dst_cursor = ReflowCursor.init(dst_node);
+         while (it.next()) |row| {
+-            try dst_cursor.reflowRow(self, row);
++            try dst_cursor.reflowRow(self, row, if (cursor) |c| c.pin else null);
+ 
+             // Once we're done reflowing a page, destroy it.
+             if (row.y == row.node.data.size.rows - 1) {
+@@ -1030,6 +1033,7 @@ const ReflowCursor = struct {
+         self: *ReflowCursor,
+         list: *PageList,
+         row: Pin,
++        cursor_pin: ?*Pin,
+     ) !void {
+         const src_page: *Page = &row.node.data;
+         const src_row = row.rowAndCell().row;
+@@ -1057,16 +1061,22 @@ const ReflowCursor = struct {
+ 
+         // Handle tracked pin adjustments.
+         {
++            // Deferred line breaks and pending wrap reset the destination column.
++            const dst_x = if (self.new_rows > 0 or self.pending_wrap) 0 else self.x;
++
+             const pin_keys = list.tracked_pins.keys();
+             for (pin_keys) |p| {
+                 if (&p.node.data != src_page or
+                     p.y != src_y) continue;
+ 
++                // The cells before the cursor must reflow with it.
++                if (cursor_pin != null and p == cursor_pin.?) continue;
++
+                 // If this pin is in the blanks on the right and past the end
+                 // of the dst col width then we move it to the end of the dst
+                 // col width instead.
+                 if (p.x >= cols_len) {
+-                    p.x = @min(p.x, cap.cols - 1 - self.x);
++                    p.x = @min(p.x, cap.cols - 1 - dst_x);
+                 }
+ 
+                 // We increase our col len to at least include this pin.
+@@ -1076,6 +1086,12 @@ const ReflowCursor = struct {
+             }
+         }
+ 
++        if (cursor_pin) |p| {
++            if (&p.node.data == src_page and p.y == src_y) {
++                cols_len = @max(cols_len, p.x + 1);
++            }
++        }
++
+         // Defer processing of blank rows so that blank rows
+         // at the end of the page list are never written.
+         if (cols_len == 0) {
+diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
+--- a/src/terminal/Screen.zig
++++ b/src/terminal/Screen.zig
+@@ -1729,7 +1729,11 @@ fn resizeInternal(
+         .rows = rows,
+         .cols = cols,
+         .reflow = reflow,
+-        .cursor = .{ .x = self.cursor.x, .y = self.cursor.y },
++        .cursor = .{
++            .x = self.cursor.x,
++            .y = self.cursor.y,
++            .pin = self.cursor.page_pin,
++        },
+     });
+ 
+     // If we have no scrollback and we shrunk our rows, we must explicitly

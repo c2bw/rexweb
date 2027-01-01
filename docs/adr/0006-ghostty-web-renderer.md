@@ -18,6 +18,7 @@ Moving to `ghostty-web` (`0.4.0`, MIT) brings Ghostty's actual `libghostty-vt` V
 4. **Preserve end-to-end backpressure:** Keep `RexEx.Terminals.ack_stream/2` driven strictly by post-`term.write(bytes, callback)` WASM VT ingestion callbacks (frame-paced via `requestAnimationFrame` when visible, with a timer fallback when hidden or occluded so background tabs do not stall ACKs).
 5. **Retain `priv/static/wasm/ghostty-vt-small.wasm` for `GHOSTSNP` v1 snapshot decoding** until upstream `ghostty-web` exposes native `GHOSTSNP` binary snapshot loading directly into a live `GhosttyTerminal` instance.
 6. **Backport upstream page-buffer initialization to the browser WASM build.** Zero reused page buffers before initializing them so stale cells cannot reappear when a column resize reflows styled text. The JavaScript package and WASM interface stay at `ghostty-web` 0.4.0. [Build provenance](../ghostty-wasm.md#browser-renderer)
+7. **Backport upstream cursor reflow to the browser WASM build.** Reset the destination column for a new row and never clamp the cursor, so that a column resize keeps it behind its text. [Build provenance](../ghostty-wasm.md#browser-renderer)
 
 ## Consequences
 - **Benefits:** Native Ghostty VT parsing, grapheme cluster handling, SGR stack fidelity (`XTPUSHSGR`/`XTPOPSGR`), and predictable WASM throughput; removes `@xterm/*` dependencies.
