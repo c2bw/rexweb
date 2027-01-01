@@ -52,7 +52,7 @@ Invalid entries, duplicate IDs, inline private keys/passwords, or unknown/disabl
       "ssh_host": "build.internal",
       "ssh_user": "rexop",
       "ssh_port": 22,
-      "remote_socket_path": "/run/user/1000/rex/rex.sock",
+      "remote_socket_path": "/run/user/1000/rex/server.sock",
       "identity_file": "/run/secrets/build_id_ed25519",
       "known_hosts_path": "/var/lib/rexweb/known_hosts",
       "token_flow_url": "https://tokens.example.com",
@@ -66,7 +66,7 @@ Invalid entries, duplicate IDs, inline private keys/passwords, or unknown/disabl
 
 ## Token usage
 
-RexWeb can show the [token usage](../README.md#token-usage) that a token_flow reports for a host. Enter its URL and token in **Hosts & Activity**, or set both fields of the host in the config file:
+RexWeb can show the [token usage](usage.md#token-usage) that a token_flow reports for a host. Enter its URL and token in **Hosts & Activity**, or set both fields of the host in the config file:
 
 | Field | Meaning |
 | --- | --- |
@@ -265,20 +265,22 @@ Run `docker compose up -d` again, then enter the **in-container path** (`/run/ke
 
 ## Local Rex socket
 
-Save [deploy/docker-compose.local.yml](../deploy/docker-compose.local.yml) as `compose.yml` instead of the remote example. Rex checks Unix peer credentials. Run Compose with the same numeric UID and GID as the Rex server user and use a dedicated directory containing `rex.sock`.
+Save [deploy/docker-compose.local.yml](../deploy/docker-compose.local.yml) as `compose.yml` instead of the remote example. Rex checks Unix peer credentials. Run Compose with the same numeric UID and GID as the Rex server user and use a dedicated directory containing `server.sock`.
 
 ```sh
-export REXWEB_UID="$(id -u)" REXWEB_GID="$(id -g)"
-export REXWEB_SOCKET_DIR="$XDG_RUNTIME_DIR/rex"
+cat > .env <<EOF
+REXWEB_UID=$(id -u)
+REXWEB_GID=$(id -g)
+REXWEB_SOCKET_DIR=/run/user/$(id -u)/rex
+EOF
 install -d -m 0700 data
-docker compose pull
-bash setup.sh
+REXWEB_UID=$(id -u) REXWEB_GID=$(id -g) bash setup.sh
 docker compose up -d
 ```
 
-Keep the directory mounted across Rex restarts. Rex can recreate `rex.sock` inside it and RexWeb will resolve the new socket inode. If your Rex socket uses a different filename, set `REXWEB_REX_SOCKET` in Compose before you save **Local Rex** for the first time, see [below](#local-rex-after-saving). For declarative bridge hosts, mount their dedicated socket directories using the same bind mount pattern.
+Keep the directory mounted across Rex restarts. Rex can recreate `server.sock` inside it and RexWeb will resolve the new socket inode. If your Rex socket uses a different filename, set `REXWEB_REX_SOCKET` in Compose before you save **Local Rex** for the first time, see [below](#local-rex-after-saving). For declarative bridge hosts, mount their dedicated socket directories using the same bind mount pattern.
 
-Select **Local Rex** in **Hosts & Activity**. If your saved host list already has other profiles and **Local Rex** is missing, add a **Local Unix Socket** profile with the container path `/run/rex/rex.sock`.
+Select **Local Rex** in **Hosts & Activity**. If your saved host list already has other profiles and **Local Rex** is missing, add a **Local Unix Socket** profile with the container path `/run/rex/server.sock`.
 
 ### Local Rex after saving
 

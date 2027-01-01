@@ -1,42 +1,123 @@
 # RexWeb
 
-A simple, self-hosted browser client for [Rex](https://www.superlogical.com/rex/docs), built with Phoenix LiveView, `ghostty-web`, and [`rex_ex`](https://hex.pm/packages/rex_ex).
-
-> **Note:** RexWeb (`v0.1.0`) is an independent open-source project, not officially affiliated with Superlogical. It is designed for **single-operator, self-hosted Linux deployments** over loopback or a private network (SSH, Tailscale, WireGuard, or a private HTTPS reverse proxy) — not unauthenticated public-internet exposure.
-
-## Highlights
-
-- **Ghostty WASM terminal renderer:** Renders live terminals with `ghostty-web 0.4.0` (self-hosted, SRI + SHA-256 verified) and decodes Rex `GHOSTSNP` v1 snapshots locally. Terminal bytes stay on a dedicated binary WebSocket (`/ws/terminal`) with end-to-end backpressure — never inside LiveView assigns.
-- **Full workspace control:** Collapsible sessions sidebar with direct host switcher, Zen focus mode, tabs (drag-and-drop & keyboard reorder, cross-session transfer), recursive split panes, zoom/swap/balance, floating layers, **Undo Close (`Ctrl+Shift+U`)** for panes, tabs, and sessions, scrollback search, and one-writer pane leases with takeover.
-- **Command Palette & custom shortcuts:** Fuzzy-searchable Command Palette (`Ctrl+Shift+P`), interactive Shortcut Editor, prefix mode (`Ctrl+Shift+X`), Web Copy Mode (`Alt+Shift+C`), curated themes, and Ghostty theme import.
-- **Multi-host & managed SSH:** Persistent SQLite host profiles (**Hosts & Activity** or declarative `REXWEB_HOSTS_CONFIG`), local Unix sockets, externally managed bridges, and supervised OpenSSH Unix-to-Unix tunnels with explicit first-connection host-key approval and Rex `host_id` pinning.
-- **Token usage (optional):** The tokens that Claude, Codex, AGY and Pi use on your hosts, as a live rate in the top bar and a drawer with charts from 5 minutes to a year. It needs your own [token_flow](#token-usage) on each host.
-- **Port forwards, downloads & activity:** One-click IPv4 loopback port forwards (`127.0.0.1` only) with auto-detected listening ports, staged Linux single-file downloads, and a non-blocking global Activity Center with live state pills and status-filtered program cards.
-- **Mobile-friendly & safe by default:** Keyboard-aware responsive layout, touch-swipe canvas scrolling, 40px modifier/Copy toolbar, PBKDF2-SHA256 operator login, strict Host/Origin/CSP checks, server-enforced destructive confirmations, and borrowed-session ownership (closing RexWeb never kills your Rex sessions).
-
-Press `Alt+Shift+M` to move focus from the terminal to the toolbar. `Tab` and `Shift+Tab` navigate the controls. `Esc` closes the active panel, drawer, or prompt and returns focus. In a normal focused terminal, `Esc` and `Tab` are sent to Rex.
-
-Drag a session by its handle to reorder the sidebar, or focus the handle and press Up or Down. Rex stores the order for the selected host.
-
-Open **Custom scripts → Add harness** to save a name, an executable command on the Rex host, and optional CLI flags. There are no preconfigured harnesses. Quote flag values containing spaces. RexWeb appends the first message after `--` by default. For a CLI that expects a prompt flag, put a single `{prompt}` in **CLI flags**, for example `--prompt-interactive={prompt}` for AGY. A saved harness can be selected as the default in any script or chosen at run time.
-
-Add any run-specific messages under the saved prompt, then choose a harness and Rex session. RexWeb sends the saved prompt and additional messages together as the harness's first message in a new tab. An existing session uses the focused pane's working directory when Rex can report it. You can also specify an absolute path on the host. Scripts and harnesses persist across RexWeb restarts when `REXWEB_DATA_DIR` is configured, as it is in Docker.
-
-Drag to select and copy terminal text. Right-click with a selection to copy it again, or right-click with no selection to open the browser's Paste menu.
-
-## Screenshots
-
-[Sign-in](docs/screenshots/login.png) · [Hosts & Activity](docs/screenshots/hosts.png)
+A self-hosted browser client for [Rex](https://www.superlogical.com/rex/docs), built with Phoenix LiveView, `ghostty-web` and [`rex_ex`](https://hex.pm/packages/rex_ex).
 
 ![RexWeb split-pane workspace with live terminals, sidebar host switcher, and activity badges](docs/screenshots/workspace.png)
 
+[Sign-in screen](docs/screenshots/login.png) · [Hosts & Activity screen](docs/screenshots/hosts.png)
+
+> **Note:** RexWeb is an independent open-source project, not affiliated with Superlogical. It is made for **one operator on a private network**: loopback, SSH, Tailscale, WireGuard or a private HTTPS reverse proxy. Signing in gives shell access to your Rex hosts, so don't expose it to the public internet.
+
+## Highlights
+
+- **Real terminals:** Ghostty's WASM renderer, self-hosted and checksum-verified, over a dedicated WebSocket with backpressure.
+- **Full workspace:** Sessions, tabs, split panes, floating layers, zoom, scrollback search and Undo Close.
+- **Keyboard first:** Command Palette, editable shortcuts, prefix mode, copy mode, and themes including Ghostty imports.
+- **Many hosts:** Local Unix sockets, external bridges and managed SSH tunnels, with explicit host-key approval and Rex identity pinning.
+- **Activity at a glance:** See which agents are working, done or blocked on all hosts, and optionally their [token usage](docs/usage.md#token-usage).
+- **Custom scripts:** Save prompts and start them in the coding harness of your choice.
+- **Files and ports:** Single-file downloads and loopback port forwards.
+- **Works on a phone:** Responsive layout, touch scrolling and a modifier-key toolbar.
+- **Your sessions stay yours:** Closing or restarting RexWeb never ends a Rex session.
+
 ## Quick Start
 
-### Option 1: Docker Compose (Recommended)
+This runs RexWeb in Docker on the Linux machine where Rex runs. Is Rex on another machine? See [Connect over SSH](#connect-over-ssh).
 
-Use a Linux host with rootful Docker Engine, Docker Compose v2 or newer, Bash, GNU coreutils, Python 3, and curl. Your Docker user needs permission to run containers.
+You need rootful Docker Engine with Docker Compose v2 or newer, Bash, Python 3 and curl, and a running Rex `1.0.1` server. Run the commands as the user who runs Rex, not as root.
 
-Add and select Rex hosts in **Hosts & Activity**. Use the remote Compose example below for SSH hosts. If you also want to connect directly to a Rex server running on the Docker host, use the [local socket example](docs/container-deployment.md#local-rex-socket) to mount its socket directory.
+**1. Create a folder with the setup script:**
+
+```bash
+mkdir rexweb && cd rexweb
+install -d -m 0700 data
+curl -fLO https://raw.githubusercontent.com/c2bw/rexweb/main/setup.sh
+```
+
+**2. Save this as `compose.yml`** (the same as [`deploy/docker-compose.local.yml`](deploy/docker-compose.local.yml)):
+
+```yaml
+services:
+  rexweb:
+    image: ${REXWEB_IMAGE:-ghcr.io/c2bw/rexweb:main}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4000:4000"
+    environment:
+      PHX_HOST: "127.0.0.1"
+      PORT: "4000"
+      REXWEB_BIND_IP: "0.0.0.0"
+      REXWEB_ALLOWED_ORIGINS: "http://127.0.0.1:4000"
+      REXWEB_ALLOWED_HOSTS: "127.0.0.1,localhost"
+      REXWEB_OPERATOR_USERNAME: "operator"
+      SECRET_KEY_BASE_FILE: "/run/secrets/secret_key_base"
+      REXWEB_OPERATOR_PASSWORD_HASH_FILE: "/run/secrets/operator_password_hash"
+      REXWEB_REX_SOCKET: "/run/rex/server.sock"
+      REXWEB_DATA_DIR: "/var/lib/rexweb"
+    user: "${REXWEB_UID:?Set REXWEB_UID}:${REXWEB_GID:?Set REXWEB_GID}"
+    volumes:
+      - type: bind
+        source: ./data
+        target: /var/lib/rexweb
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${REXWEB_SOCKET_DIR:?Set REXWEB_SOCKET_DIR}
+        target: /run/rex
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets:
+      - secret_key_base
+      - operator_password_hash
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=256m
+      - /run/rexweb:mode=0700,uid=${REXWEB_UID},gid=${REXWEB_GID},size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+secrets:
+  secret_key_base:
+    file: ./secrets/secret_key_base
+  operator_password_hash:
+    file: ./secrets/operator_password_hash
+```
+
+**3. Tell Compose about your user and Rex socket,** which is `server.sock` in this folder by default:
+
+```bash
+cat > .env <<EOF
+REXWEB_UID=$(id -u)
+REXWEB_GID=$(id -g)
+REXWEB_SOCKET_DIR=/run/user/$(id -u)/rex
+EOF
+```
+
+**4. Choose a password and start RexWeb:**
+
+```bash
+REXWEB_UID=$(id -u) REXWEB_GID=$(id -g) bash setup.sh   # at least 12 characters
+docker compose up -d
+```
+
+**5. Open <http://127.0.0.1:4000>** and sign in as `operator` with that password. Your Rex sessions are under **Local Rex**.
+
+To open it from another device, use an SSH tunnel (`ssh -L 4000:127.0.0.1:4000 user@host`) or [private HTTPS](docs/container-deployment.md#private-https-deployment-caddy-nginx-tailscale-serve).
+
+### Update
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+The `main` tag follows successful builds of `main`. To stay on one build, add `REXWEB_IMAGE=ghcr.io/c2bw/rexweb:sha-<full-commit-sha>` to `.env`.
+
+### Connect over SSH
+
+Without a local Rex, use the Compose file that has no socket mount. It needs no `.env`:
 
 ```bash
 mkdir rexweb && cd rexweb
@@ -47,13 +128,17 @@ bash setup.sh
 docker compose up -d
 ```
 
-Both examples default to `ghcr.io/c2bw/rexweb:main`, which follows successful builds of `main`. For a fixed build, download the setup and Compose files from the same commit, set `REXWEB_IMAGE` in your Compose `.env` file to `ghcr.io/c2bw/rexweb:sha-<full-commit-sha>`, and export the same value before running `setup.sh`.
+Then, with either Compose file:
 
-Open [RexWeb on loopback](http://127.0.0.1:4000/login) and sign in as `operator` with the password you entered during setup. In **Hosts & Activity**, add an SSH profile. SSH password authentication is not supported (OpenSSH runs in non-interactive `BatchMode`), so mount a dedicated passphrase-less SSH key first using the instructions below (or enable **Allow SSH Agent** for native installs) and enter the **in-container** key path in **Mounted Key Path**. Test the connection, compare the SSH host key fingerprint with a trusted source, and approve it. Test again, confirm the observed Rex host ID against the intended server, and pin the identity. Click **Connect**, choose **Select** on the host and open an existing session.
+1. [Mount a dedicated SSH key](docs/container-deployment.md#remote-ssh-key) without a passphrase. SSH passwords are not supported.
+2. In **Hosts & Activity**, add an SSH host and enter the key's path inside the container in **Mounted Key Path**.
+3. Test the connection, compare the SSH fingerprint with a trusted source and approve it.
+4. Test again, check the Rex host ID and pin it.
+5. Click **Connect**, then **Select**.
 
-The [container deployment guide](docs/container-deployment.md) covers [mounting a dedicated SSH key](docs/container-deployment.md#remote-ssh-key), [using a local Rex socket](docs/container-deployment.md#local-rex-socket), declarative configuration, and private HTTPS.
+The [container guide](docs/container-deployment.md) covers all settings, hosts from a config file, HTTPS, backups and troubleshooting.
 
-### Option 2: Native Elixir / Phoenix
+## Run from Source
 
 Requires **Elixir `1.18+`**, **Erlang/OTP `27+`**, **Node.js `22+`**, and a local **Rex `1.0.1`** server (API rev `31`).
 
@@ -90,17 +175,7 @@ MIX_ENV=prod mix assets.deploy
 MIX_ENV=prod mix release --overwrite
 ```
 
-## Token Usage
-
-RexWeb can show how many tokens the coding harnesses on your hosts use. The numbers come from token_flow, a separate small service that reads the counts that Claude, Codex, AGY and Pi write to disk. RexWeb works without it.
-
-1. Run your token_flow on each host whose usage you want to see, as the user who runs the harnesses there. Its README explains this and where its access token is.
-2. In **Hosts & Activity**, add or edit the host and fill in **Token usage (optional)** with the token_flow URL and the access token.
-3. Press **Test**, then **Save Host**. Saving these two fields leaves terminals and tunnels connected.
-
-The top bar then shows the tokens per second over the last 30 seconds, for all hosts together: ↑ new input (including cache writes) and ↓ output. Click it, or run **Open Token Usage** in the Command Palette, for the drawer with a timeframe, one host or all of them, a chart and table by harness, and a chart and table by model (including cache reads). Where the top bar has no room for the button, use the palette. A dash means that a number isn't known, and the drawer usually says why.
-
-The RexWeb server asks token_flow, not your browser, so the address has to work from there. In Docker, `127.0.0.1` is RexWeb's own container: see [reaching token_flow from the container](docs/container-deployment.md#token-usage). Over plain `http://` the token crosses the network unencrypted.
+See the [native deployment guide](docs/deployment.md) for production settings and a systemd unit.
 
 ## Current Scope & Limitations (`v0.1.0`)
 
@@ -114,13 +189,12 @@ Intentionally gated or unavailable in `v0.1.0`:
 
 ## Documentation
 
-- [Container Deployment & SQLite Config](docs/container-deployment.md)
-- [Native Deployment](docs/deployment.md) · [Operations](docs/operations.md)
-- [Architecture](docs/architecture.md) · [Terminal Protocol](docs/terminal-protocol.md) · [Terminal Fidelity Roadmap](docs/terminal-fidelity-roadmap.md)
-- [Security Model](docs/security.md) · [SECURITY.md](SECURITY.md)
-- [Compatibility Matrix](docs/compatibility.md) · [Native Client Parity](docs/native-client-parity.md) · [Changelog](CHANGELOG.md)
-- [Contributing](CONTRIBUTING.md) · [E2E Verification Guide](e2e/README.md)
+- **Use:** [Using RexWeb](docs/usage.md) · [Changelog](CHANGELOG.md)
+- **Deploy:** [Containers](docs/container-deployment.md) · [Native](docs/deployment.md) · [Operations](docs/operations.md) · [Security model](docs/security.md) · [Reporting a vulnerability](SECURITY.md)
+- **Internals:** [Architecture](docs/architecture.md) · [Terminal protocol](docs/terminal-protocol.md) · [Terminal fidelity roadmap](docs/terminal-fidelity-roadmap.md) · [Decision records](docs/adr)
+- **Scope:** [Compatibility](docs/compatibility.md) · [Native client parity](docs/native-client-parity.md)
+- **Develop:** [Contributing](CONTRIBUTING.md) · [Browser tests](e2e/README.md)
 
 ## License
 
-MIT — see [LICENSE](LICENSE) and [priv/notices/README.md](priv/notices/README.md).
+MIT, see [LICENSE](LICENSE) and [third-party notices](priv/notices/README.md).

@@ -1078,7 +1078,7 @@ defmodule RexWebWeb.WorkspacePanels do
                   id="host-input-socket-path"
                   name="host[socket_path]"
                   value={@host_form[:socket_path].value}
-                  placeholder="/run/rex/rex.sock"
+                  placeholder="/run/rex/server.sock"
                   data-testid="host-input-socket-path"
                   class="rex-input w-full rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
                 />
@@ -1139,7 +1139,7 @@ defmodule RexWebWeb.WorkspacePanels do
                     id="host-input-remote-socket"
                     name="host[remote_socket_path]"
                     value={@host_form[:remote_socket_path].value}
-                    placeholder="/run/user/1000/rex/rex.sock"
+                    placeholder="/run/user/1000/rex/server.sock"
                     data-testid="host-input-remote-socket"
                     class="rex-input w-full rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
                   />

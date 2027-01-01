@@ -17,7 +17,7 @@ services:
       REXWEB_OPERATOR_USERNAME: "operator"
       SECRET_KEY_BASE_FILE: "/run/secrets/secret_key_base"
       REXWEB_OPERATOR_PASSWORD_HASH_FILE: "/run/secrets/operator_password_hash"
-      REXWEB_REX_SOCKET: "/run/rex/rex.sock"
+      REXWEB_REX_SOCKET: "/run/rex/server.sock"
       REXWEB_DATA_DIR: "/var/lib/rexweb"
     user: "${REXWEB_UID:?Set REXWEB_UID}:${REXWEB_GID:?Set REXWEB_GID}"
     volumes:
